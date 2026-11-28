@@ -4,7 +4,10 @@ load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
 load("@rules_testing//lib:util.bzl", "util")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:repo_slots.bzl", "assign_fork_slots", "sdist_slot_repo_name")
+load("//pycross/private:lock_contract.bzl", "sdist_repo_name")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private:repo_slots.bzl", "assign_fork_slots")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:spoke_repo.bzl", "build_spoke_payloads", "render_spoke_build")
@@ -32,7 +35,7 @@ def _render_spokes(lock, repo_map, workspace_name = "ws", has_variants = False, 
         if pkg.get("build_target") or sdist_builds_disallowed(pkg):
             continue
         if pkg.get("sdist_file"):
-            sdist_repo_map[pkg_key] = "@{}//:wheel".format(sdist_slot_repo_name(workspace_name, pkg_key, slots.get(pkg_key, "")))
+            sdist_repo_map[pkg_key] = "@{}//:wheel".format(sdist_repo_name(workspace_name, pkg_key))
     state_repo = workspace_name + "__state"
     reset_states = (
         compute_workspace_reset_states(
@@ -518,7 +521,7 @@ def _test_wheel_library_tags_and_precompile_rendering(name):
 
 # buildifier: disable=unused-variable
 def _test_epoch_sdist_repo_name_impl(env, target):
-    """Version-free sdist slot repo names avoid epoch punctuation issues."""
+    """Versioned sdist repo names sanitize epoch punctuation cleanly."""
     lock = {
         "packages": {
             "foo@1!2.0": {
@@ -528,7 +531,7 @@ def _test_epoch_sdist_repo_name_impl(env, target):
         },
     }
     res = _render_spokes(lock, {"foo_sdist": "@repo//file:foo-1!2.0.tar.gz"}, workspace_name = "uv").spokes["foo"]
-    env.expect.that_str(res).contains("@uv__sdist_foo//:wheel")
+    env.expect.that_str(res).contains("@uv__sdist_foo__1_2_0//:wheel")
 
 def _test_epoch_sdist_repo_name(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

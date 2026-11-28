@@ -14,7 +14,7 @@ alias(
 
 alias(
     name = "_wheel_sel",
-    actual = "@golden_sdist_reset__sdist_sdistonly//:wheel",
+    actual = "@golden_sdist_reset__sdist_sdistonly__1_0_0//:wheel",
 )
 
 pycross_wheel_dir(

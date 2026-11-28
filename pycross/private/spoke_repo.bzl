@@ -123,7 +123,7 @@ def build_spoke_payloads(
         state_repo: Apparent name of the workspace's `@<ws>__state` repo.
         merged_packages: Merged workspace packages dict (`{pkg_key: pkg_dict}`).
         merged_repo_map: Workspace file key -> repository label dict.
-        sdist_repo_map: Dict mapping `pkg_key` -> `@<ws>__sdist_<pkg>[_<slot>]//:wheel`.
+        sdist_repo_map: Dict mapping `pkg_key` -> `@<ws>__sdist_<pkg>__<version>//:wheel`.
         fork_slots: Dict mapping `pkg_key -> slot` from `assign_fork_slots`.
         cycle_groups: Optional dict mapping `group_name -> [pkg_key, ...]`.
         has_variants: Whether the workspace defines variant sets in `@<ws>__state`.

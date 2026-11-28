@@ -3,10 +3,10 @@
 load("@pypackaging.bzl", "pypackaging")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:lock_contract.bzl", "state_repo_name")
+load("//pycross/private:lock_contract.bzl", "sdist_repo_name", "state_repo_name")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:repo_slots.bzl", "assign_fork_slots", "sdist_slot_repo_name")
+load("//pycross/private:repo_slots.bzl", "assign_fork_slots")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:spoke_repo.bzl", "build_spoke_payloads", "spoke_repo")
@@ -174,8 +174,7 @@ def _register_case(
             continue
         if not pkg.get("sdist_file"):
             continue
-        slot = fork_slots.get(pkg_key, "")
-        sdist_repo_map[pkg_key] = "@{}//:wheel".format(sdist_slot_repo_name(workspace_name, pkg_key, slot))
+        sdist_repo_map[pkg_key] = "@{}//:wheel".format(sdist_repo_name(workspace_name, pkg_key))
 
     variant_sets = merged_lock.get("variant_sets", [])
     norm_variants = normalize_workspace_variants(variant_sets)

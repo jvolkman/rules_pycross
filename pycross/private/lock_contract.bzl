@@ -5,7 +5,7 @@ Owns the shared naming conventions connecting `lock_repo_creation`, `state_repo`
 `variant_resolver`.
 """
 
-load(":util.bzl", "parse_package_key", "underscore_name")
+load(":util.bzl", "parse_package_key", "sanitize_name", "underscore_name")
 
 # ---- Repository naming -------------------------------------------------------
 
@@ -17,6 +17,31 @@ def spoke_repo_name(workspace, pkg_name):
     """Return the per-package spoke repository name (`<workspace>__pkg_<underscore_name>`)."""
     return "{}__pkg_{}".format(workspace, underscore_name(pkg_name))
 
+def sdist_repo_name(workspace, pkg_key):
+    """Return the versioned workspace-scoped `pycross_sdist_repo` name.
+
+    Formats as `<ws>__sdist_<pkg>[__e_<extra>]__<version>[__<tag>]`. Using `__`
+    delimiters between canonical package name (`underscore_name`, which never
+    contains `__`), optional extra, sanitized version, and optional source tag
+    prevents cross-package collisions (e.g. `foo@1.0` vs `foo-1@0`).
+
+    Args:
+        workspace: Workspace name.
+        pkg_key: Package key in the lock (e.g. `iniconfig@2.0.0`, `foo@1!2.0~abcd1234`).
+
+    Returns:
+        Repository name string like `uv__sdist_iniconfig__2_0_0`.
+    """
+    parts = parse_package_key(pkg_key)
+    out = "{}__sdist_{}".format(_require_repo(workspace, "sdist_repo_name"), underscore_name(parts.name))
+    if parts.extra:
+        out += "__e_" + underscore_name(parts.extra)
+    if parts.version:
+        out += "__" + sanitize_name(parts.version)
+    if parts.tag:
+        out += "__" + sanitize_name(parts.tag)
+    return out
+
 def build_repo_name(workspace):
     """Return the default build-tools thin repository name (`<workspace>__build`)."""
     return "{}__build".format(workspace)
@@ -26,8 +51,7 @@ def is_reserved_internal_repo_name(workspace, repo_name):
     return (
         repo_name == state_repo_name(workspace) or
         repo_name.startswith("{}__pkg_".format(workspace)) or
-        repo_name.startswith("{}__whl_".format(workspace)) or
-        repo_name.startswith("{}__sdist".format(workspace))
+        repo_name.startswith("{}__sdist_".format(workspace))
     )
 
 # ---- Package & flag constants ------------------------------------------------

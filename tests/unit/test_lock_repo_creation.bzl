@@ -9,7 +9,9 @@ load(
     "//pycross/private:lock_contract.bzl",
     "build_repo_name",
     "is_extras_proxy",
+    "is_reserved_internal_repo_name",
     "member_constraint_label",
+    "sdist_repo_name",
     "spoke_repo_name",
     "spoke_slot_label",
     "state_constraint_label",
@@ -24,18 +26,14 @@ load(
     "filter_package_repo_overrides_for_testing",
     "filter_spoke_overrides_for_testing",
     "known_packages_from_lock_for_testing",
+    "remote_file_dedup_key_and_repo_name_for_testing",
 )
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:lock_resolver.bzl", "PASSTHROUGH_PACKAGE_ATTRS")
 
 # buildifier: disable=bzl-visibility
-load(
-    "//pycross/private:repo_slots.bzl",
-    "assign_fork_slots",
-    "plan_workspace_remote_slots",
-    "sdist_slot_repo_name",
-)
+load("//pycross/private:repo_slots.bzl", "assign_fork_slots")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:spoke_repo.bzl", "build_spoke_payloads")
@@ -53,67 +51,60 @@ load("//pycross/private:variant_util.bzl", "split_variant_tokens", "variant_set_
 load("//pycross/private/thin_repo:metadata.bzl", "hook_subdir_build")
 
 # buildifier: disable=unused-variable
-def _test_workspace_remote_slots_impl(env, target):
-    """Workspace-scoped remote file and sdist slots stay version-free and collision-free."""
-    pkgs_v1 = {
-        "requests@2.32.3": {
-            "wheel_candidates": [
-                {"filename": "requests-2.32.3-py3-none-any.whl", "file_reference": {"key": "req_whl_v1"}},
-            ],
-            "sdist_file": {"key": "req_sdist_v1"},
-        },
-        "numpy@1.26.4": {
-            "wheel_candidates": [
-                {"filename": "numpy-1.26.4-cp311-cp311-manylinux_2_17_x86_64.whl", "file_reference": {"key": "np1_whl"}},
-            ],
-        },
-        "numpy@2.2.0": {
-            "wheel_candidates": [
-                {"filename": "numpy-2.2.0-cp312-cp312-manylinux_2_17_x86_64.whl", "file_reference": {"key": "np2_whl"}},
-            ],
-        },
-        "numpy[extra]@2.2.0": {},
-        "torch@2.9.1~aaaa1111": {
-            "wheel_candidates": [
-                {"filename": "torch-2.9.1-cp312-none-macosx_11_0_arm64.whl", "file_reference": {"key": "t_a"}},
-            ],
-        },
-        "torch@2.9.1~bbbb2222": {
-            "wheel_candidates": [
-                {"filename": "torch-2.9.1-cp312-none-macosx_11_0_arm64.whl", "file_reference": {"key": "t_b"}},
-            ],
-        },
-        "buildtag@1.0.0": {
-            "wheel_candidates": [
-                {"filename": "buildtag-1.0.0-1-py3-none-any.whl", "file_reference": {"key": "bt1"}},
-                {"filename": "buildtag-1.0.0-2-py3-none-any.whl", "file_reference": {"key": "bt2"}},
-            ],
-        },
-        "collide@1.0.0": {
-            "wheel_candidates": [
-                {"filename": "collide-1.0.0-py2.py3-none-any.whl", "file_reference": {"key": "col1"}},
-                {"filename": "collide-1.0.0-py2_py3-none-any.whl", "file_reference": {"key": "col2"}},
-                {
-                    "filename": "collide-1.0.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl",
-                    "file_reference": {"key": "long1"},
-                },
-            ],
-        },
-    }
-    remote_v1 = {
-        "req_whl_v1": {"name": "requests-2.32.3-py3-none-any.whl"},
-        "req_sdist_v1": {"name": "requests-2.32.3.tar.gz"},
-        "np1_whl": {"name": "numpy-1.26.4-cp311-cp311-manylinux_2_17_x86_64.whl"},
-        "np2_whl": {"name": "numpy-2.2.0-cp312-cp312-manylinux_2_17_x86_64.whl"},
-        "t_a": {"name": "torch-2.9.1-cp312-none-macosx_11_0_arm64.whl"},
-        "t_b": {"name": "torch-2.9.1-cp312-none-macosx_11_0_arm64.whl"},
-        "bt1": {"name": "buildtag-1.0.0-1-py3-none-any.whl"},
-        "bt2": {"name": "buildtag-1.0.0-2-py3-none-any.whl"},
-        "col1": {"name": "collide-1.0.0-py2.py3-none-any.whl"},
-        "col2": {"name": "collide-1.0.0-py2_py3-none-any.whl"},
-        "long1": {"name": "collide-1.0.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl"},
-    }
+def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
+    """Filename-only remote files factor workspace pypi_indexes into cross-workspace dedup and repo names."""
+    fn = remote_file_dedup_key_and_repo_name_for_testing
+    key = "pkg-1.0-py3-none-any.whl/deadbeef"
 
+    # Filename-only with no workspace indexes keeps the plain repo name.
+    k_default, r_default = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [])
+    env.expect.that_str(r_default).equals("pypi_pkg_1_0_py3_none_any_whl_deadbeef")
+
+    # Different workspace pypi_indexes get distinct dedup keys and distinct repo names.
+    k_idx_a, r_idx_a = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, ["https://a.example.com/simple/"])
+    k_idx_b, r_idx_b = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, ["https://b.example.com/simple/"])
+    env.expect.that_bool(k_idx_a != k_default).equals(True)
+    env.expect.that_bool(k_idx_a != k_idx_b).equals(True)
+    env.expect.that_bool(r_idx_a != r_default).equals(True)
+    env.expect.that_bool(r_idx_a != r_idx_b).equals(True)
+
+    # Identical workspace pypi_indexes deduplicate together; different order does not.
+    k_idx_ab, r_idx_ab = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, ["https://a.example.com/simple/", "https://b.example.com/simple/"])
+    k_idx_ab2, r_idx_ab2 = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, ["https://a.example.com/simple/", "https://b.example.com/simple/"])
+    k_idx_ba, r_idx_ba = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, ["https://b.example.com/simple/", "https://a.example.com/simple/"])
+    env.expect.that_bool(k_idx_ab == k_idx_ab2).equals(True)
+    env.expect.that_str(r_idx_ab).equals(r_idx_ab2)
+    env.expect.that_bool(k_idx_ab != k_idx_ba).equals(True)
+    env.expect.that_bool(r_idx_ab != r_idx_ba).equals(True)
+
+    # Files with explicit urls or per-package index ignore workspace pypi_indexes.
+    k_url, r_url = fn(key, {"name": "pkg-1.0-py3-none-any.whl", "urls": ["https://files.example.com/pkg.whl"]}, ["https://a.example.com/simple/"])
+    env.expect.that_bool(k_url == k_default).equals(True)
+    env.expect.that_str(r_url).equals(r_default)
+
+    k_pkg_idx, r_pkg_idx = fn(key, {"name": "pkg-1.0-py3-none-any.whl", "index": "https://pkg.example.com/simple/"}, ["https://a.example.com/simple/"])
+    env.expect.that_bool(k_pkg_idx == k_default).equals(True)
+    env.expect.that_str(r_pkg_idx).equals(r_default)
+
+    # Punctuation-heavy keys (epochs, local versions, URL query chars) sanitize cleanly.
+    _k_punct, r_punct = fn("foo-1!2.0+cu121-cp312-cp312-linux_x86_64.whl/abcd", {"name": "foo-1!2.0+cu121-cp312-cp312-linux_x86_64.whl"}, [])
+    env.expect.that_str(r_punct).equals("pypi_foo_1_2_0_cu121_cp312_cp312_linux_x86_64_whl_abcd")
+
+def _test_remote_file_dedup_key_and_repo_name(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_remote_file_dedup_key_and_repo_name_impl)
+
+# buildifier: disable=unused-variable
+def _test_assign_fork_slots_and_sdist_repo_name_impl(env, target):
+    """assign_fork_slots stays stable across version bumps and sdist_repo_name is collision-free."""
+    pkgs_v1 = {
+        "requests@2.32.3": {},
+        "numpy@1.26.4": {},
+        "numpy@2.2.0": {},
+        "numpy[extra]@2.2.0": {},
+        "torch@2.9.1~aaaa1111": {},
+        "torch@2.9.1~bbbb2222": {},
+    }
     slots_v1 = assign_fork_slots(pkgs_v1)
     env.expect.that_str(slots_v1["requests@2.32.3"]).equals("")
     env.expect.that_str(slots_v1["numpy@1.26.4"]).equals("s0")
@@ -122,111 +113,35 @@ def _test_workspace_remote_slots_impl(env, target):
     env.expect.that_str(slots_v1["torch@2.9.1~aaaa1111"]).equals("s0")
     env.expect.that_str(slots_v1["torch@2.9.1~bbbb2222"]).equals("s1")
 
-    map_v1 = plan_workspace_remote_slots("ws_a", pkgs_v1, remote_v1, fork_slots = slots_v1)
-    env.expect.that_str(map_v1["req_whl_v1"]).equals("ws_a__whl_requests__t_py3_none_any")
-    env.expect.that_str(map_v1["req_sdist_v1"]).equals("ws_a__sdistfile_requests")
-    env.expect.that_str(sdist_slot_repo_name("ws_a", "requests@2.32.3", "")).equals("ws_a__sdist_requests")
-    env.expect.that_str(sdist_slot_repo_name("ws_a", "numpy@2.2.0", "s1")).equals("ws_a__sdist_numpy__s1")
+    # Routine version bumps preserve slot assignments (numeric ordering: 9.0.0 < 10.0.0).
+    slots_v2 = assign_fork_slots({
+        "requests@2.32.4": {},
+        "numpy@1.26.5": {},
+        "numpy@10.0.0": {},
+    })
+    env.expect.that_str(slots_v2["requests@2.32.4"]).equals("")
+    env.expect.that_str(slots_v2["numpy@1.26.5"]).equals("s0")
+    env.expect.that_str(slots_v2["numpy@10.0.0"]).equals("s1")
 
-    # Multi-source forks and PEP 427 build tags get distinct repo names.
-    env.expect.that_bool(map_v1["t_a"] != map_v1["t_b"]).equals(True)
-    env.expect.that_bool(map_v1["bt1"] != map_v1["bt2"]).equals(True)
-    env.expect.that_bool(map_v1["col1"] != map_v1["col2"]).equals(True)
+    # Versioned sdist_repo_name avoids cross-package collisions (foo@1.0 vs foo-1@0) and epochs/tags.
+    env.expect.that_str(sdist_repo_name("uv", "iniconfig@2.0.0")).equals("uv__sdist_iniconfig__2_0_0")
+    env.expect.that_str(sdist_repo_name("uv", "foo@1!2.0")).equals("uv__sdist_foo__1_2_0")
+    env.expect.that_str(sdist_repo_name("uv", "torch@2.9.1~aaaa1111")).equals("uv__sdist_torch__2_9_1__aaaa1111")
+    env.expect.that_str(sdist_repo_name("uv", "foo@1.0")).equals("uv__sdist_foo__1_0")
+    env.expect.that_str(sdist_repo_name("uv", "foo-1@0")).equals("uv__sdist_foo_1__0")
+    env.expect.that_bool(sdist_repo_name("uv", "foo@1.0") != sdist_repo_name("uv", "foo-1@0")).equals(True)
 
-    # Long wheel tag names are truncated + hashed to keep repo names bounded.
-    env.expect.that_bool(len(map_v1["long1"]) <= len("ws_a__whl_collide__t_") + 48).equals(True)
+    # Reserved internal repo prefixes match state/spoke/sdist repos only.
+    env.expect.that_bool(is_reserved_internal_repo_name("uv", "uv__state")).equals(True)
+    env.expect.that_bool(is_reserved_internal_repo_name("uv", "uv__pkg_six")).equals(True)
+    env.expect.that_bool(is_reserved_internal_repo_name("uv", "uv__sdist_six__1_16_0")).equals(True)
+    env.expect.that_bool(is_reserved_internal_repo_name("uv", "uv__sdist")).equals(False)
+    env.expect.that_bool(is_reserved_internal_repo_name("uv", "uv__whl_foo")).equals(False)
+    env.expect.that_bool(is_reserved_internal_repo_name("uv", "uv__build")).equals(False)
 
-    # Workspace isolation: another workspace gets distinct repo names.
-    map_ws_b = plan_workspace_remote_slots("ws_b", pkgs_v1, remote_v1, fork_slots = slots_v1)
-    env.expect.that_str(map_ws_b["req_whl_v1"]).equals("ws_b__whl_requests__t_py3_none_any")
-    env.expect.that_bool(map_v1["req_whl_v1"] != map_ws_b["req_whl_v1"]).equals(True)
-
-    # Cross-package delimiter collision safety:
-    # foo@s0 vs foo-s0 (sdist, sdistfile, wheel), foo + py2.py3 vs foo-py2 + py3,
-    # and file-foo sdist vs foo sdistfile never collide and stay version-free across bumps.
-    def _collision_case(ver_hi, ver_py2):
-        cpkgs = {
-            "foo@2.0.0": {
-                "wheel_candidates": [{"filename": "foo-2.0.0-py2.py3-none-any.whl", "file_reference": {"key": "f_lo_w"}}],
-                "sdist_file": {"key": "f_lo_s"},
-            },
-            "foo@{}".format(ver_hi): {
-                "wheel_candidates": [{"filename": "foo-{}-py3-none-any.whl".format(ver_hi), "file_reference": {"key": "f_hi_w"}}],
-                "sdist_file": {"key": "f_hi_s"},
-            },
-            "foo-s0@1.0.0": {
-                "wheel_candidates": [{"filename": "foo_s0-1.0.0-py3-none-any.whl", "file_reference": {"key": "fs0_w"}}],
-                "sdist_file": {"key": "fs0_s"},
-            },
-            "foo-py2@{}".format(ver_py2): {
-                "wheel_candidates": [{"filename": "foo_py2-{}-py3-none-any.whl".format(ver_py2), "file_reference": {"key": "fpy2_w_" + ver_py2}}],
-            },
-            "file-foo@1.0.0": {
-                "sdist_file": {"key": "ff_s"},
-            },
-        }
-        cremote = {
-            "f_lo_w": {"name": "foo-2.0.0-py2.py3-none-any.whl"},
-            "f_lo_s": {"name": "foo-2.0.0.tar.gz"},
-            "f_hi_w": {"name": "foo-{}-py3-none-any.whl".format(ver_hi)},
-            "f_hi_s": {"name": "foo-{}.tar.gz".format(ver_hi)},
-            "fs0_w": {"name": "foo_s0-1.0.0-py3-none-any.whl"},
-            "fs0_s": {"name": "foo-s0-1.0.0.tar.gz"},
-            "fpy2_w_" + ver_py2: {"name": "foo_py2-{}-py3-none-any.whl".format(ver_py2)},
-            "ff_s": {"name": "file-foo-1.0.0.tar.gz"},
-        }
-        cslots = assign_fork_slots(cpkgs)
-        cmap = plan_workspace_remote_slots("ws", cpkgs, cremote, fork_slots = cslots)
-        sdist_repos = [
-            sdist_slot_repo_name("ws", k, cslots[k])
-            for k in sorted(cpkgs.keys())
-            if cpkgs[k].get("sdist_file")
-        ]
-        return cmap, sdist_repos
-
-    cmap_v1, csdist_v1 = _collision_case("9.0.0", "1.0.0")
-    cmap_v2, csdist_v2 = _collision_case("10.0.0", "2.0.0")
-    all_v1 = list(cmap_v1.values()) + csdist_v1
-    env.expect.that_int(len({r: True for r in all_v1})).equals(len(all_v1))
-    env.expect.that_str(cmap_v1["fpy2_w_1.0.0"]).equals(cmap_v2["fpy2_w_2.0.0"])
-    env.expect.that_str(cmap_v1["f_hi_w"]).equals(cmap_v2["f_hi_w"])
-    env.expect.that_str(cmap_v1["fs0_s"]).equals(cmap_v2["fs0_s"])
-    env.expect.that_collection(sorted(csdist_v1)).contains_exactly(sorted(csdist_v2))
-
-    # Bumping requests 2.32.3 -> 2.32.4 and numpy 1.26.4/2.2.0 -> 1.26.5/2.2.1 preserves all repo names.
-    pkgs_v2 = {
-        "requests@2.32.4": {
-            "wheel_candidates": [
-                {"filename": "requests-2.32.4-py3-none-any.whl", "file_reference": {"key": "req_whl_v2"}},
-            ],
-            "sdist_file": {"key": "req_sdist_v2"},
-        },
-        "numpy@1.26.5": {
-            "wheel_candidates": [
-                {"filename": "numpy-1.26.5-cp311-cp311-manylinux_2_17_x86_64.whl", "file_reference": {"key": "np1_whl_v2"}},
-            ],
-        },
-        "numpy@2.2.1": {
-            "wheel_candidates": [
-                {"filename": "numpy-2.2.1-cp312-cp312-manylinux_2_17_x86_64.whl", "file_reference": {"key": "np2_whl_v2"}},
-            ],
-        },
-    }
-    remote_v2 = {
-        "req_whl_v2": {"name": "requests-2.32.4-py3-none-any.whl"},
-        "req_sdist_v2": {"name": "requests-2.32.4.tar.gz"},
-        "np1_whl_v2": {"name": "numpy-1.26.5-cp311-cp311-manylinux_2_17_x86_64.whl"},
-        "np2_whl_v2": {"name": "numpy-2.2.1-cp312-cp312-manylinux_2_17_x86_64.whl"},
-    }
-    map_v2 = plan_workspace_remote_slots("ws_a", pkgs_v2, remote_v2)
-    env.expect.that_str(map_v2["req_whl_v2"]).equals(map_v1["req_whl_v1"])
-    env.expect.that_str(map_v2["req_sdist_v2"]).equals(map_v1["req_sdist_v1"])
-    env.expect.that_str(map_v2["np1_whl_v2"]).equals(map_v1["np1_whl"])
-    env.expect.that_str(map_v2["np2_whl_v2"]).equals(map_v1["np2_whl"])
-
-def _test_workspace_remote_slots(name):
+def _test_assign_fork_slots_and_sdist_repo_name(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
-    analysis_test(name = name, target = name + "_subject", impl = _test_workspace_remote_slots_impl)
+    analysis_test(name = name, target = name + "_subject", impl = _test_assign_fork_slots_and_sdist_repo_name_impl)
 
 # buildifier: disable=unused-variable
 def _test_merge_workspace_locks_marker_deps_impl(env, target):
@@ -544,7 +459,8 @@ def lock_repo_creation_test_suite(name):
     test_suite(
         name = name,
         tests = [
-            _test_workspace_remote_slots,
+            _test_remote_file_dedup_key_and_repo_name,
+            _test_assign_fork_slots_and_sdist_repo_name,
             _test_merge_workspace_locks_marker_deps,
             _test_known_packages_from_lock,
             _test_lock_contract_and_helpers,

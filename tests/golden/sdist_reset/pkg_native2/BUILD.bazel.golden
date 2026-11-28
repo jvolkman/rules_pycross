@@ -38,7 +38,7 @@ alias(
     actual = select({
         ":_wheel_cs_native2_1_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_native2_1_0_0_linux//:wheel",
         ":_wheel_cs_native2_1_0_0_cp312_cp312_macosx_14_0_arm64_whl": "@fake_native2_1_0_0_macos//:wheel",
-        "//conditions:default": "@golden_sdist_reset__sdist_native2//:wheel",
+        "//conditions:default": "@golden_sdist_reset__sdist_native2__1_0_0//:wheel",
     }),
 )
 

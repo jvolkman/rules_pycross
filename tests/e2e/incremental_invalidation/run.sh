@@ -2,35 +2,80 @@
 set -euo pipefail
 
 # Verifies O(1) incremental repo invalidation on a single-package version bump (#443):
-# bumping six 1.16.0 -> 1.17.0 invalidates ONLY @uv__pkg_six and
-# @uv__whl_six__t_py2_py3_none_any, leaving:
+# bumping six 1.16.0 -> 1.17.0 invalidates ONLY @uv__pkg_six (plus creating the
+# new global wheel repo pypi_six_1_17_0_*), leaving:
 #   - @uv (thin member facade)
 #   - @uv__state (workspace variant state, reset.bzl, _backend/)
 #   - @uv__pkg_python_dateutil (upstream spoke depending directly on six)
 #   - @uv__pkg_cowsay (sibling spoke)
-#   - their wheel repos
-# completely untouched.
+#   - their global wheel repos (pypi_cowsay_*, pypi_python_dateutil_*)
+# completely untouched and never re-fetched.
 
-cd "$(dirname "$0")"
+src_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$src_dir/../../.." && pwd)"
+shared_dir="$(cd "$src_dir/../shared" && pwd)"
 
-tmp_dir="$(mktemp -d)"
-cp uv.lock "$tmp_dir/uv.lock.orig"
-cp expected_six.txt "$tmp_dir/expected_six.txt.orig"
+# Avoid /tmp on Linux because Bazel's linux-sandbox mounts a private /tmp,
+# which hides execroot symlinks pointing back to workspace source files.
+if [ -d /var/tmp ] && [ -w /var/tmp ]; then
+  tmp_dir="$(mktemp -d /var/tmp/inc_inv.XXXXXX)"
+else
+  tmp_dir="$(mktemp -d)"
+fi
+ws_dir="$tmp_dir/ws"
+ob_dir="$tmp_dir/ob"
+repo_cache_dir="$tmp_dir/repo_cache"
+mkdir -p "$ws_dir" "$repo_cache_dir"
 
 cleanup() {
-  cp "$tmp_dir/uv.lock.orig" uv.lock
-  cp "$tmp_dir/expected_six.txt.orig" expected_six.txt
-  rm -rf "$tmp_dir"
+  if [ -d "$ob_dir" ]; then
+    (cd "$ws_dir" && bazel --output_base="$ob_dir" shutdown >/dev/null 2>&1) || true
+  fi
+  chmod -R u+w "$tmp_dir" 2>/dev/null || true
+  rm -rf "$tmp_dir" || true
 }
 trap cleanup EXIT
 
+cp "$src_dir/BUILD.bazel" \
+   "$src_dir/MODULE.bazel" \
+   "$src_dir/pyproject.toml" \
+   "$src_dir/test_versions.py" \
+   "$src_dir/expected_six.txt" \
+   "$src_dir/uv.lock" \
+   "$src_dir/uv.lock.v2" \
+   "$ws_dir/"
+if [ -f "$src_dir/.bazelversion" ]; then
+  cp "$src_dir/.bazelversion" "$ws_dir/"
+fi
+
+cat > "$ws_dir/.bazelrc" <<EOF
+import $shared_dir/.bazelrc.common
+try-import $src_dir/.bazelrc.user
+try-import $shared_dir/.bazelrc.user
+EOF
+
+python3 - "$ws_dir/MODULE.bazel" "$repo_root" "$shared_dir" <<'PY'
+import sys
+
+module_path, repo_root, shared_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(module_path, "r", encoding="utf-8") as fh:
+    text = fh.read()
+text = text.replace('path = "../../.."', f'path = "{repo_root}"')
+text = text.replace('path = "../shared"', f'path = "{shared_dir}"')
+with open(module_path, "w", encoding="utf-8") as fh:
+    fh.write(text)
+PY
+
+cd "$ws_dir"
+
 # 1. Warm build with six 1.16.0 and active conflict variant extra_a (fetches @uv__state).
-bazel test "$@" \
+bazel --output_base="$ob_dir" test "$@" \
+  --experimental_convenience_symlinks=ignore \
+  --repo_contents_cache="$repo_cache_dir" \
   --@uv//_variants=extra_a \
   //:test_all --test_output=errors
 
-output_base="$(bazel info output_base)"
-python3 - "$output_base/external" "$tmp_dir/before.json" <<'PY'
+python3 - "$ob_dir/external" "$tmp_dir/before.json" <<'PY'
 import json, os, sys
 
 ext_dir, out_path = sys.argv[1], sys.argv[2]
@@ -52,16 +97,18 @@ with open(out_path, "w", encoding="utf-8") as fh:
 PY
 
 # 2. Bump ONLY six (1.16.0 -> 1.17.0) with identical build flags (no analysis cache discard).
-cp uv.lock.v2 uv.lock
-printf '1.17.0\n' > expected_six.txt
-bazel test "$@" \
+cp "$ws_dir/uv.lock.v2" "$ws_dir/uv.lock"
+printf '1.17.0\n' > "$ws_dir/expected_six.txt"
+bazel --output_base="$ob_dir" test "$@" \
+  --experimental_convenience_symlinks=ignore \
+  --repo_contents_cache="$repo_cache_dir" \
   --@uv//_variants=extra_a \
   --profile="$tmp_dir/inc_profile.json.gz" \
   --noslim_profile \
   //:test_all --test_output=errors
 
-# 3. Verify repo fingerprints and Skyframe package creation / Starlark fetch events.
-python3 - "$tmp_dir/before.json" "$output_base/external" "$tmp_dir/inc_profile.json.gz" <<'PY'
+# 3. Verify repo fingerprints and Starlark repository fetch events.
+python3 - "$tmp_dir/before.json" "$ob_dir/external" "$tmp_dir/inc_profile.json.gz" <<'PY'
 import gzip, json, os, sys
 
 before_path, ext_dir, profile_path = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -87,65 +134,75 @@ uv_entries = [k for k in before if k.endswith("+uv")]
 assert len(uv_entries) == 1, f"Expected single +uv repo in {sorted(before)}"
 prefix = uv_entries[0][:-len("uv")]
 
-unchanged_short = [
-    "uv",
-    "uv__state",
-    "uv__pkg_cowsay",
-    "uv__pkg_python_dateutil",
-    "uv__whl_cowsay__t_py3_none_any",
-    "uv__whl_python_dateutil__t_py2_py3_none_any",
-]
-changed_short = [
-    "uv__pkg_six",
-    "uv__whl_six__t_py2_py3_none_any",
-]
+def find_single(entries, substr):
+    matches = [k for k in entries if k.startswith(prefix) and substr in k[len(prefix):]]
+    assert len(matches) == 1, f"Expected single repo matching {substr!r} in {sorted(entries)}, got {matches}"
+    return matches[0]
 
-for short in unchanged_short:
-    repo = prefix + short
+cowsay_whl = find_single(before, "pypi_cowsay_6_1_")
+dateutil_whl = find_single(before, "pypi_python_dateutil_2_9_0_post0_")
+six_v1_whl = find_single(before, "pypi_six_1_16_0_")
+six_v2_whl = find_single(after, "pypi_six_1_17_0_")
+assert six_v2_whl not in before, f"Expected {six_v2_whl} to be newly created after bump"
+
+unchanged_repos = [
+    prefix + "uv",
+    prefix + "uv__state",
+    prefix + "uv__pkg_cowsay",
+    prefix + "uv__pkg_python_dateutil",
+    cowsay_whl,
+    dateutil_whl,
+]
+for repo in unchanged_repos:
     assert repo in before and repo in after, f"Missing repo {repo} (before={sorted(before)}, after={sorted(after)})"
     assert before[repo] == after[repo], f"Expected unchanged repo {repo}, but fingerprint changed: {before[repo]} != {after[repo]}"
 
-for short in changed_short:
-    repo = prefix + short
-    assert repo in before and repo in after, f"Missing bumped repo {repo}"
-    assert before[repo] != after[repo], f"Expected bumped repo {repo} fingerprint to change!"
+six_spoke = prefix + "uv__pkg_six"
+assert six_spoke in before and six_spoke in after, f"Missing bumped spoke {six_spoke}"
+assert before[six_spoke] != after[six_spoke], f"Expected bumped spoke {six_spoke} fingerprint to change!"
 
-# Ensure no unexpected +uv+* repos changed or were newly created.
-expected_changed = {prefix + s for s in changed_short}
+# Ensure ONLY @uv__pkg_six changed among workspace repos, and ONLY six's new
+# wheel repo was created among global pypi_* repos.
 all_uv_repos = {k for k in set(before) | set(after) if k.startswith(prefix + "uv")}
-actual_changed = {k for k in all_uv_repos if before.get(k) != after.get(k)}
-assert actual_changed == expected_changed, (
-    f"Unexpected repo invalidation set: actual={sorted(actual_changed)}, expected={sorted(expected_changed)}"
+actual_changed_uv = {k for k in all_uv_repos if before.get(k) != after.get(k)}
+assert actual_changed_uv == {six_spoke}, (
+    f"Unexpected workspace repo invalidation set: actual={sorted(actual_changed_uv)}, expected={[six_spoke]}"
+)
+
+all_pypi_repos = {k for k in set(before) | set(after) if k.startswith(prefix + "pypi_")}
+actual_changed_pypi = {k for k in all_pypi_repos if before.get(k) != after.get(k)}
+assert actual_changed_pypi == {six_v2_whl}, (
+    f"Unexpected pypi_* repo changes: actual={sorted(actual_changed_pypi)}, expected={[six_v2_whl]} (six_v1={six_v1_whl})"
 )
 
 with gzip.open(profile_path, "rt", encoding="utf-8") as fh:
     profile = json.load(fh)
 
-reloaded_repos = set()
 starlark_fetched_repos = set()
 for ev in profile.get("traceEvents", []):
-    cat = ev.get("cat", "")
-    name = ev.get("name", "")
-    if cat == "package creation":
-        # Format: "@@<canonical_repo>//<pkg>" or "@<canonical_repo>//<pkg>"
-        repo_part = name.split("//", 1)[0].lstrip("@")
-        if repo_part.startswith(prefix + "uv"):
-            reloaded_repos.add(repo_part)
-    elif cat == "Starlark repository function call":
-        repo_part = name.lstrip("@")
-        if repo_part.startswith(prefix + "uv"):
+    if ev.get("cat") == "Starlark repository function call":
+        name = ev.get("name", "")
+        # Bazel 8 prefixes repo names with "//:"; Bazel 9+ uses "@@" (or "@").
+        repo_part = name[3:] if name.startswith("//:") else name.lstrip("@")
+        if repo_part.startswith(prefix):
             starlark_fetched_repos.add(repo_part)
 
-assert reloaded_repos == expected_changed, (
-    f"Expected ONLY {sorted(expected_changed)} to reload packages on 1-pkg bump, got {sorted(reloaded_repos)}"
+# Fast pure-Starlark repos (such as @uv__pkg_six, whose fingerprint change is
+# already verified above) may fall below Bazel's profile trace duration
+# threshold, while the newly created wheel repo runs inspect_package.py and is
+# guaranteed to appear (non-vacuous check).
+expected_fetched = {six_spoke, six_v2_whl}
+assert six_v2_whl in starlark_fetched_repos, (
+    f"Expected new wheel repo {six_v2_whl} in Starlark fetch events, got {sorted(starlark_fetched_repos)}"
 )
-unexpected_fetches = sorted(r for r in starlark_fetched_repos if r not in expected_changed)
+unexpected_fetches = sorted(r for r in starlark_fetched_repos if r not in expected_fetched)
 assert not unexpected_fetches, (
     f"Unexpected Starlark repository re-fetches on 1-pkg bump: {unexpected_fetches}"
 )
 
 print(
-    f"Verified O(1) incremental invalidation: "
-    f"reloaded={sorted(reloaded_repos)}, unchanged={len(unchanged_short)} repos (including @uv, @uv__state, upstream @uv__pkg_python_dateutil)"
+    f"Verified O(1) incremental repo invalidation: "
+    f"fetched={sorted(starlark_fetched_repos)}, unchanged={len(unchanged_repos)} repos "
+    f"(including @uv, @uv__state, upstream @uv__pkg_python_dateutil, and global pypi_* wheel repos)"
 )
 PY

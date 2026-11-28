@@ -29,7 +29,7 @@ alias(
     name = "_wheel_sel",
     actual = select({
         ":_wheel_cs_merged_pkg_1_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_merged_pkg_1_0_0_linux//:wheel",
-        "//conditions:default": "@golden_sdist_reset__sdist_merged_pkg//:wheel",
+        "//conditions:default": "@golden_sdist_reset__sdist_merged_pkg__1_0_0//:wheel",
     }),
 )
 
