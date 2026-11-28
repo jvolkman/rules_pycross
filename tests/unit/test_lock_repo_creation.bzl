@@ -23,6 +23,7 @@ load(
 load(
     "//pycross/private:lock_repo_creation.bzl",
     "extra_build_tool_names_for_testing",
+    "fallback_hook_packages_info_for_testing",
     "filter_package_repo_overrides_for_testing",
     "filter_spoke_overrides_for_testing",
     "known_packages_from_lock_for_testing",
@@ -36,13 +37,16 @@ load("//pycross/private:lock_resolver.bzl", "PASSTHROUGH_PACKAGE_ATTRS")
 load("//pycross/private:repo_slots.bzl", "assign_fork_slots")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:spoke_hooks.bzl", "spoke_hook_backend_subdirs")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:spoke_repo.bzl", "build_spoke_payloads")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:state_repo.bzl", "merge_workspace_locks", "slim_member_lock", "spoke_hook_backend_subdirs")
+load("//pycross/private:state_repo.bzl", "merge_workspace_locks", "slim_member_lock")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:util.bzl", "canonicalize_package_key", "parse_flag_arg")
+load("//pycross/private:util.bzl", "canonicalize_package_key", "parse_flag_arg", "record_resolution_marker")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:variant_util.bzl", "split_variant_tokens", "variant_set_suffix")
@@ -310,7 +314,7 @@ def _test_spoke_payload_passthrough_and_isolation_impl(env, target):
             "precompile": "enabled",
         },
     }
-    rmap = {"k1": "@ws__whl_default_pkg_py3_none_any//:wheel", "k2": "@ws__whl_full_pkg_cp312//:wheel", "s2": "@ws__sdist_file_full_pkg//file:f.tar.gz"}
+    rmap = {"k1": "@pypi_default_pkg_1_0_py3_none_any_whl//:wheel", "k2": "@pypi_full_pkg_2_0_cp312_whl//:wheel", "s2": "@pypi_full_pkg_2_0_tar_gz//file:f.tar.gz"}
     slots = assign_fork_slots(pkgs_v1)
     spokes_v1 = build_spoke_payloads("ws", "ws__state", pkgs_v1, rmap, {}, slots)
 
@@ -426,20 +430,63 @@ def _test_filter_and_slim_repo_overrides_impl(env, target):
     })
 
     # 4. slim_member_lock precomputes version-free hook_subdirs invariant across override flag edits,
-    #    and hook_subdir_build points at @ws__pkg_<name>//<subdir>:pkg.
+    #    excludes version mismatches, extras, no-sdist, and unresolved sdist entries, and
+    #    hook_subdir_build points at @ws__pkg_<name>//<subdir>:pkg.
+    specific_overrides_v1 = {
+        "jiter": {"maturin_build": {"cargo_lock": '"@@//cargo:jiter.lock"', "copts": '["-O2"]'}},
+        "cryptography@43.0.0": {"setuptools_rust_build": {"cargo_lock": '"@@//cargo:crypto.lock"'}},
+        "other@2.0.0": {"maturin_build": {"cargo_lock": '"@@//cargo:other.lock"'}},
+        "nosdist": {"maturin_build": {"cargo_lock": '"@@//cargo:nosdist.lock"'}},
+        "unresolved-sdist": {"maturin_build": {"cargo_lock": '"@@//cargo:unresolved.lock"'}},
+    }
+    specific_overrides_v2 = dict(specific_overrides_v1)
+    specific_overrides_v2["jiter"] = {"maturin_build": {"cargo_lock": '"@@//cargo:jiter_new.lock"', "copts": '["-O3"]'}}
+
     member_lock = {
-        "pins": {"jiter": "jiter@0.5.0", "cryptography": "cryptography@43.0.0", "other": "other@1.0.0"},
+        "pins": {
+            "jiter": "jiter@0.5.0",
+            "jiter[extra]": "jiter[extra]@0.5.0",
+            "cryptography": "cryptography@43.0.0",
+            "other": "other@1.0.0",
+            "nosdist": "nosdist@1.0.0",
+            "unresolved-sdist": "unresolved-sdist@1.0.0",
+        },
         "packages": {
             "jiter@0.5.0": {"sdist_file": {"key": "s1"}},
+            "jiter[extra]@0.5.0": {"sdist_file": {"key": "s1"}},
             "cryptography@43.0.0": {"sdist_file": {"key": "s2"}},
             "other@1.0.0": {"sdist_file": {"key": "s3"}},
+            "nosdist@1.0.0": {},
+            "unresolved-sdist@1.0.0": {"sdist_file": {"key": "missing_key"}},
         },
     }
-    mixed_v2 = dict(mixed_v1)
-    mixed_v2["jiter"] = {"maturin_build": {"cargo_lock": '"@@//cargo:jiter_new.lock"', "copts": '["-O3"]'}}
-    slim_v1 = slim_member_lock(member_lock, member_lock["packages"], ws_overrides = mixed_v1, spoke_hook_subdirs = backend_subdirs)
-    slim_v2 = slim_member_lock(member_lock, member_lock["packages"], ws_overrides = mixed_v2, spoke_hook_subdirs = backend_subdirs)
+    rmap = {
+        "s1": "@pypi_jiter_0_5_0_tar_gz//file:jiter-0.5.0.tar.gz",
+        "s2": "@pypi_cryptography_43_0_0_tar_gz//file:cryptography-43.0.0.tar.gz",
+        "s3": "@pypi_other_1_0_0_tar_gz//file:other-1.0.0.tar.gz",
+    }
+    slim_v1 = slim_member_lock(
+        member_lock,
+        member_lock["packages"],
+        ws_overrides = specific_overrides_v1,
+        spoke_hook_subdirs = backend_subdirs,
+        merged_repo_map = rmap,
+    )
+    slim_v2 = slim_member_lock(
+        member_lock,
+        member_lock["packages"],
+        ws_overrides = specific_overrides_v2,
+        spoke_hook_subdirs = backend_subdirs,
+        merged_repo_map = rmap,
+    )
     env.expect.that_str(json.encode(slim_v2)).equals(json.encode(slim_v1))
+    env.expect.that_collection(slim_v1["packages"]["jiter"].get("hook_subdirs", [])).contains_exactly(["_cargo"])
+    env.expect.that_collection(slim_v1["packages"]["cryptography"].get("hook_subdirs", [])).contains_exactly(["_cargo"])
+    env.expect.that_bool("hook_subdirs" in slim_v1["packages"]["jiter[extra]"]).equals(False)
+    env.expect.that_bool("hook_subdirs" in slim_v1["packages"]["other"]).equals(False)
+    env.expect.that_bool("hook_subdirs" in slim_v1["packages"]["nosdist"]).equals(False)
+    env.expect.that_bool("hook_subdirs" in slim_v1["packages"]["unresolved-sdist"]).equals(False)
+    env.expect.that_bool("sdist_file" in slim_v1["packages"]["unresolved-sdist"]).equals(False)
 
     grouped_pins = {
         "jiter": {"base_target": {"": "jiter"}, "extras": {}},
@@ -450,10 +497,50 @@ def _test_filter_and_slim_repo_overrides_impl(env, target):
     env.expect.that_bool(cargo != None).equals(True)
     env.expect.that_str(cargo.build).contains('actual = "@ws__pkg_jiter//_cargo:pkg"')
     env.expect.that_str(cargo.build).contains('actual = "@ws__pkg_cryptography//_cargo:pkg"')
+    env.expect.that_bool("ws__pkg_other" in cargo.build).equals(False)
+
+    # 5. Fallback hook packages_info filters strictly to packages matched by fallback_overrides
+    #    so bumping an unrelated package leaves @<ws>__state inputs byte-identical.
+    fb_overrides = {"nosubdir-pkg": {"no_subdir_hook_build": {"opt": '"x"'}}}
+    fb_pkgs_v1 = {
+        "nosubdir-pkg@1.0.0": {"sdist_file": {"key": "s1"}},
+        "unrelated@1.0.0": {"sdist_file": {"key": "s2"}},
+    }
+    fb_pkgs_v2 = {
+        "nosubdir-pkg@1.0.0": {"sdist_file": {"key": "s1"}},
+        "unrelated@2.0.0": {"sdist_file": {"key": "s2"}},
+    }
+    fb_info_v1 = fallback_hook_packages_info_for_testing("ws", fb_pkgs_v1, assign_fork_slots(fb_pkgs_v1), fb_overrides, merged_repo_map = rmap)
+    fb_info_v2 = fallback_hook_packages_info_for_testing("ws", fb_pkgs_v2, assign_fork_slots(fb_pkgs_v2), fb_overrides, merged_repo_map = rmap)
+    env.expect.that_collection(fb_info_v1.keys()).contains_exactly(["nosubdir-pkg"])
+    env.expect.that_str(json.encode(fb_info_v2)).equals(json.encode(fb_info_v1))
 
 def _test_filter_and_slim_repo_overrides(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_filter_and_slim_repo_overrides_impl)
+
+def _resolution_marker_collision_subject_impl(_ctx):
+    exprs = {}
+    record_resolution_marker(exprs, "res_deadbeef", "sys_platform == 'linux'")
+    record_resolution_marker(exprs, "res_deadbeef", "sys_platform == 'linux'")
+    record_resolution_marker(exprs, "res_deadbeef", "sys_platform == 'darwin'")
+    return []
+
+_resolution_marker_collision_subject = rule(implementation = _resolution_marker_collision_subject_impl)
+
+def _test_resolution_marker_collision_fails_impl(env, target):
+    env.expect.that_target(target).failures().contains_predicate(
+        matching.contains("Resolution marker constraint name collision for 'res_deadbeef'"),
+    )
+
+def _test_resolution_marker_collision_fails(name):
+    util.helper_target(_resolution_marker_collision_subject, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_resolution_marker_collision_fails_impl,
+        expect_failure = True,
+    )
 
 def lock_repo_creation_test_suite(name):
     test_suite(
@@ -467,5 +554,6 @@ def lock_repo_creation_test_suite(name):
             _test_lock_contract_rejects_empty_workspace_repo,
             _test_spoke_payload_passthrough_and_isolation,
             _test_filter_and_slim_repo_overrides,
+            _test_resolution_marker_collision_fails,
         ],
     )

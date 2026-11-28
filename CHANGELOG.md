@@ -42,19 +42,48 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Hub-and-spoke per-package repository layout (#443).** Replaces the
+  monolithic `@<ws>__pkgs` repository with a version-free workspace control hub
+  (`@<ws>__state`) plus one spoke repository per canonical package
+  (`@<ws>__pkg_<underscore_name>`). Thin member repos (`@<repo>//<pkg>`) and
+  spoke target names (`:pkg`, `:pkg_s0`, `:pkg_s1`, ...) stay version-free via
+  deterministic fork slots, so a routine single-package version bump
+  regenerates and re-fetches only the bumped package's spoke repo and its new
+  wheel/sdist download repo while keeping `@<ws>__state`, thin member repos,
+  and all unchanged package spokes and `pypi_*` download repos cached. Global
+  remote file repos (`pypi_<sanitized_key>`) remain cross-workspace
+  deduplicated and share `--repo_contents_cache` entries across workspaces.
+  (Bazel's extension-wide `RepositoryMappingValue` still triggers package
+  reloading when versioned `pypi_*` / `<ws>__sdist_*` repo names change;
+  upstream per-entry tracking is in progress in `bazelbuild/bazel#32797`.)
+  - Sdist build repositories are renamed from `<ws>__pkgs_sdist_<key>` to
+    `<ws>__sdist_<pkg>__<version>`.
+  - Resolution-marker `config_setting` targets move into each thin repo's
+    `//_markers` package and use content-hashed names (`is_res_<hash>`) instead
+    of `is_res_<name>_<ver>`.
+  - User lock repo names that collide with reserved internal prefixes
+    (`<ws>__state`, `<ws>__pkg_*`, `<ws>__sdist_*`) now fail up front.
+  - **Backend authors (`package_repo_hook`):** Hooks with a non-empty
+    `package_repo_hook_subdir` (and legacy cargo hooks) now run per package
+    spoke rather than once per workspace. Each invocation receives only that
+    spoke's package in `packages_info`, sees a `//_sdist:<pkg_key>` shim, and
+    must emit a target named `<pkg_key>` or `<name>@<version>` so the spoke can
+    expose a version-free alias for thin repos. Hooks with an empty
+    `package_repo_hook_subdir` run in `@<ws>__state` and receive only the
+    packages matched by their overrides.
 - **Per-repo direct extras aggregation (#478).** Bare `@repo//<pkg>` targets now
   aggregate only the extras directly pinned for `<pkg>` in that repo's
   `pyproject.toml` (including extras hoisted from local workspace members),
-  replacing workspace-wide `<pkg>[_all_]@<ver>` aggregates in
-  `@<ws>__pkgs//_lock` that previously leaked extras and conflicting dependency
-  versions across members and conflict variants. Variant- and marker-gated
-  direct extras attach conditionally without triggering `no_match_error` or
-  `_no_variant` when unselected, multi-version pins isolate extras per version,
-  and `<pkg>:[]` is emitted only when `<pkg>` has direct extras. Targets that
-  depended only on bare `@repo//<pkg>` while relying on an extra requested
-  transitively by another third-party dependency should declare
-  `<pkg>[<extra>]` in `pyproject.toml` (then depend on `@repo//<pkg>` or
-  `@repo//<pkg>:[<extra>]`) or depend on the requesting package.
+  replacing workspace-wide `<pkg>[_all_]@<ver>` aggregates that previously
+  leaked extras and conflicting dependency versions across members and conflict
+  variants. Variant- and marker-gated direct extras attach conditionally without
+  triggering `no_match_error` or `_no_variant` when unselected, multi-version
+  pins isolate extras per version, and `<pkg>:[]` is emitted only when `<pkg>`
+  has direct extras. Targets that depended only on bare `@repo//<pkg>` while
+  relying on an extra requested transitively by another third-party dependency
+  should declare `<pkg>[<extra>]` in `pyproject.toml` (then depend on
+  `@repo//<pkg>` or `@repo//<pkg>:[<extra>]`) or depend on the requesting
+  package.
 - **PDM extras modeled as separate package targets.** PDM lock translation now
   models `pkg[extra]` as a separate package target matching `uv` and Poetry, so
   `@repo//pkg:[]` and transitive dependencies on bare `pkg` no longer inherit
@@ -134,13 +163,13 @@ All notable changes to this project will be documented in this file.
   are shared across sdist targets, and POSIX `/bin/sh` wrappers replace
   per-compile Python wrappers.
 - **Trimmed internal lock metadata.** Dropped intermediate `<member>_lock_json`
-  repos (#467) and the private `_packages.bzl` file (#456), slimmed
-  `package_repo` and `thin_package_repo` lock payloads (#467, #470), removed
+  repos (#467) and the private `_packages.bzl` file (#456), slimmed per-spoke
+  and `thin_package_repo` lock payloads (#443, #467, #470), removed
   `pin_versions.json` from thin repos, omitted `//_variants` on auto-generated
   `<workspace>__build` repos unless declared, and dropped workspace-wide
-  `[_all_]` targets (#478) and unused `_available_*` targets from `__pkgs//_lock`
-  while replacing `_explicit_*` / `_pin_*` / `_default_*` / `_usable_*` with
-  `_variant_state` and `_state`.
+  `[_all_]` targets (#478) and unused `_available_*` targets while replacing
+  `_explicit_*` / `_pin_*` / `_default_*` / `_usable_*` with `_variant_state`
+  and `_state` in `@<ws>__state`.
 
 ### Fixed
 

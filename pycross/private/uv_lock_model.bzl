@@ -30,7 +30,15 @@ load(
     "make_git_file_entry",
     "strip_sha256_prefix",
 )
-load(":util.bzl", "format_package_key", "hex_hash8", "resolution_marker_constraint_name", "url_decode_filename", "url_filename")
+load(
+    ":util.bzl",
+    "format_package_key",
+    "hex_hash8",
+    "record_resolution_marker",
+    "resolution_marker_constraint_name",
+    "url_decode_filename",
+    "url_filename",
+)
 load(
     ":uv_conflicts.bzl",
     "apply_repo_variant_pins_and_defaults",
@@ -293,7 +301,7 @@ def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_ide
             cname = resolution_marker_constraint_name(combined)
             fork_constraints.setdefault(fname, {})[(fversion, ftag)] = cname
             fork_constraints_by_key[format_package_key(fname, fversion, tag = ftag)] = cname
-            resolution_marker_exprs[cname] = combined
+            record_resolution_marker(resolution_marker_exprs, cname, combined)
 
     return packages, fork_constraints, fork_constraints_by_key, resolution_marker_exprs
 

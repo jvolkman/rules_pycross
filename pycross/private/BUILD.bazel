@@ -122,10 +122,10 @@ bzl_library(
         ":lock_contract",
         ":override_helpers",
         ":repo_slots",
+        ":spoke_hooks",
         ":util",
         ":variant_util",
         "//pycross/private/lock_render:reset_plan",
-        "//pycross/private/thin_repo:metadata",
         "@pycross_backends//:package_repo_dispatch",
         "@pycross_backends//:registry",
         "@pypackaging.bzl//:pypackaging",
@@ -138,7 +138,7 @@ bzl_library(
     deps = [
         ":build_text",
         ":lock_contract",
-        ":state_repo",
+        ":spoke_hooks",
         ":util",
         "//pycross/private/lock_render:cycle_plan",
         "@pycross_backends//:package_repo_dispatch",
@@ -434,6 +434,7 @@ bzl_library(
         ":override_helpers",
         ":pypi_file",
         ":repo_slots",
+        ":spoke_hooks",
         ":spoke_repo",
         ":state_repo",
         ":thin_package_repo",
@@ -537,6 +538,12 @@ bzl_library(
         "@bazel_skylib//lib:paths",
         "@pypackaging.bzl//:pypackaging",
     ],
+)
+
+bzl_library(
+    name = "spoke_hooks",
+    srcs = ["spoke_hooks.bzl"],
+    deps = ["@pycross_backends//:package_repo_dispatch"],
 )
 
 bzl_library(

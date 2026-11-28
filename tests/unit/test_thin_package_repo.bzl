@@ -4,7 +4,10 @@ load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
 load("@rules_testing//lib:util.bzl", "util")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:state_repo.bzl", "backend_tool_deps_labels", "run_package_repo_hooks")
+load("//pycross/private:spoke_hooks.bzl", "run_package_repo_hooks")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private:state_repo.bzl", "backend_tool_deps_labels")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:util.bzl", "coerce_transition_values", "is_platform_specific", "marker_evaluator_name", "split_setting_value", "url_filename")

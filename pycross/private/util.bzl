@@ -110,6 +110,49 @@ def resolution_marker_constraint_name(marker_expr):
     """
     return "res_{}".format(hex_hash8(marker_expr))
 
+def record_resolution_marker(exprs, cname, expr):
+    """Record `exprs[cname] = expr`, failing if `cname` already maps to a different value.
+
+    Guards content-hashed resolution constraint names (`res_<hex_hash8>`) against
+    silent hash collisions merging two distinct marker expressions.
+
+    Args:
+        exprs: Mutable dict mapping resolution constraint name -> marker expression
+            string or compound `{"variant": ..., "marker": ...}` dict.
+        cname: Resolution constraint name.
+        expr: Marker expression string or compound constraint dict.
+    """
+    if cname in exprs and exprs[cname] != expr:
+        fail("Resolution marker constraint name collision for '{}': {} vs {}".format(
+            cname,
+            repr(exprs[cname]),
+            repr(expr),
+        ))
+    exprs[cname] = expr
+
+def has_resolved_sdist(pkg, repo_map = None):
+    """Return True if `pkg` has a resolvable `sdist_file` reference.
+
+    Matches the predicate `spoke_repo.bzl` uses when emitting `//:sdist[_<slot>]`:
+    an explicit `label` or a `key` present in `repo_map` (when `repo_map` is provided).
+
+    Args:
+        pkg: Resolved package dict.
+        repo_map: Optional dict mapping remote file key -> repository label.
+
+    Returns:
+        Bool indicating whether an sdist archive target exists for `pkg`.
+    """
+    sdist_file = pkg.get("sdist_file")
+    if not sdist_file:
+        return False
+    if sdist_file.get("label"):
+        return True
+    key = sdist_file.get("key")
+    if not key:
+        return False
+    return True if repo_map == None else key in repo_map
+
 def format_package_key(name, version = "", extra = "", tag = ""):
     """Format a package key from its components.
 

@@ -41,7 +41,7 @@ load(
     "state_variant_state_label",
     "whldir_name",
 )
-load(":state_repo.bzl", "is_spoke_hook_backend", "run_package_repo_hooks")
+load(":spoke_hooks.bzl", "is_spoke_hook_backend", "run_package_repo_hooks")
 load(
     ":util.bzl",
     "base_package_key",

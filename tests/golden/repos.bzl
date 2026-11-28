@@ -242,6 +242,7 @@ def _register_case(
                 member_locks_by_name[member_name],
                 merged_packages,
                 fork_slots = fork_slots,
+                merged_repo_map = merged_repo_map,
             )),
             workspace_name = workspace_name,
             member_name = member_name,

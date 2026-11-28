@@ -486,7 +486,7 @@ maturin.override(
 )
 ```
 
-Run `bazel run @pypi//_cargo:jiter@<version>` to generate `Cargo.lock` for an overridden package.
+Run `bazel run @pypi//_cargo:jiter` to generate `Cargo.lock` for an overridden package.
 
 > [!NOTE]
 > During Rust cross-builds, Cargo links host proc-macros and build scripts with `cc` from `PATH` rather than the Bazel C/C++ toolchain. Make sure the execution host or container has a C compiler installed.

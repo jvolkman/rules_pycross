@@ -1751,7 +1751,7 @@ wheels = [
 
 # buildifier: disable=unused-variable
 def _test_uv_issue_1510_verbatim_lock_impl(env, target):
-    """End-to-end pipeline test (translate_uv -> resolve -> render_lock_bzl) on the verbatim #1510 uv.lock."""
+    """End-to-end pipeline test (translate_uv -> resolve -> render_spoke_build) on the verbatim #1510 uv.lock."""
     project = decode(_ISSUE_1510_PYPROJECT_TOML)
     lock = decode(_ISSUE_1510_UV_LOCK)
     raw = translate_uv(project, lock, _lock_model(dependency_groups = ["group:*"]))

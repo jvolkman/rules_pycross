@@ -23,10 +23,6 @@ def requirement(pkg):
     return "@@{repo_name}//%s" % (pkg_dir)
 """
 
-# Backwards-compat fallback for older backend_maturin releases registered before
-# `package_repo_hook_subdir` existed on `backends.register`.
-LEGACY_CARGO_HOOK_BACKENDS = ("maturin_build", "setuptools_rust_build")
-
 def requirements_bzl(rctx, pins, packages, testonly_pins = {}):
     """Render `requirements.bzl` exporting `requirement()`, `all_requirements`, and `all_testonly_requirements`.
 

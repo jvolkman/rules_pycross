@@ -174,12 +174,12 @@ def _test_workspace_reset_states_parity_impl(env, target):
         },
     }
     repo_map = {
-        k: "@ws__whl_{}//:wheel".format(k)
+        k: "@pypi_{}//:wheel".format(k)
         for k in ("k_pure", "k_sc", "k_su", "k_pat", "k_ve", "k_cn", "k_ag", "k_ca", "k_cb", "k_cc", "k_ma", "k_mb", "k_mc")
     }
-    repo_map["s_sc"] = "@ws__sdist_file_sc//file:sc.tar.gz"
-    repo_map["s_su"] = "@ws__sdist_file_su//file:su.tar.gz"
-    repo_map["s_cb"] = "@ws__sdist_file_cb//file:cb.tar.gz"
+    repo_map["s_sc"] = "@pypi_sc_1_0_tar_gz//file:sc.tar.gz"
+    repo_map["s_su"] = "@pypi_su_1_0_tar_gz//file:su.tar.gz"
+    repo_map["s_cb"] = "@pypi_cb_1_0_tar_gz//file:cb.tar.gz"
 
     slots = assign_fork_slots(packages)
     ws_states = compute_workspace_reset_states(packages, repo_map, cp, "ws", slots)
@@ -255,14 +255,14 @@ def _test_spoke_version_invariance_and_cycles_impl(env, target):
             },
         }
         rmap = {
-            "k_app": "@ws__whl_app_py3_none_any//:wheel",
-            "k_leaf": "@ws__whl_leaf_cp312_cp312_manylinux_2_17_x86_64//:wheel",
-            "s_leaf": "@ws__sdist_file_leaf//file:leaf-{}.tar.gz".format(dep_ver),
-            "k_ca": "@ws__whl_cyc_a_py3_none_any//:wheel",
-            "k_cb": "@ws__whl_cyc_b_py3_none_any//:wheel",
-            "k_cc": "@ws__whl_cyc_c_py3_none_any//:wheel",
+            "k_app": "@pypi_app_1_0_0_py3_none_any_whl//:wheel",
+            "k_leaf": "@pypi_leaf_cp312_whl//:wheel",
+            "s_leaf": "@pypi_leaf_tar_gz//file:leaf-{}.tar.gz".format(dep_ver),
+            "k_ca": "@pypi_cyc_a_1_0_py3_none_any_whl//:wheel",
+            "k_cb": "@pypi_cyc_b_py3_none_any_whl//:wheel",
+            "k_cc": "@pypi_cyc_c_1_0_py3_none_any_whl//:wheel",
         }
-        sdist_map = {"leaf@{}".format(dep_ver): "@ws__sdist_leaf//:wheel"}
+        sdist_map = {"leaf@{}".format(dep_ver): "@ws__sdist_leaf__{}//:wheel".format(dep_ver.replace(".", "_"))}
         slots = assign_fork_slots(pkgs)
         reset_states = compute_workspace_reset_states(pkgs, rmap, cp, "ws", slots)
         spokes = build_spoke_payloads(
@@ -317,7 +317,7 @@ def _test_spoke_hooks_shim_and_aliases_impl(env, target):
                 "version": "0.5.0",
                 "extra": "",
                 "slot": "s0",
-                "sdist_label": "@ws__sdist_file_jiter_s0//file:jiter-0.5.0.tar.gz",
+                "sdist_label": "@pypi_jiter_0_5_0_tar_gz//file:jiter-0.5.0.tar.gz",
             },
             {
                 "pkg_key": "jiter@0.6.0",
@@ -325,7 +325,7 @@ def _test_spoke_hooks_shim_and_aliases_impl(env, target):
                 "version": "0.6.0",
                 "extra": "",
                 "slot": "s1",
-                "sdist_label": "@ws__sdist_file_jiter_s1//file:jiter-0.6.0.tar.gz",
+                "sdist_label": "@pypi_jiter_0_6_0_tar_gz//file:jiter-0.6.0.tar.gz",
             },
         ],
     }
@@ -457,10 +457,10 @@ def _test_review_edge_cases_impl(env, target):
             },
         }
         rmap = {
-            "k_app": "@ws__whl_app__t_py3_none_any//:wheel",
-            "k_d0": "@ws__whl_dep__s0__t_py3_none_any//:wheel",
-            "k_d1": "@ws__whl_dep__s1__t_py3_none_any//:wheel",
-            "k_p": "@ws__whl_peer__t_py3_none_any//:wheel",
+            "k_app": "@pypi_app_1_0_py3_none_any_whl//:wheel",
+            "k_d0": "@pypi_dep_2_0_py3_none_any_whl//:wheel",
+            "k_d1": "@pypi_dep_{}_py3_none_any_whl//:wheel".format(hi_ver.replace(".", "_")),
+            "k_p": "@pypi_peer_1_0_py3_none_any_whl//:wheel",
         }
         slots = assign_fork_slots(pkgs)
         return build_spoke_payloads(
@@ -519,7 +519,7 @@ def _test_review_edge_cases_impl(env, target):
             "version": "1.0",
             "extra": "",
             "slot": "s0",
-            "sdist_label": "@ws__sdistfile_my_pkg__s0//file:my_pkg-1.0.tar.gz",
+            "sdist_label": "@pypi_my_pkg_1_0_tar_gz//file:my_pkg-1.0.tar.gz",
         }],
     }
 
@@ -533,7 +533,8 @@ def _test_review_edge_cases_impl(env, target):
     )
     env.expect.that_str(compact_files["_cargo/BUILD.bazel"]).contains('name = "pkg_s0",\n    actual = ":my-pkg@1.0",')
 
-    # 6. Extras proxy inside a gated cycle emits valid reset gate targets.
+    # 6. Extras proxy inside a gated cycle emits valid reset gate targets, AND every cross-spoke
+    #    reset-gate reference across all rendered spokes resolves to a defined target.
     cp = conflict_pairs([["v_a", "v_b"]])
     gc_pkgs = {
         "ca@1.0": {
@@ -551,11 +552,16 @@ def _test_review_edge_cases_impl(env, target):
             "wheel_candidates": [_wheel("cb-1.0-py3-none-any.whl", "k_cb")],
             "marker_dependencies": [{"key": "ca@1.0"}],
         },
+        "caller@1.0": {
+            "wheel_candidates": [_wheel("caller-1.0-py3-none-any.whl", "k_caller")],
+            "marker_dependencies": [{"key": "cb@1.0"}],
+        },
     }
     gc_rmap = {
-        "k_ca": "@ws__whl_ca__t_cp312_cp312_manylinux_2_17_x86_64//:wheel",
-        "s_ca": "@ws__sdistfile_ca//file:ca-1.0.tar.gz",
-        "k_cb": "@ws__whl_cb__t_py3_none_any//:wheel",
+        "k_ca": "@pypi_ca_1_0_cp312_whl//:wheel",
+        "s_ca": "@pypi_ca_1_0_tar_gz//file:ca-1.0.tar.gz",
+        "k_cb": "@pypi_cb_1_0_py3_none_any_whl//:wheel",
+        "k_caller": "@pypi_caller_1_0_py3_none_any_whl//:wheel",
     }
     gc_slots = assign_fork_slots(gc_pkgs)
     gc_reset = compute_workspace_reset_states(gc_pkgs, gc_rmap, cp, "ws", gc_slots)
@@ -564,16 +570,70 @@ def _test_review_edge_cases_impl(env, target):
         "ws__state",
         gc_pkgs,
         gc_rmap,
-        {"ca@1.0": "@ws__sdist_ca//:wheel"},
+        {"ca@1.0": "@ws__sdist_ca__1_0//:wheel"},
         gc_slots,
         cycle_groups = {"gcyc": ["ca@1.0", "ca[ext]@1.0", "cb@1.0"]},
         has_variants = True,
         reset_states = gc_reset,
     )
-    ca_gc_build = render_spoke_build(gc_spokes["ca"].payload)
+    rendered_by_repo = {
+        spoke.spoke_repo: render_spoke_build(spoke.payload)
+        for spoke in gc_spokes.values()
+    }
+    ca_gc_build = rendered_by_repo["ws__pkg_ca"]
     env.expect.that_str(ca_gc_build).contains('name = "_raw_reset_gate",')
     env.expect.that_str(ca_gc_build).contains('name = "_scc_reset_gate",')
     env.expect.that_str(ca_gc_build).contains('name = "_reset_gate_[ext]",')
+
+    # Cross-spoke reset-gate closure check: every @ws__pkg_*//:_*reset_gate* reference resolves.
+    checked_refs = 0
+    for src_repo, build_text in rendered_by_repo.items():
+        for chunk in build_text.split('"@ws__pkg_')[1:]:
+            label = chunk.split('"', 1)[0]
+            if "//:" not in label:
+                continue
+            dst_suffix, target_name = label.split("//:", 1)
+            if "reset_gate" not in target_name:
+                continue
+            dst_repo = "ws__pkg_" + dst_suffix
+            env.expect.where(src = src_repo, ref = label).that_bool(dst_repo in rendered_by_repo).equals(True)
+            env.expect.where(src = src_repo, ref = label).that_bool('name = "{}",'.format(target_name) in rendered_by_repo[dst_repo]).equals(True)
+            checked_refs += 1
+    env.expect.that_bool(checked_refs >= 2).equals(True)
+
+    # 7. Adding a second version of a dependency shifts its fork slot ("" -> "s0"/"s1") and
+    #    updates the referencing spoke's payload accordingly.
+    one_ver_pkgs = {
+        "app@1.0": {
+            "wheel_candidates": [_wheel("app-1.0-py3-none-any.whl", "k_app")],
+            "marker_dependencies": [{"key": "dep@1.0"}],
+        },
+        "dep@1.0": {
+            "wheel_candidates": [_wheel("dep-1.0-py3-none-any.whl", "k_d1")],
+        },
+    }
+    two_ver_pkgs = {
+        "app@1.0": {
+            "wheel_candidates": [_wheel("app-1.0-py3-none-any.whl", "k_app")],
+            "marker_dependencies": [{"key": "dep@1.0"}],
+        },
+        "dep@1.0": {
+            "wheel_candidates": [_wheel("dep-1.0-py3-none-any.whl", "k_d1")],
+        },
+        "dep@2.0": {
+            "wheel_candidates": [_wheel("dep-2.0-py3-none-any.whl", "k_d2")],
+        },
+    }
+    ver_rmap = {
+        "k_app": "@pypi_app_1_0_whl//:wheel",
+        "k_d1": "@pypi_dep_1_0_whl//:wheel",
+        "k_d2": "@pypi_dep_2_0_whl//:wheel",
+    }
+    app_one = build_spoke_payloads("ws", "ws__state", one_ver_pkgs, ver_rmap, {}, assign_fork_slots(one_ver_pkgs))["app"].payload
+    app_two = build_spoke_payloads("ws", "ws__state", two_ver_pkgs, ver_rmap, {}, assign_fork_slots(two_ver_pkgs))["app"].payload
+    env.expect.that_bool(json.encode(app_one) != json.encode(app_two)).equals(True)
+    env.expect.that_str(app_one["entries"][0]["deps"][0]["target"]).equals("pkg")
+    env.expect.that_str(app_two["entries"][0]["deps"][0]["target"]).equals("pkg_s0")
 
 def _test_review_edge_cases(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

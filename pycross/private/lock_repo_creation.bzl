@@ -26,20 +26,20 @@ load(
 )
 load("//pycross/private:pypi_file.bzl", "pypi_file")
 load("//pycross/private:repo_slots.bzl", "assign_fork_slots")
+load("//pycross/private:spoke_hooks.bzl", "is_spoke_hook_backend", "spoke_hook_backend_subdirs")
 load("//pycross/private:spoke_repo.bzl", "build_spoke_payloads", "spoke_repo")
 load(
     "//pycross/private:state_repo.bzl",
-    "is_spoke_hook_backend",
     "merge_workspace_locks",
     "normalize_workspace_variants",
     "slim_member_lock",
-    "spoke_hook_backend_subdirs",
     "state_repo",
 )
 load("//pycross/private:thin_package_repo.bzl", "thin_package_repo")
 load(
     "//pycross/private:util.bzl",
     "TRUE_FLAG_VALUES",
+    "has_resolved_sdist",
     "hex_hash8",
     "parse_flag_arg",
     "parse_package_key",
@@ -346,15 +346,28 @@ def _filter_spoke_overrides(ws_overrides, spoke_hooks, canon_name):
             filtered[pkg_spec] = kept
     return filtered
 
-def _fallback_hook_packages_info(workspace_name, merged_packages, fork_slots):
-    """Build JSON-serializable `packages_info` for fallback hooks with empty subdir."""
+def _fallback_hook_packages_info(
+        workspace_name,
+        merged_packages,
+        fork_slots,
+        fallback_overrides,
+        merged_repo_map = None):
+    """Build JSON-serializable `packages_info` for fallback hooks with empty subdir.
+
+    Restricts entries to packages matched by `fallback_overrides` so bumping an
+    unrelated package version leaves `@<ws>__state` inputs unchanged.
+    """
+    if not fallback_overrides:
+        return {}
     packages_info = {}
     for pkg_key in sorted(merged_packages.keys()):
         parts = parse_package_key(pkg_key)
         if parts.extra:
             continue
         norm_name = pypackaging.utils.canonicalize_name(parts.name)
-        has_sdist = bool(merged_packages[pkg_key].get("sdist_file"))
+        if not merge_backend_overrides(fallback_overrides, norm_name, parts.version):
+            continue
+        has_sdist = has_resolved_sdist(merged_packages[pkg_key], merged_repo_map)
         entry = {
             "version": parts.version,
             "package_key": pkg_key,
@@ -464,7 +477,7 @@ def create_repos(
             slot = fork_slots.get(pkg_key, "")
             pkg_sdist_repo = sdist_repo_name(workspace_name, pkg_key)
             if pkg_sdist_repo in used_sdist_repos:
-                pkg_sdist_repo = "{}_{}".format(pkg_sdist_repo, hex_hash8(pkg_key))
+                pkg_sdist_repo = "{}__{}".format(pkg_sdist_repo, hex_hash8(pkg_key))
             used_sdist_repos[pkg_sdist_repo] = True
             sdist_repo_map[pkg_key] = "@{}//:wheel".format(pkg_sdist_repo)
 
@@ -543,10 +556,16 @@ def create_repos(
             state_repo_attrs["state_data"] = json.encode(state_payload)
         fallback_overrides = _filter_package_repo_overrides(ws_overrides, fallback_hooks)
         if fallback_overrides:
-            state_repo_attrs["override_configs"] = json.encode(fallback_overrides)
-            state_repo_attrs["fallback_hook_packages"] = json.encode(
-                _fallback_hook_packages_info(workspace_name, merged_packages, fork_slots),
+            fallback_pkgs = _fallback_hook_packages_info(
+                workspace_name,
+                merged_packages,
+                fork_slots,
+                fallback_overrides,
+                merged_repo_map = merged_repo_map,
             )
+            if fallback_pkgs:
+                state_repo_attrs["override_configs"] = json.encode(fallback_overrides)
+                state_repo_attrs["fallback_hook_packages"] = json.encode(fallback_pkgs)
         state_repo(**state_repo_attrs)
 
         # Per-package spoke repos (@<ws>__pkg_<underscore_name>).
@@ -592,6 +611,7 @@ def create_repos(
                     fork_slots = fork_slots,
                     ws_overrides = ws_overrides,
                     spoke_hook_subdirs = hook_backend_subdirs,
+                    merged_repo_map = merged_repo_map,
                 )),
                 workspace_name = workspace_name,
                 member_name = repo.name,
@@ -627,3 +647,4 @@ known_packages_from_lock_for_testing = _known_packages_from_lock
 extra_build_tool_names_for_testing = _extra_build_tool_names
 filter_package_repo_overrides_for_testing = _filter_package_repo_overrides
 filter_spoke_overrides_for_testing = _filter_spoke_overrides
+fallback_hook_packages_info_for_testing = _fallback_hook_packages_info

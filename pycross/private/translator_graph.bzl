@@ -16,6 +16,7 @@ load(
     ":util.bzl",
     "base_package_key",
     "format_package_key",
+    "record_resolution_marker",
     "resolution_marker_constraint_name",
 )
 
@@ -61,9 +62,13 @@ def find_package_marker_forks(packages, markers_by_pkg = None, allow_unmarked_fa
                 seen_unmarked = True
                 version_constraints[fversion] = ""
                 continue
+
+            # Note: if two versions of the same package carry identical marker
+            # strings, they intentionally share `cname` and the resolver selects
+            # the highest version (preserving pre-existing fork semantics).
             cname = resolution_marker_constraint_name(marker_expr)
             version_constraints[fversion] = cname
-            resolution_marker_exprs[cname] = marker_expr
+            record_resolution_marker(resolution_marker_exprs, cname, marker_expr)
         forks_by_name[fname] = version_constraints
 
     return resolution_marker_exprs, forks_by_name
@@ -756,10 +761,6 @@ def resolve_lock_graph(
         if edge.from_local and not constraint:
             base_key = base_package_key(edge.pkg_key)
             cname = graph.fork_constraints.get(base_key)
-            if not cname:
-                marker = graph.distinct_packages.get(base_key, {}).get("markers", "")
-                if marker:
-                    cname = resolution_marker_constraint_name(marker)
             if cname and cname in resolution_marker_exprs:
                 constraint = cname
         pinned_keys.setdefault(edge.pin_name, {})[constraint] = edge.pkg_key

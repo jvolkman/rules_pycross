@@ -15,6 +15,7 @@ load(
 load(
     ":util.bzl",
     "parse_package_key",
+    "record_resolution_marker",
     "resolution_marker_constraint_name",
 )
 load(
@@ -561,20 +562,28 @@ def resolve_uv_pins(
             if branch["needs_marker"]:
                 marker = branch["effective_marker"]
                 marker_key = resolution_marker_constraint_name(marker)
-                resolution_marker_exprs[marker_key] = marker
+                record_resolution_marker(resolution_marker_exprs, marker_key, marker)
 
                 if raw_constraint:
                     constraint_key = "{}_{}".format(raw_constraint, marker_key)
-                    resolution_marker_exprs[constraint_key] = {
+                    record_resolution_marker(resolution_marker_exprs, constraint_key, {
                         "variant": raw_constraint,
                         "marker": marker_key,
-                    }
+                    })
                 else:
                     constraint_key = marker_key
             else:
                 constraint_key = raw_constraint
 
-            pinned_keys.setdefault(pin_name, {})[constraint_key] = branch["pkg_key"]
+            pin_map = pinned_keys.setdefault(pin_name, {})
+            if constraint_key in pin_map and pin_map[constraint_key] != branch["pkg_key"]:
+                fail("Duplicate pin branch for '{}' under constraint '{}': '{}' vs '{}'".format(
+                    pin_name,
+                    constraint_key,
+                    pin_map[constraint_key],
+                    branch["pkg_key"],
+                ))
+            pin_map[constraint_key] = branch["pkg_key"]
             for edge in branch["entries"]:
                 record_root_marker(root_dependency_markers, pin_name, edge.avail_marker)
                 if pin_name != base_name:

@@ -91,13 +91,21 @@ bazel test "$@" //:test_config_settings_variant_b --@project//_variants=extra_va
 
 # Variant-independent packages install once across targets that transition @project//_variants.
 # (jinja2 has conflict-gated edges in uv.lock, so it stays per-configuration.)
-installs=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//:test_config_settings_variant_a + //:test_config_settings_variant_b))' \
-  --output=text 2>/dev/null | grep "^  Outputs:")
+installs_aquery=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//:test_config_settings_variant_a + //:test_config_settings_variant_b))' \
+  --output=text 2>/dev/null)
+installs=$(grep "^  Outputs:" <<<"$installs_aquery")
 for pkg in "__pkg_idna/\(_reset_\)\?pkg\(_s[0-9]\+\)\?" "__pkg_markupsafe/\(_reset_\)\?pkg"; do
   count=$(grep -c "${pkg} (TreeArtifact)" <<<"$installs" || true)
   if [[ "$count" != 1 ]]; then
     echo "Expected 1 install of ${pkg} across config_settings variants, got ${count}:"
     echo "$installs"
+    exit 1
+  fi
+done
+for whl in "idna-3\.7-" "markupsafe-3\.0\.4-"; do
+  if ! grep -q "$whl" <<<"$installs_aquery"; then
+    echo "Expected wheel ${whl} in config_settings variant installs, got:"
+    echo "$installs_aquery" | grep -E "^  (Inputs|Outputs):"
     exit 1
   fi
 done

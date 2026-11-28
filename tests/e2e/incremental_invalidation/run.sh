@@ -1,15 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 
-# Verifies O(1) incremental repo invalidation on a single-package version bump (#443):
-# bumping six 1.16.0 -> 1.17.0 invalidates ONLY @uv__pkg_six (plus creating the
-# new global wheel repo pypi_six_1_17_0_*), leaving:
+# Verifies O(1) incremental repository invalidation and re-fetching on a
+# single-package version bump (#443): bumping six 1.16.0 -> 1.17.0 regenerates
+# ONLY @uv__pkg_six and creates/fetches ONLY the new global wheel repo
+# pypi_six_1_17_0_*, leaving:
 #   - @uv (thin member facade)
 #   - @uv__state (workspace variant state, reset.bzl, _backend/)
 #   - @uv__pkg_python_dateutil (upstream spoke depending directly on six)
 #   - @uv__pkg_cowsay (sibling spoke)
 #   - their global wheel repos (pypi_cowsay_*, pypi_python_dateutil_*)
-# completely untouched and never re-fetched.
+# with identical fingerprints and zero Starlark repository re-fetches.
+# Note: because global wheel repos keep versioned names for cross-workspace
+# deduplication and --repo_contents_cache sharing, Bazel's extension-wide
+# RepositoryMappingValue still reloads packages until bazelbuild/bazel#32797.
 
 src_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$src_dir/../../.." && pwd)"

@@ -10,11 +10,10 @@ spokes and thin member repos:
 - Optional fallback `PACKAGE_REPO_HOOKS` with empty `package_repo_hook_subdir`.
 """
 
-load("@pycross_backends//:package_repo_dispatch.bzl", "PACKAGE_REPO_HOOKS", "PACKAGE_REPO_HOOK_SUBDIRS")
+load("@pycross_backends//:package_repo_dispatch.bzl", "PACKAGE_REPO_HOOKS")
 load("@pycross_backends//:registry.bzl", "BACKEND_CONFIGS")
 load("@pypackaging.bzl", "pypackaging")
 load("//pycross/private/lock_render:reset_plan.bzl", "render_state_reset_bzl")
-load("//pycross/private/thin_repo:metadata.bzl", "LEGACY_CARGO_HOOK_BACKENDS")
 load(":build_text.bzl", "alias", "flag_setting")
 load(
     ":lock_contract.bzl",
@@ -27,7 +26,15 @@ load(
 )
 load(":override_helpers.bzl", "merge_backend_overrides")
 load(":repo_slots.bzl", "assign_fork_slots")
-load(":util.bzl", "base_package_key", "is_wheel_platform_specific", "parse_package_key", "underscore_name")
+load(":spoke_hooks.bzl", "is_spoke_hook_backend", "run_package_repo_hooks")
+load(
+    ":util.bzl",
+    "base_package_key",
+    "has_resolved_sdist",
+    "is_wheel_platform_specific",
+    "parse_package_key",
+    "underscore_name",
+)
 load(":variant_util.bzl", "variant_item_qname", "variant_set_suffix")
 
 def _merge_package_entries(entries):
@@ -147,33 +154,13 @@ def merge_workspace_locks(member_locks, skip_variant_members = None):
         result["member_variant_flags"] = member_variant_flags
     return result
 
-def spoke_hook_backend_subdirs(hooks = None, hook_subdirs = None):
-    """Map each spoke-scoped hook backend name to its target subdirectory name.
-
-    Args:
-        hooks: Optional dict of `{backend_name: hook_fn}` (defaults to `PACKAGE_REPO_HOOKS`).
-        hook_subdirs: Optional dict of `{backend_name: subdir}` (defaults to `PACKAGE_REPO_HOOK_SUBDIRS`).
-
-    Returns:
-        Dict mapping spoke-scoped `backend_name -> subdir` (e.g. `{"maturin_build": "_cargo"}`).
-    """
-    hooks = PACKAGE_REPO_HOOKS if hooks == None else hooks
-    subdirs = PACKAGE_REPO_HOOK_SUBDIRS if hook_subdirs == None else hook_subdirs
-    result = {}
-    for backend_name in sorted(hooks.keys()):
-        subdir = subdirs.get(backend_name)
-        if subdir:
-            result[backend_name] = subdir
-        elif backend_name in LEGACY_CARGO_HOOK_BACKENDS and backend_name not in subdirs:
-            result[backend_name] = "_cargo"
-    return result
-
 def slim_member_lock(
         member_lock,
         merged_packages,
         fork_slots = None,
         ws_overrides = None,
-        spoke_hook_subdirs = None):
+        spoke_hook_subdirs = None,
+        merged_repo_map = None):
     """Build the minimal, version-free per-member manifest needed by `thin_package_repo`.
 
     Rewrites every pin target key to a version-free `slot_key` (`foo`, `foo@s0`,
@@ -188,6 +175,8 @@ def slim_member_lock(
         fork_slots: Optional precomputed fork slots dict from `assign_fork_slots`.
         ws_overrides: Optional workspace override configs dict (`{override_key: {backend: attrs}}`).
         spoke_hook_subdirs: Optional `{backend_name: subdir}` dict from `spoke_hook_backend_subdirs`.
+        merged_repo_map: Optional remote file key -> repository label dict for matching
+            `spoke_repo.bzl`'s resolved sdist predicate.
 
     Returns:
         Version-free slimmed dict suitable for `json.encode()` into `thin_package_repo.lock_data`.
@@ -223,11 +212,12 @@ def slim_member_lock(
             slim_pkg["wheel_platform_specific"] = True
         if parts.extra and merged_pkg.get("wheel_candidates"):
             slim_pkg["extras_proxy"] = False
-        if merged_pkg.get("sdist_file"):
+        has_sdist = has_resolved_sdist(merged_pkg, merged_repo_map)
+        if has_sdist:
             slim_pkg["sdist_file"] = True
         if member_pkg.get("availability_markers"):
             slim_pkg["availability_markers"] = member_pkg["availability_markers"]
-        if not parts.extra and merged_pkg.get("sdist_file") and ws_overrides and spoke_hook_subdirs:
+        if not parts.extra and has_sdist and ws_overrides and spoke_hook_subdirs:
             pkg_name = pypackaging.utils.canonicalize_name(parts.name)
             matched_backends = merge_backend_overrides(ws_overrides, pkg_name, parts.version)
             matched_subdirs = sorted({
@@ -332,67 +322,6 @@ def backend_tool_deps_labels(tool_packages, known_base_packages, build_repo):
         if pypackaging.utils.canonicalize_name(pkg) in known:
             labels.append("@{}//{}:pkg".format(build_repo, underscore_name(pkg)))
     return labels
-
-def is_spoke_hook_backend(backend_name, hook_subdirs = None):
-    """Return True if `backend_name` declares a spoke-scoped hook subdirectory.
-
-    Args:
-        backend_name: Registered build backend rule name.
-        hook_subdirs: Optional dict overriding `PACKAGE_REPO_HOOK_SUBDIRS`.
-
-    Returns:
-        Bool indicating whether this backend's hook runs inside each spoke repo.
-    """
-    subdirs = PACKAGE_REPO_HOOK_SUBDIRS if hook_subdirs == None else hook_subdirs
-    if subdirs.get(backend_name):
-        return True
-    return backend_name in LEGACY_CARGO_HOOK_BACKENDS and backend_name not in subdirs
-
-def run_package_repo_hooks(hooks, packages_info, override_configs):
-    """Run registered package_repo hooks, deduplicating backends that share a hook function.
-
-    Args:
-        hooks: Dict mapping backend_name -> hook_fn.
-        packages_info: Dict of normalized_name -> `{"versions": [struct(...)]}`.
-        override_configs: Dict of pkg_spec -> `{backend_name: backend_attrs}`.
-
-    Returns:
-        Dict mapping relative output path (`"dir/filename"`) -> file content.
-    """
-    grouped_hooks = []  # list of (hook_fn, [backend_names])
-    for backend_name, hook_fn in sorted(hooks.items()):
-        found = False
-        for idx, entry in enumerate(grouped_hooks):
-            if entry[0] == hook_fn:
-                grouped_hooks[idx] = (entry[0], entry[1] + [backend_name])
-                found = True
-                break
-        if not found:
-            grouped_hooks.append((hook_fn, [backend_name]))
-
-    hook_files = {}  # "dir/filename" -> [content, ...]
-    for hook_fn, backend_names in grouped_hooks:
-        backend_overrides = {}
-        for pkg_spec, backends in override_configs.items():
-            merged_attrs = {}
-            matched = False
-            for backend_name in backend_names:
-                if backend_name in backends:
-                    matched = True
-                    merged_attrs.update(backends[backend_name])
-            if matched:
-                backend_overrides[pkg_spec] = merged_attrs
-
-        if not backend_overrides:
-            continue
-
-        results = hook_fn(packages_info, backend_overrides)
-        for result in results:
-            for filename, content in result.files.items():
-                path = "{}/{}".format(result.dir, filename)
-                hook_files.setdefault(path, []).append(content)
-
-    return {path: "\n".join(contents) for path, contents in hook_files.items()}
 
 def render_state_build(variant_items, normalized_variants, member_variant_flags, qname_to_resolvers = None):
     """Render root `BUILD.bazel` for a workspace `@<ws>__state` repository.
