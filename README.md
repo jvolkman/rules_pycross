@@ -75,7 +75,7 @@ PDM, Poetry, and PEP 751 `pylock.toml` use the same `workspace()`, `repo()`, and
 | uv (`uv.lock`) | `@rules_pycross//pycross/extensions:uv.bzl` | `uv` | Supports uv workspaces and conflict variants. |
 | PDM (`pdm.lock`) | `@rules_pycross//pycross/extensions:pdm.bzl` | `pdm` | Looks up entries without URLs via the Simple API. |
 | Poetry (`poetry.lock`) | `@rules_pycross//pycross/extensions:poetry.bzl` | `poetry` | Looks up entries without URLs via the Simple API. |
-| PEP 751 (`pylock.toml`) | `@rules_pycross//pycross/extensions:pylock.bzl` | `pylock` | Graphless locks (`pip lock`, `uv export`) install all marker-matching packages together. |
+| PEP 751 (`pylock.toml`) | `@rules_pycross//pycross/extensions:pylock.bzl` | `pylock` | Graphless locks (`pip lock`, `uv export`) bundle marker-matching packages per repo and honor lock-declared `dependency-groups` and `extras`. |
 
 ### Native C/C++ toolchain setup
 
@@ -187,7 +187,7 @@ uv.repo(
 
 ### Monorepos and multiple lock files
 
-A workspace lock file can feed one shared repository or separate repositories per member. Repositories in the same `workspace()` share one backing package repository, so common wheels and source builds run once:
+A workspace lock file can feed one shared repository or separate repositories per member. Repositories in the same `workspace()` share backing per-package repositories, so common wheels and source builds run once:
 
 ```python
 uv = use_extension("@rules_pycross//pycross/extensions:uv.bzl", "uv")
@@ -297,7 +297,7 @@ Common `package()` attributes (see [`docs/ext_uv.md`](docs/ext_uv.md) for the fu
 | `build_mode` | `"auto"` (prefer wheel, else sdist), `"always"` (build from source), or `"never"` (wheels only; a `build_target` is still used). |
 | `pre_build_patches`, `post_install_patches` | Unified diff patches applied atomically before building or after installing (supports git renames, copies, mode changes, and empty files). |
 | `ignore_dependencies`, `extra_dependencies` | Drop or add runtime dependency keys when upstream metadata is wrong. |
-| `install_exclude_globs` | File globs to skip during wheel installation. |
+| `install_exclude_globs` | File globs to skip during wheel installation (also filtered from venv symlinks and `PycrossPackageInfo`). |
 | `site_paths`, `bin_paths`, `data_paths`, `include_paths` | Override auto-detected wheel paths. |
 | `precompile` | `"auto"`, `"enabled"`, or `"disabled"` for `.pyc` compilation. |
 | `source` | Source URL or path (or `"*"` for all sources) to disambiguate when a lockfile contains the same `name@version` from multiple sources. |
@@ -637,7 +637,7 @@ common --@rules_pycross//pycross/settings:unavailable_package_mode=fail_at_execu
 
 Unselected `uv` conflicts without a default always fail with a message naming the `_variants` flags to set. This happens at analysis time by default, or at execution time under `fail_at_execution`.
 
-Broken sdist configurations, such as missing `build-system.requires` packages in the lock file or missing `meson`, `cmake`, `ninja`, or `maturin` in `tool_deps`, always analyze normally. They fail at execution time with `Cannot build <sdist> from source: ...` so `cquery` and aspects keep working.
+Broken sdist configurations, such as missing `build-system.requires` packages in the lock file or missing `setuptools`, `meson`, `cmake`, `ninja`, or `maturin` in `tool_deps`, always analyze normally. They fail at execution time with `Cannot build <sdist> from source: ...` so `cquery` and aspects keep working.
 
 ---
 

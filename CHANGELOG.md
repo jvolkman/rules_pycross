@@ -33,11 +33,14 @@ All notable changes to this project will be documented in this file.
   shared by all backends.
 - **`PycrossBuildExecRuntimeInfo.bytecode_cache_tag`** exposes the target
   interpreter's PEP 3147 bytecode cache tag (e.g. `cpython-314`).
-- **Lock translator support** for transitive PEP 735 `{include-group = ...}`,
-  Poetry `[tool.poetry.extras]`, PDM multi-project `projects = ["*"]`, and
-  PDM 4.6.0 per-extra dependency markers (`pdm-project/pdm#2638`), splitting
-  multi-extra `pdm.lock` entries into per-extra packages with self-referencing
-  extra support while preserving compatibility with older `< 4.6.0` locks.
+- **Lock translator support (#483, #485)** for transitive PEP 735
+  `{include-group = ...}`, Poetry `[tool.poetry.extras]`, PDM multi-project
+  `projects = ["*"]`, PDM 4.6.0 per-extra dependency markers
+  (`pdm-project/pdm#2638`, splitting multi-extra `pdm.lock` entries into
+  per-extra packages with self-referencing extra support while preserving
+  compatibility with older `< 4.6.0` locks), and PEP 751 `pylock.toml`
+  top-level `dependency-groups`, `default-groups`, and `extras` (including
+  standalone `pylock.toml` files without `pyproject.toml`).
 - **`null` values in `PYCROSS_ENV_VARS_FILE`** let pre-build hooks delete
   environment keys without dropping unrelated entries.
 - **Optional `rules_rust` toolchain in `pycross_generate_cargo_lock`**, plus
@@ -113,9 +116,23 @@ All notable changes to this project will be documented in this file.
   reached only through a testonly local member or path dependency become
   testonly pins (`all_testonly_requirements`), and `["*", "group:*;testonly"]`
   now honors `;testonly`.
-- **Native `linux_<arch>` wheel preference (`pypackaging.bzl` 0.4.1).**
-  `linux_<arch>` wheels now rank ahead of `manylinux_*` and `musllinux_*` tags
-  (matching upstream `packaging`). Also bumped `toml.bzl` to `0.6.1`.
+- **Per-repo bundling for graphless `pylock.toml` environments (#485).**
+  Replaced spoke-level `_link_through_hub()` synthetic cycles for graphless
+  PEP 751 `pylock.toml` locks (and PDM orphan fallbacks) with repo-local
+  `//:_env` bundling in `thin_package_repo`, eliminating multi-repo Bazel
+  cycles and dev-dependency leakage across repos while excluding sdist-fallback
+  packages from `<ws>__build`'s `//:_env`.
+- **Isolated `HOME` and `XDG_CACHE_HOME` in sdist builds (#487).** Source
+  builds now default `HOME` to `<temp_dir>/home`, `XDG_CACHE_HOME` to
+  `<temp_dir>/home/.cache`, and `USERPROFILE` to `<temp_dir>/home` on Windows
+  (overridable via `build_env`), preventing build scripts that expand `~` (such
+  as `triton`) from hitting read-only host home directories under sandboxing or
+  leaking host state locally.
+- **Native `linux_<arch>` wheel preference and dependency bumps (#408, #439,
+  #444, #486).** `linux_<arch>` wheels now rank ahead of `manylinux_*` and
+  `musllinux_*` tags (matching upstream `packaging` via `pypackaging.bzl`
+  0.4.1). Bumped `toml.bzl` to `0.6.1`, `repairwheel` to `0.8.1`, `packaging`
+  to `26.4`, and `delvewheel` to `1.13.3`.
 - **Root-wins override precedence.** Root-module backend overrides now win over
   dependency modules, and duplicate overrides in the same module fail instead of
   silently shadowing.
@@ -149,8 +166,9 @@ All notable changes to this project will be documented in this file.
 - **Repo and analysis performance.** Lockfiles and `pyproject.toml` files parse
   once per workspace, workspace lock translation and resolution are hoisted
   across members (#471), pure repo rules are `reproducible = True`, unused wheel
-  download repos are omitted (#470), and universal `py3-none-any` wheels bypass
-  wheel chooser targets. PEP 508 marker environment settings consolidate into a
+  download repos are omitted (#470), remote-file deduplication skips redundant
+  `sanitize_name` calls across member repos (#481), and universal
+  `py3-none-any` wheels bypass wheel chooser targets. PEP 508 marker environment settings consolidate into a
   single `markers:env` target (#464), thin library proxies drop unused `deps`
   and `rules_python` attributes (#463), cycle member dependency planning moves
   to repo-rule time (#466), and `marker_uses_extra` (#472) and
@@ -184,15 +202,20 @@ All notable changes to this project will be documented in this file.
   toolchain environment (`PATH`, `INCLUDE`, `LIB`) with native Windows virtualenv
   handling into wheel builds. (Windows support remains best-effort with no
   Windows CI.)
-- **Sdist builds and CC layer (#453, #457, #460).** Fixed `CXXFLAGS` flag
-  shadowing and `wrap_compiler("cxx")` flag forwarding, `$(location)` `data`
-  expansion in `config_settings`, structured flag-list quoting across POSIX and
-  Windows (and excluding `.dll` files from `shared_libs`), GNU archive group
-  preservation (`-Wl,--start-group`/`-Wl,--end-group`) on Linux links
-  (including partial `-r` links and mixed linker argument forms), `native_deps`
-  defines and PIC archives, `pkg_config_files` across all builders, user
-  `build_env` preservation, `meson`/`cmake` edge cases, native musl builds, and
-  large-argument performance in the POSIX compiler wrapper.
+- **Sdist builds and CC layer (#453, #457, #460, #484, #487).** Fixed
+  `CXXFLAGS` flag shadowing and `wrap_compiler("cxx")` flag forwarding,
+  forwarded C++-only header/stdlib flags from `CXXFLAGS` in the POSIX `$CC`
+  wrapper when compiling C++ sources (`setuptools < 72.2` under
+  `-nostdlibinc`/`-nostdinc++`), validated `required_build_packages` in
+  `setuptools_build` (treating `setuptools >= 70.1` as satisfying `wheel` and
+  skipping synthetic `wheel` on fallback `build-system.requires`), and fixed
+  `$(location)` `data` expansion in `config_settings`, structured flag-list
+  quoting across POSIX and Windows (excluding `.dll` files from `shared_libs`),
+  GNU archive group preservation (`-Wl,--start-group`/`-Wl,--end-group`) on
+  Linux links (including partial `-r` links and mixed linker argument forms),
+  `native_deps` defines and PIC archives, `pkg_config_files` across all
+  builders, user `build_env` preservation, `meson`/`cmake` edge cases, native
+  musl builds, and large-argument performance in the POSIX compiler wrapper.
 - **Maturin and `setuptools-rust` builds (#462).** Fixed `rustc` wrapper
   metadata hashes, probe detection, `rustlib` and `vendored_crates` paths, and
   workspace `Cargo.lock` handling (including patched archives and
@@ -204,26 +227,35 @@ All notable changes to this project will be documented in this file.
   dependency cycles, `_cargo` alias filtering, `modules_mapping` fork selection,
   overlapping `uv` conflict defaults, extras canonicalization, and
   runtime-reachable deps staying non-testonly.
-- **Lock translators and package inspection (#458, #475, #476).** Fixed
-  versionless local editable/virtual/directory packages across `uv`, PDM, and
-  Poetry (defaulting to `"0.0.0"` while failing on versionless non-local
-  packages), duplicate unhashed wheel ambiguity across differing URLs or
-  indexes, patched-sdist `trusted_dirs` checks and Python 3.10 lazy `tomllib`
-  imports in `inspect_package`, marker-gated sdist `deps`, Windows
-  `ARM64`/`x86_32`/PyPy markers, `pylock` selection pruning and edge markers,
-  Poetry caret/tilde epochs, quote-aware PEP 503 parsing, code-bearing `pkgutil`
-  / `pkg_resources` hybrid namespace packages (such as `apache-airflow-core`)
-  under `venvs_site_packages=yes`, and `inspect_package` single-file, `.pyd`,
-  script, and file-only sdist layouts.
-- **Wheel rules, installer, and patching.** Fixed single-file `.pyc` venv
-  symlinks, plain `.whl` inputs to `pycross_wheel_transform`, Windows `RECORD`
-  paths, `modules_mapping` Windows/PyPy ABI stripping, and atomic patching of
-  read-only files.
-- **Build and variant diagnostics (#478).** Preserved `build_failed.log` on PEP
-  517 failures (with live output under `RULES_PYCROSS_DEBUG=1`), included
-  package names in thin-repo `no_match_error` failures (stripping internal
-  `__actual/` prefixes under transitions), and cleaned up `_variants` error
-  messages.
+- **Lock translators and package inspection (#458, #475, #476, #480, #484).**
+  Fixed versionless local editable/virtual/directory packages across `uv`, PDM,
+  and Poetry (defaulting to `"0.0.0"` while failing on versionless non-local
+  packages), third-party dependencies targeting editable local workspace
+  members, standalone `pdm.lock` root discovery without `editable = true`
+  entries, Poetry fallback to base packages when a requested extra is omitted
+  or empty (such as `coverage[toml]` on Python >= 3.11), PEP 685/735
+  normalization of `dependency_groups`, duplicate unhashed wheel ambiguity
+  across differing URLs or indexes, patched-sdist `trusted_dirs` checks and
+  Python 3.10 lazy `tomllib` imports in `inspect_package`, marker-gated sdist
+  `deps`, Windows `ARM64`/`x86_32`/PyPy markers, `pylock` selection pruning and
+  edge markers, Poetry caret/tilde epochs, quote-aware PEP 503 parsing,
+  code-bearing `pkgutil`/`pkg_resources` hybrid namespace packages (such as
+  `apache-airflow-core`) under `venvs_site_packages=yes`, and `inspect_package`
+  single-file, `.pyd`, script, and file-only sdist layouts.
+- **Wheel rules, installer, and patching (#487).** Filtered `site_paths`,
+  `data_paths`, and `include_paths` against `install_exclude_globs` in
+  `pycross_wheel_library` before emitting venv symlinks, `--expected-site-path`,
+  and `PycrossPackageInfo` (eliminating dangling/colliding venv symlinks under
+  `venvs_site_packages=yes` while preserving `entry_points.txt` console
+  scripts), and fixed single-file `.pyc` venv symlinks, plain `.whl` inputs to
+  `pycross_wheel_transform`, Windows `RECORD` paths, `modules_mapping`
+  Windows/PyPy ABI stripping, and atomic patching of read-only files.
+- **Build and variant diagnostics (#478, #484).** Preserved `build_failed.log`
+  on PEP 517 failures (with live output under `RULES_PYCROSS_DEBUG=1`), emitted
+  concise actionable errors on unavailable PEP 517 build backends
+  (`BuildBackendException`), included package names in thin-repo
+  `no_match_error` failures (stripping internal `__actual/` prefixes under
+  transitions), and cleaned up `_variants` error messages.
 
 See #407 for the full list of fixes and improvements.
 
