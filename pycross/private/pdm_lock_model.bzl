@@ -5,6 +5,7 @@ Parses pdm.lock and pyproject.toml files, then produces the raw_lock.json
 structure consumed by lock_resolver.bzl.
 """
 
+load("@pypackaging.bzl", "pypackaging")
 load(":lock_common.bzl", "read_toml_cached")
 load(
     ":translator_graph.bzl",
@@ -68,6 +69,30 @@ def _merge_pin_spec(existing_spec, new_spec, existing_marked, new_marked):
         return new_spec
     return existing_spec + "," + new_spec
 
+def _eval_pdm_extra_marker(dep_marker, extra_name, parsed_cache = None):
+    """Evaluate `extra` conditions in `dep_marker` against `extra_name`.
+
+    Returns:
+        An environment-only marker string ("" if unconditional), or None if
+        the dependency does not apply to `extra_name`.
+    """
+    if not dep_marker or "extra" not in dep_marker:
+        return dep_marker
+    if parsed_cache != None and dep_marker in parsed_cache:
+        parsed = parsed_cache[dep_marker]
+    else:
+        parsed = pypackaging.markers.parse(dep_marker)
+        if parsed_cache != None:
+            parsed_cache[dep_marker] = parsed
+    if "extra" not in pypackaging.markers.variables(parsed):
+        return dep_marker
+    res = pypackaging.markers.evaluate_partial(parsed, {"extra": extra_name})
+    if res == False:
+        return None
+    if res == True:
+        return ""
+    return pypackaging.markers.to_string(res)
+
 def _build_pdm_workspace_base(lock_dict):
     """Parse workspace-invariant PDM lock packages, marker forks, and lock graph once."""
 
@@ -81,8 +106,22 @@ def _build_pdm_workspace_base(lock_dict):
     if len(v_parts) < 1 or v_parts[0] != "4":
         fail("PDM lock file version {} not in supported range ~=4.0".format(lock_version))
 
-    packages = []
-    for lock_pkg in lock_dict.get("package", []):
+    raw_packages = lock_dict.get("package", [])
+    has_base_entry = {}
+    for lock_pkg in raw_packages:
+        if lock_pkg.get("extras"):
+            continue
+        pname = canonicalize_name(lock_pkg["name"])
+        is_local = "path" in lock_pkg and "files" not in lock_pkg
+        pver = lock_pkg.get("version") or ("0.0.0" if is_local else "")
+        if pver:
+            has_base_entry[(pname, pver)] = True
+
+    base_packages = []
+    extra_base_stubs = []
+    extra_packages = []
+    marker_parse_cache = {}
+    for lock_pkg in raw_packages:
         name = canonicalize_name(lock_pkg["name"])
         is_local = "path" in lock_pkg and "files" not in lock_pkg
         version = lock_pkg.get("version")
@@ -95,33 +134,7 @@ def _build_pdm_workspace_base(lock_dict):
 
         # Read package-level markers (PDM multi-target lock files)
         package_markers = lock_pkg.get("marker", "")
-
-        # Parse dependencies as PEP 508 requirement strings.
-        # PDM models extra combinations as separate [[package]] entries with
-        # `extras = [...]` whose dependencies omit `; extra == "..."` markers
-        # and include a self-edge to the base package. Synthesize the extra
-        # marker (when not already present) and drop the base self-edge so
-        # merging into the base package keeps bare `pkg` free of extra deps.
-        norm_extras = list({canonicalize_name(e): True for e in pkg_extras}.keys())
-        extra_marker = " or ".join(['extra == "{}"'.format(e) for e in norm_extras])
-        deps = []
-        for dep_str in lock_pkg.get("dependencies", []):
-            parsed = parse_pep508_requirement(dep_str)
-            if norm_extras and parsed.name == name and not parsed.extras:
-                continue
-            dep_marker = parsed.marker
-            if extra_marker and "extra" not in dep_marker:
-                if dep_marker:
-                    wrapped_extra = "({})".format(extra_marker) if len(norm_extras) > 1 else extra_marker
-                    dep_marker = "({}) and {}".format(dep_marker, wrapped_extra)
-                else:
-                    dep_marker = extra_marker
-            deps.append({
-                "name": parsed.name,
-                "specifier": parsed.specifier,
-                "marker": dep_marker,
-                "extras": parsed.extras if parsed.extras else [None],
-            })
+        source_dir = lock_pkg.get("subdirectory", "")
 
         files = [_parse_file_info(f, name, version) for f in lock_pkg.get("files", [])]
 
@@ -132,18 +145,97 @@ def _build_pdm_workspace_base(lock_dict):
                 fail("PDM git package {}=={} has no revision".format(name, version))
             files.append(make_git_file_entry(name, version, lock_pkg["git"], revision))
 
-        pkg = {
+        norm_extras = list({canonicalize_name(e): True for e in pkg_extras}.keys())
+        parsed_deps = [parse_pep508_requirement(s) for s in lock_pkg.get("dependencies", [])]
+
+        if not norm_extras:
+            deps = [
+                {
+                    "name": parsed.name,
+                    "specifier": parsed.specifier,
+                    "marker": parsed.marker,
+                    "extras": parsed.extras if parsed.extras else [None],
+                }
+                for parsed in parsed_deps
+            ]
+            pkg = {
+                "name": name,
+                "version": version,
+                "dependencies": deps,
+                "files": files,
+                "is_local": is_local,
+                "extras": [],
+                "markers": package_markers,
+            }
+            if source_dir:
+                pkg["source_dir"] = source_dir
+            base_packages.append(pkg)
+            continue
+
+        # PDM models extra combinations as separate [[package]] entries with
+        # `extras = [...]` that list a self-edge to the base package plus the
+        # optional dependencies. Starting with PDM lock 4.6.0 (pdm#2638), each
+        # dependency retains its original `extra` marker so we can split
+        # `foo[bar,qux]` into per-extra `foo[bar]` and `foo[qux]` packages by
+        # partially evaluating `extra` against each extra name. Legacy <4.6.0
+        # entries without `extra` markers keep all remaining deps on each extra.
+        base_stub = {
             "name": name,
             "version": version,
-            "dependencies": deps,
+            "dependencies": [],
             "files": files,
             "is_local": is_local,
             "extras": norm_extras,
-            "markers": package_markers,
+            "markers": "" if (name, version) in has_base_entry else package_markers,
         }
-        if lock_pkg.get("subdirectory"):
-            pkg["source_dir"] = lock_pkg["subdirectory"]
-        packages.append(pkg)
+        if source_dir:
+            base_stub["source_dir"] = source_dir
+        extra_base_stubs.append(base_stub)
+
+        for extra in norm_extras:
+            extra_deps = [{
+                "name": name,
+                "specifier": "==={}".format(version),
+                "marker": "",
+                "extras": [None],
+            }]
+            for parsed in parsed_deps:
+                if parsed.name == name and not parsed.extras:
+                    continue
+                eval_marker = _eval_pdm_extra_marker(
+                    parsed.marker,
+                    extra,
+                    parsed_cache = marker_parse_cache,
+                )
+                if eval_marker == None:
+                    continue
+                if parsed.name == name:
+                    dep_extras = [e for e in parsed.extras if canonicalize_name(e) != extra]
+                    if not dep_extras:
+                        continue
+                    dep_specifier = "==={}".format(version)
+                else:
+                    dep_extras = parsed.extras if parsed.extras else [None]
+                    dep_specifier = parsed.specifier
+                extra_deps.append({
+                    "name": parsed.name,
+                    "specifier": dep_specifier,
+                    "marker": eval_marker,
+                    "extras": dep_extras,
+                })
+            extra_pkg = {
+                "name": "{}[{}]".format(name, extra),
+                "version": version,
+                "dependencies": extra_deps,
+                "files": [],
+                "is_local": is_local,
+                "markers": package_markers,
+            }
+            if source_dir:
+                extra_pkg["source_dir"] = source_dir
+            extra_packages.append(extra_pkg)
+
+    packages = base_packages + extra_base_stubs + extra_packages
 
     resolution_marker_exprs, forks_by_name = find_package_marker_forks(packages)
     graph = build_lock_graph(
@@ -241,8 +333,8 @@ def translate_pdm(project_dict, lock_dict, lock_model, workspace_cache = None):
     non_testonly_reqs = {}
     root_dependency_markers = {}
     for req, is_testonly in requirements:
-        # name[extra] pins resolve to the base version; lock_resolver
-        # synthesizes the extra package from the base's extra-gated edges.
+        # name[extra] pins resolve to the emitted extra package (falling back
+        # to lock_resolver synthesis if a lock puts extra markers on the base).
         for pin_name in [req.name] + ["{}[{}]".format(req.name, canonicalize_name(e)) for e in req.extras]:
             if pin_name not in pinned_package_specs:
                 pinned_package_specs[pin_name] = {"": req.specifier}
@@ -292,6 +384,7 @@ def discover_pdm_all_members(mctx, lock_file_label, toml_cache = None):
         fail("Lock file not found: {}".format(lock_file_label))
 
     members = []
+    seen = {}
     for pkg in lock_data.get("package", []):
         # PDM marks workspace members with editable = true and a path.
         path = pkg.get("path")
@@ -299,6 +392,10 @@ def discover_pdm_all_members(mctx, lock_file_label, toml_cache = None):
             continue
         if is_external_member_path(path):
             continue
+        canon = canonicalize_name(pkg["name"])
+        if canon in seen:
+            continue
+        seen[canon] = True
         members.append(struct(
             name = pkg["name"],
             path = path,
