@@ -256,6 +256,38 @@ class CcToolchainTest(unittest.TestCase):
         # $CXX wrapper does not inject duplicate C++ header flags (CXXFLAGS already carries them).
         self.assertEqual(run(cxx_wrapper, "-c", "foo.cpp"), base_prefix + ["-c", "foo.cpp"])
 
+        # Compiler-specific skip lists: Clang wrapper excludes GCC's 0-arg-on-Clang `-dumpbase`,
+        # GCC wrapper excludes Clang-only `--target` / `-isystem-after`, and skip_next never swallows `-*` flags.
+        clang_script = Path(cc_wrapper).read_text()
+        self.assertNotIn("-dumpbase", clang_script)
+        self.assertIn("-isystem-after", clang_script)
+        self.assertEqual(
+            run(cc_wrapper, *cflags, "-I", "-c", "foo.c"),
+            base_prefix + cflags + ["-I", "-c", "foo.c"],
+        )
+
+        gcc_bin_dir = self.temp_path / "gcc_bin"
+        gcc_bin_dir.mkdir()
+        fake_gcc = self.temp_path / "fake_gcc"
+        fake_gcc.write_text(fake_cc.read_text())
+        fake_gcc.chmod(0o755)
+        gcc_wrapper = wrap_compiler(
+            "cc",
+            str(fake_gcc),
+            ["-nostdinc++"],
+            gcc_bin_dir,
+            ldflags=["-lpthread"],
+            cxx_compile_flags=["-isystem", libcxx],
+        )
+        gcc_script = gcc_wrapper.read_text()
+        self.assertIn("-dumpbase", gcc_script)
+        self.assertNotIn("-isystem-after", gcc_script)
+        self.assertNotIn("--target", gcc_script)
+        self.assertEqual(
+            run(str(gcc_wrapper), "-dumpbase", "foo.cpp", "-c", "bar.c"),
+            ["-dumpbase", "foo.cpp", "-c", "bar.c"],
+        )
+
     def test_wrap_compiler_link_vs_non_link_invocations(self):
         bin_dir = self.temp_path / "bin"
         bin_dir.mkdir(exist_ok=True)
