@@ -34,7 +34,10 @@ All notable changes to this project will be documented in this file.
 - **`PycrossBuildExecRuntimeInfo.bytecode_cache_tag`** exposes the target
   interpreter's PEP 3147 bytecode cache tag (e.g. `cpython-314`).
 - **Lock translator support** for transitive PEP 735 `{include-group = ...}`,
-  Poetry `[tool.poetry.extras]`, and PDM multi-project `projects = ["*"]`.
+  Poetry `[tool.poetry.extras]`, PDM multi-project `projects = ["*"]`, and
+  PDM 4.6.0 per-extra dependency markers (`pdm-project/pdm#2638`), splitting
+  multi-extra `pdm.lock` entries into per-extra packages with self-referencing
+  extra support while preserving compatibility with older `< 4.6.0` locks.
 - **`null` values in `PYCROSS_ENV_VARS_FILE`** let pre-build hooks delete
   environment keys without dropping unrelated entries.
 - **Optional `rules_rust` toolchain in `pycross_generate_cargo_lock`**, plus

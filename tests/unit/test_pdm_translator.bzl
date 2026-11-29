@@ -33,9 +33,9 @@ def _minimal_project(deps = None):
         },
     }
 
-def _minimal_lock(packages):
+def _minimal_lock(packages, lock_version = "4.3"):
     return {
-        "metadata": {"lock_version": "4.3"},
+        "metadata": {"lock_version": lock_version},
         "package": packages,
     }
 
@@ -591,14 +591,28 @@ def _test_pdm_extra_package_entry_markers_impl(env, target):
         {"name": "explicit-bar", "version": "1.0", "files": [_whl("explicit_bar-1.0-py3-none-any.whl", "6")]},
     ])
     result = translate_pdm(project, lock, _lock_model())
-    edges = {d["name"]: d["marker"] for d in result["packages"]["foo@1.0"]["dependencies"]}
-    env.expect.that_dict(edges).contains_exactly({
+    base_edges = {d["name"]: d["marker"] for d in result["packages"]["foo@1.0"]["dependencies"]}
+    env.expect.that_dict(base_edges).contains_exactly({
         "base-dep": "",
-        "solo-dep": 'extra == "solo"',
-        "solo-win": '(sys_platform == "win32") and extra == "solo"',
-        "combo-dep": 'extra == "bar" or extra == "qux"',
-        "combo-py310": '(python_version >= "3.10") and (extra == "bar" or extra == "qux")',
-        "explicit-bar": 'extra == "bar"',
+    })
+    solo_edges = {d["name"]: d["marker"] for d in result["packages"]["foo[solo]@1.0"]["dependencies"]}
+    env.expect.that_dict(solo_edges).contains_exactly({
+        "foo": "",
+        "solo-dep": "",
+        "solo-win": 'sys_platform == "win32"',
+    })
+    bar_edges = {d["name"]: d["marker"] for d in result["packages"]["foo[bar]@1.0"]["dependencies"]}
+    env.expect.that_dict(bar_edges).contains_exactly({
+        "foo": "",
+        "combo-dep": "",
+        "combo-py310": 'python_version >= "3.10"',
+        "explicit-bar": "",
+    })
+    qux_edges = {d["name"]: d["marker"] for d in result["packages"]["foo[qux]@1.0"]["dependencies"]}
+    env.expect.that_dict(qux_edges).contains_exactly({
+        "foo": "",
+        "combo-dep": "",
+        "combo-py310": 'python_version >= "3.10"',
     })
 
 def _test_pdm_extra_package_entry_markers(name):
@@ -848,6 +862,334 @@ def _test_pdm_unforked_marker_not_tied_to_other_fork(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_pdm_unforked_marker_not_tied_to_other_fork_impl)
 
+# --- test_pdm_460_extra_markers ---
+
+# buildifier: disable=unused-variable
+def _test_pdm_460_extra_markers_impl(env, target):
+    """PDM 4.6.0 (pdm#2638) retains extra markers on multi-extra entries so each extra resolves cleanly."""
+    lock = _minimal_lock(
+        [
+            {
+                "name": "foo",
+                "version": "1.0",
+                "dependencies": ["base-dep==1.0"],
+                "files": [_whl("foo-1.0-py3-none-any.whl", "f")],
+            },
+            {
+                "name": "foo",
+                "version": "1.0",
+                "extras": ["bar", "qux", "My_Extra"],
+                "dependencies": [
+                    "foo==1.0",
+                    'bar-dep==1.0; extra == "bar"',
+                    'qux-dep==1.0; extra == "qux" and python_version >= "3.10"',
+                    'shared>=1.0; extra == "bar"',
+                    'shared>=2.0; extra == "qux"',
+                    'combo==1.0; extra == "bar" or extra == "qux"',
+                    'cond==1.0; (extra == "bar" and os_name == "nt") or (extra == "qux" and os_name == "posix")',
+                    'rev-dep==1.0; "bar" == extra',
+                    'norm-dep==1.0; extra == "my-extra"',
+                    'lit-dep==1.0; platform_version == "extra-1" and extra == "bar"',
+                    'unrelated==1.0; extra == "other"',
+                ],
+                "files": [_whl("foo-1.0-py3-none-any.whl", "f")],
+            },
+            {"name": "base-dep", "version": "1.0", "files": [_whl("base_dep-1.0-py3-none-any.whl", "1")]},
+            {"name": "bar-dep", "version": "1.0", "files": [_whl("bar_dep-1.0-py3-none-any.whl", "2")]},
+            {"name": "qux-dep", "version": "1.0", "files": [_whl("qux_dep-1.0-py3-none-any.whl", "3")]},
+            {"name": "shared", "version": "2.0", "files": [_whl("shared-2.0-py3-none-any.whl", "4")]},
+            {"name": "combo", "version": "1.0", "files": [_whl("combo-1.0-py3-none-any.whl", "5")]},
+            {"name": "cond", "version": "1.0", "files": [_whl("cond-1.0-py3-none-any.whl", "6")]},
+            {"name": "rev-dep", "version": "1.0", "files": [_whl("rev_dep-1.0-py3-none-any.whl", "7")]},
+            {"name": "norm-dep", "version": "1.0", "files": [_whl("norm_dep-1.0-py3-none-any.whl", "8")]},
+            {"name": "lit-dep", "version": "1.0", "files": [_whl("lit_dep-1.0-py3-none-any.whl", "9")]},
+            {"name": "unrelated", "version": "1.0", "files": [_whl("unrelated-1.0-py3-none-any.whl", "a")]},
+        ],
+        lock_version = "4.6.0",
+    )
+
+    raw_bar = translate_pdm(_minimal_project(deps = ["foo[bar]==1.0"]), lock, _lock_model())
+    raw_qux = translate_pdm(_minimal_project(deps = ["foo[qux]==1.0"]), lock, _lock_model())
+    raw_base = translate_pdm(_minimal_project(deps = ["foo==1.0"]), lock, _lock_model())
+    raw_norm = translate_pdm(_minimal_project(deps = ["foo[My_Extra]==1.0"]), lock, _lock_model())
+
+    env.expect.that_dict({d["name"]: d["marker"] for d in raw_bar["packages"]["foo@1.0"]["dependencies"]}).contains_exactly({
+        "base-dep": "",
+    })
+    env.expect.that_dict({d["name"]: d["marker"] for d in raw_bar["packages"]["foo[bar]@1.0"]["dependencies"]}).contains_exactly({
+        "foo": "",
+        "bar-dep": "",
+        "shared": "",
+        "combo": "",
+        "cond": 'os_name == "nt"',
+        "rev-dep": "",
+        "lit-dep": 'platform_version == "extra-1"',
+    })
+    env.expect.that_dict({d["name"]: d["marker"] for d in raw_qux["packages"]["foo[qux]@1.0"]["dependencies"]}).contains_exactly({
+        "foo": "",
+        "qux-dep": 'python_version >= "3.10"',
+        "shared": "",
+        "combo": "",
+        "cond": 'os_name == "posix"',
+    })
+    env.expect.that_dict({d["name"]: d["marker"] for d in raw_norm["packages"]["foo[my-extra]@1.0"]["dependencies"]}).contains_exactly({
+        "foo": "",
+        "norm-dep": "",
+    })
+
+    # Per-repo reachability stays isolated to only the requested extra.
+    res_bar = resolve(raw_bar, include_transitive = True)
+    env.expect.that_collection(res_bar.pins.keys()).contains_exactly([
+        "foo",
+        "foo[bar]",
+        "base-dep",
+        "bar-dep",
+        "shared",
+        "combo",
+        "cond",
+        "rev-dep",
+        "lit-dep",
+    ])
+    res_qux = resolve(raw_qux, include_transitive = True)
+    env.expect.that_collection(res_qux.pins.keys()).contains_exactly([
+        "foo",
+        "foo[qux]",
+        "base-dep",
+        "qux-dep",
+        "shared",
+        "combo",
+        "cond",
+    ])
+    res_base = resolve(raw_base, include_transitive = True)
+    env.expect.that_collection(res_base.pins.keys()).contains_exactly([
+        "foo",
+        "base-dep",
+    ])
+
+def _test_pdm_460_extra_markers(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_pdm_460_extra_markers_impl)
+
+# --- test_pdm_self_referencing_extra ---
+
+# buildifier: disable=unused-variable
+def _test_pdm_self_referencing_extra_impl(env, target):
+    """Self-referencing extras like `foo[all] -> foo[bar]` resolve without being dropped."""
+    base_pkgs = [
+        {
+            "name": "foo",
+            "version": "1.0",
+            "dependencies": ["base-dep==1.0"],
+            "files": [_whl("foo-1.0-py3-none-any.whl", "f")],
+        },
+        {"name": "base-dep", "version": "1.0", "files": [_whl("base_dep-1.0-py3-none-any.whl", "1")]},
+        {"name": "bar-dep", "version": "1.0", "files": [_whl("bar_dep-1.0-py3-none-any.whl", "2")]},
+    ]
+    separate_lock = _minimal_lock(
+        base_pkgs + [
+            {
+                "name": "foo",
+                "version": "1.0",
+                "extras": ["all"],
+                "dependencies": ["foo==1.0", 'foo[bar]; extra == "all"', 'foo[all]; extra == "all"'],
+                "files": [_whl("foo-1.0-py3-none-any.whl", "f")],
+            },
+            {
+                "name": "foo",
+                "version": "1.0",
+                "extras": ["bar"],
+                "dependencies": ["foo==1.0", 'bar-dep==1.0; extra == "bar"'],
+                "files": [_whl("foo-1.0-py3-none-any.whl", "f")],
+            },
+        ],
+        lock_version = "4.6.0",
+    )
+    combined_lock = _minimal_lock(
+        base_pkgs + [
+            {
+                "name": "foo",
+                "version": "1.0",
+                "extras": ["all", "bar"],
+                "dependencies": [
+                    "foo==1.0",
+                    'foo[bar]; extra == "all"',
+                    'bar-dep==1.0; extra == "bar"',
+                ],
+                "files": [_whl("foo-1.0-py3-none-any.whl", "f")],
+            },
+        ],
+        lock_version = "4.6.0",
+    )
+
+    for lock in (separate_lock, combined_lock):
+        raw = translate_pdm(_minimal_project(deps = ["foo[all]==1.0"]), lock, _lock_model())
+        env.expect.that_dict({d["name"]: d["marker"] for d in raw["packages"]["foo[all]@1.0"]["dependencies"]}).contains_exactly({
+            "foo": "",
+            "foo[bar]": "",
+        })
+        env.expect.that_dict({d["name"]: d["marker"] for d in raw["packages"]["foo[bar]@1.0"]["dependencies"]}).contains_exactly({
+            "foo": "",
+            "bar-dep": "",
+        })
+        res = resolve(raw, include_transitive = True)
+        env.expect.that_collection(res.pins.keys()).contains_exactly([
+            "foo",
+            "foo[all]",
+            "base-dep",
+            "bar-dep",
+        ])
+
+def _test_pdm_self_referencing_extra(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_pdm_self_referencing_extra_impl)
+
+# --- test_pdm_forked_package_with_extras ---
+
+# buildifier: disable=unused-variable
+def _test_pdm_forked_package_with_extras_impl(env, target):
+    """Multi-target forked packages with extras keep markers and pin self-extras to their own version."""
+    lock = _minimal_lock(
+        [
+            # Place extra entries before base entries to verify order independence.
+            {
+                "name": "foo",
+                "version": "1.0",
+                "extras": ["all", "bar"],
+                "marker": 'python_version < "3.11"',
+                "dependencies": ["foo==1.0", 'foo[bar]; extra == "all"', 'bar-dep==1.0; extra == "bar"'],
+                "files": [_whl("foo-1.0-py3-none-any.whl", "1")],
+            },
+            {
+                "name": "foo",
+                "version": "1.0",
+                "marker": 'python_version < "3.11"',
+                "files": [_whl("foo-1.0-py3-none-any.whl", "1")],
+            },
+            {
+                "name": "foo",
+                "version": "2.0",
+                "extras": ["all", "bar"],
+                "marker": 'python_version >= "3.11"',
+                "dependencies": ["foo==2.0", 'foo[bar]; extra == "all"', 'bar-dep==2.0; extra == "bar"'],
+                "files": [_whl("foo-2.0-py3-none-any.whl", "2")],
+            },
+            {
+                "name": "foo",
+                "version": "2.0",
+                "marker": 'python_version >= "3.11"',
+                "files": [_whl("foo-2.0-py3-none-any.whl", "2")],
+            },
+            {
+                "name": "bar-dep",
+                "version": "1.0",
+                "marker": 'python_version < "3.11"',
+                "files": [_whl("bar_dep-1.0-py3-none-any.whl", "3")],
+            },
+            {
+                "name": "bar-dep",
+                "version": "2.0",
+                "marker": 'python_version >= "3.11"',
+                "files": [_whl("bar_dep-2.0-py3-none-any.whl", "4")],
+            },
+        ],
+        lock_version = "4.6.0",
+    )
+
+    raw = translate_pdm(_minimal_project(deps = ["foo[all]"]), lock, _lock_model())
+    lt311 = resolution_marker_constraint_name('python_version < "3.11"')
+    ge311 = resolution_marker_constraint_name('python_version >= "3.11"')
+    env.expect.that_dict(raw["pins"]["foo[all]"]).contains_exactly({
+        lt311: "foo[all]@1.0",
+        ge311: "foo[all]@2.0",
+    })
+    env.expect.that_dict({d["name"] + "@" + d["version"]: d["marker"] for d in raw["packages"]["foo[all]@1.0"]["dependencies"]}).contains_exactly({
+        "foo@1.0": "",
+        "foo[bar]@1.0": "",
+    })
+    env.expect.that_dict({d["name"] + "@" + d["version"]: d["marker"] for d in raw["packages"]["foo[all]@2.0"]["dependencies"]}).contains_exactly({
+        "foo@2.0": "",
+        "foo[bar]@2.0": "",
+    })
+
+def _test_pdm_forked_package_with_extras(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_pdm_forked_package_with_extras_impl)
+
+# --- test_pdm_local_editable_with_extras ---
+
+# buildifier: disable=unused-variable
+def _test_pdm_local_editable_with_extras_impl(env, target):
+    """Local editable entries with extras deduplicate in member discovery and expand cleanly."""
+    lock_toml = "\n".join([
+        "[[package]]",
+        'name = "local-lib"',
+        'version = "0.1.0"',
+        "editable = true",
+        'path = "libs/local"',
+        "[[package]]",
+        'name = "local-lib"',
+        'version = "0.1.0"',
+        'extras = ["opt"]',
+        "editable = true",
+        'path = "libs/local"',
+    ])
+    fake_mctx = struct(
+        path = lambda _lbl: struct(exists = True),
+        read = lambda _path: lock_toml,
+    )
+    members = discover_pdm_all_members(fake_mctx, Label("//:pdm.lock"))
+    env.expect.that_collection([(m.name, m.path) for m in members]).contains_exactly([
+        ("local-lib", "libs/local"),
+    ])
+
+    lock = _minimal_lock(
+        [
+            {
+                "name": "local-lib",
+                "version": "0.1.0",
+                "editable": True,
+                "path": "libs/local",
+                "dependencies": ["base-dep==1.0", "third[bar]==1.0"],
+            },
+            {
+                "name": "local-lib",
+                "version": "0.1.0",
+                "extras": ["opt"],
+                "editable": True,
+                "path": "libs/local",
+                "dependencies": ["local-lib==0.1.0", 'opt-dep==1.0; extra == "opt"'],
+            },
+            {
+                "name": "third",
+                "version": "1.0",
+                "files": [_whl("third-1.0-py3-none-any.whl", "t")],
+            },
+            {
+                "name": "third",
+                "version": "1.0",
+                "extras": ["bar"],
+                "dependencies": ["third==1.0", 'bar-dep==1.0; extra == "bar"'],
+                "files": [_whl("third-1.0-py3-none-any.whl", "t")],
+            },
+            {"name": "base-dep", "version": "1.0", "files": [_whl("base_dep-1.0-py3-none-any.whl", "1")]},
+            {"name": "opt-dep", "version": "1.0", "files": [_whl("opt_dep-1.0-py3-none-any.whl", "2")]},
+            {"name": "bar-dep", "version": "1.0", "files": [_whl("bar_dep-1.0-py3-none-any.whl", "3")]},
+        ],
+        lock_version = "4.6.0",
+    )
+
+    bare_res = translate_pdm(_minimal_project(deps = ["local-lib"]), lock, _lock_model())
+    env.expect.that_collection(bare_res["pins"].keys()).contains_exactly(["base-dep", "third[bar]"])
+    env.expect.that_str(bare_res["pins"]["third[bar]"]).equals("third[bar]@1.0")
+
+    opt_res = translate_pdm(_minimal_project(deps = ["local-lib[opt]"]), lock, _lock_model())
+    env.expect.that_collection(opt_res["pins"].keys()).contains_exactly(["base-dep", "opt-dep", "third[bar]"])
+    env.expect.that_bool("opt-dep" not in opt_res.get("root_dependency_markers", {})).equals(True)
+
+def _test_pdm_local_editable_with_extras(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_pdm_local_editable_with_extras_impl)
+
 # --- Test suite ---
 
 def pdm_translator_test_suite(name):
@@ -876,5 +1218,9 @@ def pdm_translator_test_suite(name):
             _test_pdm_versionless_local_package,
             _test_pdm_versionless_non_local_fails,
             _test_pdm_unforked_marker_not_tied_to_other_fork,
+            _test_pdm_460_extra_markers,
+            _test_pdm_self_referencing_extra,
+            _test_pdm_forked_package_with_extras,
+            _test_pdm_local_editable_with_extras,
         ],
     )

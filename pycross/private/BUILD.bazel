@@ -66,6 +66,7 @@ bzl_library(
         ":translator_project",
         ":translator_util",
         ":util",
+        "@pypackaging.bzl",
     ],
 )
 

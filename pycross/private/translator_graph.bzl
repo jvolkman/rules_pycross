@@ -359,6 +359,7 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
             dependencies = merged_deps,
             files = merged_files,
             extras = merged_extras,
+            markers = existing.get("markers") or pkg.get("markers", ""),
             is_local = existing.get("is_local", False) or pkg.get("is_local", False),
         )
 
@@ -437,12 +438,13 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
 
         pkg_key = format_package_key(pkg["name"], pkg["version"], tag = pkg.get("tag", ""))
         deps = resolved_deps.get(pkg_key, [])
-        deps_without_self = [
-            d
-            for d in deps
-            if base_package_key(d.get("key") or format_package_key(d["name"], d["version"])) != pkg_key
-        ]
-        deps_sorted = sorted(deps_without_self, key = lambda d: (d["name"], d["version"], d.get("key", "")))
+        deps_without_self = []
+        for d in deps:
+            d_key = d.get("key") or format_package_key(d["name"], d["version"])
+            if d_key == pkg_key or base_package_key(d_key) == pkg_key:
+                continue
+            deps_without_self.append(d)
+        deps_sorted = sorted(deps_without_self, key = lambda d: (d["name"], d["version"], d.get("key", ""), d.get("marker", "")))
         files_sorted = sorted(pkg["files"], key = lambda f: f["name"])
 
         raw_package = {
