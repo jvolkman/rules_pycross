@@ -252,6 +252,7 @@ class Pep517RunnerTest(unittest.TestCase):
         return SimpleNamespace(
             prefix=self.root,
             temp_dir=self.temp_build,
+            sdist_path=self.root / "pkg-1.0.tar.gz",
             sdist_dir=self.sdist_dir,
             env_dir=self.env_dir,
             wheel_dir=self.wheel_dir,
@@ -296,6 +297,25 @@ class Pep517RunnerTest(unittest.TestCase):
         log_file = self.temp_build / "build_failed.log"
         with self.assertRaises(Exception):
             run_pep517_build(self._ctx())
+        self.assertTrue(log_file.exists())
+        self.assertIn("Traceback (most recent call last):", log_file.read_text())
+
+    def test_unavailable_build_backend_emits_concise_error(self):
+        import io
+
+        (self.sdist_dir / "pyproject.toml").write_text(
+            '[build-system]\nrequires = []\nbuild-backend = "nonexistent_pycross_backend"\n'
+        )
+        log_file = self.temp_build / "build_failed.log"
+        stderr_buf = io.StringIO()
+        with patch("sys.stderr", stderr_buf):
+            with self.assertRaises(SystemExit) as cm:
+                run_pep517_build(self._ctx())
+        self.assertEqual(cm.exception.code, 1)
+        stderr_text = stderr_buf.getvalue()
+        self.assertIn("ERROR: PEP 517 build backend for 'pkg-1.0.tar.gz' is unavailable", stderr_text)
+        self.assertIn("build_tools_repo", stderr_text)
+        self.assertNotIn("Traceback (most recent call last):", stderr_text)
         self.assertTrue(log_file.exists())
         self.assertIn("Traceback (most recent call last):", log_file.read_text())
 

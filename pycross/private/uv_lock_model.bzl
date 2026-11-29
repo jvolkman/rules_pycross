@@ -32,6 +32,7 @@ load(
 )
 load(
     ":util.bzl",
+    "canonicalize_group_key",
     "format_package_key",
     "hex_hash8",
     "record_resolution_marker",
@@ -42,7 +43,6 @@ load(
 load(
     ":uv_conflicts.bzl",
     "apply_repo_variant_pins_and_defaults",
-    "canonicalize_group_key",
     "instantiate_uv_conflicts",
     "make_pin_marker_folder",
     "parse_uv_conflicts_base",

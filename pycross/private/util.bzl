@@ -80,6 +80,24 @@ def underscore_name(name):
     """rules_python-style normalization: lowercase, replace [-. ] with _."""
     return pypackaging.utils.canonicalize_name(name).replace("-", "_")
 
+def canonicalize_group_key(key):
+    """Normalize the name in a `<kind>:<name>` group key per PEP 685 / PEP 735.
+
+    Leaves unprefixed keys (`"default"`, `"*"`, `"transitive"`), kind wildcards
+    (`"optional:*"`, `"group:*"`), and unknown kinds unchanged.
+
+    Args:
+        key: Group key string such as `"default"`, `"optional:My_Extra"`, or `"group:Dev"`.
+
+    Returns:
+        Group key string with `<name>` canonicalized per PEP 503 when `<kind>` is
+        `"optional"` or `"group"` and `<name>` is not `"*"`.
+    """
+    kind, sep, name = key.partition(":")
+    if not sep or kind not in ("optional", "group") or name == "*":
+        return key
+    return "{}:{}".format(kind, pypackaging.utils.canonicalize_name(name))
+
 def extract_pep508_name(spec):
     """Extract the PEP 503 normalized package name from a PEP508 requirement line.
 

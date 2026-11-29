@@ -43,8 +43,10 @@ bzl_library(
     srcs = ["setuptools_build.bzl"],
     deps = [
         ":common_attrs",
+        "//pycross/private:providers",
         "//pycross/private/build:transitions",
         "//pycross/private/build/actions:cc_layer",
+        "@pypackaging.bzl//:pypackaging",
     ],
 )
 

@@ -3385,6 +3385,70 @@ def _test_uv_local_member_extra_hoisting(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_uv_local_member_extra_hoisting_impl)
 
+# buildifier: disable=unused-variable
+def _test_uv_third_party_depends_on_local_member_impl(env, target):
+    """Third-party packages depending on an editable workspace member do not break resolution."""
+    lock = _lock([
+        {
+            "name": "app",
+            "version": "0.1.0",
+            "source": {"editable": "."},
+            "dependencies": [_dep("core", "1.0.0")],
+            "optional-dependencies": {
+                "plugin-extra": [_dep("app-plugin", "0.3.1")],
+            },
+            "dev-dependencies": {
+                "dev": [_dep("dev-only", "1.0.0")],
+            },
+        },
+        _pkg(
+            "core",
+            "1.0.0",
+            wheels = [_whl("core-1.0.0-py3-none-any.whl")],
+        ),
+        _pkg(
+            "app-plugin",
+            "0.3.1",
+            deps = [
+                _dep("app", "0.1.0"),
+                _dep("plugin-dep", "2.0.0"),
+            ],
+            wheels = [_whl("app_plugin-0.3.1-py3-none-any.whl")],
+        ),
+        _pkg(
+            "plugin-dep",
+            "2.0.0",
+            wheels = [_whl("plugin_dep-2.0.0-py3-none-any.whl")],
+        ),
+        _pkg(
+            "dev-only",
+            "1.0.0",
+            wheels = [_whl("dev_only-1.0.0-py3-none-any.whl")],
+        ),
+    ])
+
+    # Default repo does not request plugin-extra; full-workspace resolution must still succeed.
+    default_res = translate_uv(_project(name = "app"), lock, _lock_model(projects = ["app"]))
+    env.expect.that_collection([d["name"] for d in default_res["packages"]["app-plugin@0.3.1"]["dependencies"]]).contains_exactly([
+        "plugin-dep",
+    ])
+    default_resolved = resolve(default_res)
+    env.expect.that_collection(default_resolved.pins.keys()).contains_exactly(["core"])
+
+    # Requesting plugin-extra with underscore spelling (PEP 685) also resolves cleanly.
+    plugin_res = translate_uv(
+        _project(name = "app"),
+        lock,
+        _lock_model(projects = ["app"], dependency_groups = ["default", "optional:plugin_extra", "group:dev"]),
+    )
+    plugin_resolved = resolve(plugin_res)
+    env.expect.that_collection(plugin_resolved.pins.keys()).contains_exactly(["app-plugin", "core", "dev-only"])
+    env.expect.that_bool("app@0.1.0" in plugin_resolved.packages).equals(False)
+
+def _test_uv_third_party_depends_on_local_member(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_uv_third_party_depends_on_local_member_impl)
+
 # --- Test suite ---
 
 def uv_translator_test_suite(name):
@@ -3453,5 +3517,6 @@ def uv_translator_test_suite(name):
             _test_uv_manifest_members_and_external_editables,
             _test_uv_workspace_cache_and_resolve_workspace_parity,
             _test_uv_local_member_extra_hoisting,
+            _test_uv_third_party_depends_on_local_member,
         ],
     )

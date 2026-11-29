@@ -654,6 +654,16 @@ def _test_discover_pdm_all_members_impl(env, target):
         ("app-a", "apps/a"),
     ]).in_order()
 
+    # Standalone pdm.lock with no editable members falls back to a root member.
+    standalone_mctx = struct(
+        path = lambda _lbl: struct(exists = True),
+        read = lambda _path: '[[package]]\nname = "six"\nversion = "1.17.0"\n',
+    )
+    standalone_members = discover_pdm_all_members(standalone_mctx, Label("//:pdm.lock"))
+    env.expect.that_collection([(m.name, m.path) for m in standalone_members]).contains_exactly([
+        ("root", ""),
+    ]).in_order()
+
 def _test_discover_pdm_all_members(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_discover_pdm_all_members_impl)

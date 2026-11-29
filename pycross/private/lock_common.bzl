@@ -3,6 +3,7 @@
 load("@bazel_skylib//lib:paths.bzl", "paths")
 load("@toml.bzl//toml:toml.bzl", "decode")
 load(":lock_contract.bzl", "build_repo_name", "is_reserved_internal_repo_name")
+load(":util.bzl", "canonicalize_group_key")
 
 def validate_transition_attrs(tag, tag_name):
     """Validates that transition attributes are mutually exclusive.
@@ -148,7 +149,7 @@ def parse_dependency_group_entries(raw_groups):
             testonly_overrides[spec] = is_testonly
             parsed_groups.append(spec)
         else:
-            testonly_overrides[spec] = is_testonly
+            testonly_overrides[canonicalize_group_key(spec)] = is_testonly
             parsed_groups.append(spec)
 
     testonly_groups = sorted([g for g, t in testonly_overrides.items() if t])

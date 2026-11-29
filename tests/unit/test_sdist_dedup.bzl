@@ -742,6 +742,52 @@ def _test_render_build_content_direct_load(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_render_build_content_direct_load_impl)
 
+# buildifier: disable=unused-variable
+def _test_setuptools_required_build_packages_impl(env, target):
+    """setuptools_build receives required_build_packages; default requires omit synthetic wheel."""
+    cfg_explicit = compute_sdist_build_config_for_testing(
+        _make_attr(known_packages = ["setuptools"]),
+        {
+            "build_backend": "setuptools.build_meta",
+            "build_requires": ["setuptools>=61", "wheel", "cython"],
+            "build_requires_default": False,
+        },
+        backend_to_rule = _TEST_BACKEND_TO_RULE,
+        backend_configs = {},
+        default_backend = _TEST_DEFAULT_BACKEND,
+    )
+    env.expect.that_str(cfg_explicit.backend_macro).equals("setuptools_build")
+    env.expect.that_collection(json.decode(cfg_explicit.macro_attrs["required_build_packages"])).contains_exactly([
+        "cython",
+        "setuptools",
+        "wheel",
+    ])
+
+    cfg_default = compute_sdist_build_config_for_testing(
+        _make_attr(known_packages = ["setuptools", "wheel"]),
+        {
+            "build_backend": "setuptools.build_meta:__legacy__",
+            "build_requires": ["setuptools>=40.8.0", "wheel"],
+            "build_requires_default": True,
+        },
+        backend_to_rule = _TEST_BACKEND_TO_RULE,
+        backend_configs = {},
+        default_backend = _TEST_DEFAULT_BACKEND,
+    )
+    env.expect.that_collection(json.decode(cfg_default.macro_attrs["required_build_packages"])).contains_exactly([
+        "setuptools",
+    ])
+
+    # wheel is still included in build_deps when present in known_packages for older setuptools.
+    env.expect.that_collection(json.decode(cfg_default.macro_attrs["build_deps"])).contains_exactly([
+        "@pypi//setuptools:pkg",
+        "@pypi//wheel:pkg",
+    ])
+
+def _test_setuptools_required_build_packages(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_setuptools_required_build_packages_impl)
+
 # ── Test suite ──────────────────────────────────────────────────────
 
 def sdist_dedup_test_suite(name):
@@ -763,5 +809,6 @@ def sdist_dedup_test_suite(name):
             _test_marker_gated_requires,
             _test_select_hook_extract_patterns,
             _test_render_build_content_direct_load,
+            _test_setuptools_required_build_packages,
         ],
     )
