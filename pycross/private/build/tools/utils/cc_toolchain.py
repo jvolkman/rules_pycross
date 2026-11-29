@@ -180,49 +180,6 @@ def get_cxx_only_wrapper_flags(cflags: Sequence[str], cxxflags: Sequence[str]) -
     return result
 
 
-# Driver options that consume the next argv token as a non-input value on both
-# GCC and Clang.
-_COMMON_SKIP_NEXT_VALUE_ARGS = (
-    "-o",
-    "-MF",
-    "-MT",
-    "-MQ",
-    "-I",
-    "-F",
-    "-isystem",
-    "-iquote",
-    "-idirafter",
-    "-L",
-    "-D",
-    "-U",
-    "-include",
-    "-imacros",
-    "-isysroot",
-    "--sysroot",
-    "-B",
-    "-dumpdir",
-    "-Xlinker",
-    "-Xpreprocessor",
-    "-Xassembler",
-)
-
-# Clang-only separate-value options (excluded from GCC wrappers because GCC
-# treats `--target` as `--target-help` and `-isystem-after` as joined `-isystem`).
-_CLANG_SKIP_NEXT_VALUE_ARGS = (
-    "-iframework",
-    "-isystem-after",
-    "-cxx-isystem",
-    "-stdlib++-isystem",
-    "--stdlib",
-    "-target",
-    "--target",
-    "-Xclang",
-)
-
-# GCC-only separate-value options (excluded from Clang wrappers because Clang
-# treats `-dumpbase` as an ignored 0-arg option).
-_GCC_SKIP_NEXT_VALUE_ARGS = ("-dumpbase",)
-
 # Exclude preprocessed C++ modes (`c++-cpp-output`, `*.ii`, `*.mii`): they skip
 # preprocessing, so injecting `-isystem`/`-stdlib` fails under `-Werror`.
 _CXX_LANG_NAMES = (
@@ -302,17 +259,10 @@ def wrap_compiler(
     cxx_case_branches = ""
     cxx_prepend = ""
     if cxx_compile_flags:
-        if wrapper_name in ("clang", "clang++"):
-            skip_next_args = _COMMON_SKIP_NEXT_VALUE_ARGS + _CLANG_SKIP_NEXT_VALUE_ARGS
-        elif wrapper_name in ("gcc", "g++"):
-            skip_next_args = _COMMON_SKIP_NEXT_VALUE_ARGS + _GCC_SKIP_NEXT_VALUE_ARGS
-        else:
-            skip_next_args = _COMMON_SKIP_NEXT_VALUE_ARGS
-        skip_next_pattern = "|".join(skip_next_args)
         cxx_lang_pattern = "|".join(_CXX_LANG_NAMES)
         cxx_source_pattern = "|".join(_CXX_SOURCE_PATTERNS)
         quoted_cxx_flags = " ".join(shlex.quote(f) for f in cxx_compile_flags)
-        cxx_init = "is_cxx=0\nexpect_x=0\nskip_next=0\nx_lang=\n"
+        cxx_init = "is_cxx=0\nexpect_x=0\nx_lang=\n"
         cxx_loop_prefix = textwrap.indent(
             textwrap.dedent(
                 f"""\
@@ -329,16 +279,6 @@ def wrap_compiler(
                         esac
                     fi
                     continue
-                fi
-                if [ "$skip_next" -eq 1 ]; then
-                    skip_next=0
-                    case "$arg" in
-                        -*)
-                            ;;
-                        *)
-                            continue
-                            ;;
-                    esac
                 fi
                 """
             ),
@@ -362,9 +302,6 @@ def wrap_compiler(
                                 ;;
                         esac
                     fi
-                    ;;
-                {skip_next_pattern})
-                    skip_next=1
                     ;;
                 """
             ),
