@@ -139,6 +139,16 @@ def load_build_context(config_path: str) -> BuildContext:
     build_env.setdefault("SOURCE_DATE_EPOCH", "315532800")
     build_env.setdefault("PYTHONHASHSEED", "0")
 
+    # Isolate HOME and XDG_CACHE_HOME inside the per-action scratch directory so
+    # build scripts (e.g. triton, matplotlib) do not fall back to the host user's
+    # read-only home directory under sandboxing or leak host state locally.
+    # User build_env below can still override any of these.
+    home_dir = temp_dir / "home"
+    build_env["HOME"] = str(home_dir)
+    build_env["XDG_CACHE_HOME"] = str(home_dir / ".cache")
+    if os.name == "nt":
+        build_env["USERPROFILE"] = str(home_dir)
+
     # Merge user-supplied environment variables from the build_env attribute.
     # User vars take precedence over inherited environment.
     user_build_env = bazel_config.get("build_env", {})

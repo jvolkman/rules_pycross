@@ -11,6 +11,7 @@ load(
     "VenvSymlinkKind",
 )
 load(":deferred_failure.bzl", "register_failure_action", "unsupported_wheel_message")
+load(":fnmatch.bzl", "compile_glob", "match_compiled_glob")
 load(
     ":providers.bzl",
     "PycrossExtractedWheelInfo",
@@ -168,6 +169,38 @@ def _pyc_rel_path(py_rel_path, cache_tag, optimize_level):
     pyc_name = "{}.{}{}.pyc".format(stem, cache_tag, opt_suffix)
     return paths.join(dirname, "__pycache__", pyc_name) if dirname else paths.join("__pycache__", pyc_name)
 
+def _is_excluded_compiled(path, compiled_globs):
+    for compiled in compiled_globs:
+        if match_compiled_glob(path, compiled):
+            return True
+        if compiled.ends_with_star and match_compiled_glob(path + "/", compiled):
+            return True
+    return False
+
+def _is_excluded_path(path, exclude_globs):
+    """Return True if a wheel path matches any `install_exclude_globs` pattern.
+
+    Mirrors `wheel_installer.py:_is_excluded_site_path` so excluded paths are
+    omitted from venv symlinks and package metadata as well as wheel install.
+    """
+    return _is_excluded_compiled(path, [compile_glob(p) for p in exclude_globs])
+
+def _data_dir_candidates(package_name, package_version):
+    if not (package_name and package_version):
+        return []
+    normalized = "{}-{}.data".format(underscore_name(package_name), package_version)
+    raw_name = package_name.replace("-", "_").replace(".", "_")
+    raw = "{}-{}.data".format(raw_name, package_version)
+    if raw != normalized:
+        return [normalized, raw]
+    return [normalized]
+
+def _is_excluded_data_path(rel_path, scheme, data_dirs, compiled_globs):
+    for data_dir in data_dirs:
+        if _is_excluded_compiled("{}/{}/{}".format(data_dir, scheme, rel_path), compiled_globs):
+            return True
+    return False
+
 def _build_venv_symlinks(
         venvs_site_packages_enabled,
         out,
@@ -289,6 +322,19 @@ def _pycross_wheel_library_impl(ctx):
         data_paths = wheel_pkg_info.data_paths
     if not include_paths and wheel_pkg_info:
         include_paths = wheel_pkg_info.include_paths
+
+    exclude_globs = ctx.attr.install_exclude_globs
+    if exclude_globs:
+        compiled_globs = [compile_glob(p) for p in exclude_globs]
+        site_paths = [p for p in site_paths if not _is_excluded_compiled(p, compiled_globs)]
+
+        # Filter data/headers scheme paths, which always originate under `<dist>.data/{data,headers}/`.
+        # Leave bin_paths unfiltered because it also includes entry_points.txt / [project.scripts]
+        # console scripts that wheel_installer still generates even when `*.data/**` is excluded.
+        data_dirs = _data_dir_candidates(ctx.attr.package_name, ctx.attr.package_version)
+        if data_dirs:
+            data_paths = [p for p in data_paths if not _is_excluded_data_path(p, "data", data_dirs, compiled_globs)]
+            include_paths = [p for p in include_paths if not _is_excluded_data_path(p, "headers", data_dirs, compiled_globs)]
 
     venvs_site_packages_enabled = ctx.attr._venvs_site_packages[BuildSettingInfo].value == "yes"
 
@@ -525,3 +571,6 @@ pycross_unsupported_wheel = rule(
     implementation = _pycross_unsupported_wheel_impl,
     provides = [PyInfo, PycrossUnsupportedWheelInfo],
 )
+
+# Visible for testing.
+is_excluded_path_for_testing = _is_excluded_path

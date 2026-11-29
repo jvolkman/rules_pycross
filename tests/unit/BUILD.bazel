@@ -3,6 +3,7 @@ load(":test_backends.bzl", "backends_test_suite")
 load(":test_build_mode.bzl", "build_mode_test_suite")
 load(":test_common_attrs.bzl", "common_attrs_test_suite")
 load(":test_cycle_member_marker_deps.bzl", "cycle_member_marker_deps_test_suite")
+load(":test_fnmatch.bzl", "fnmatch_test_suite")
 load(":test_freethreaded.bzl", "freethreaded_test_suite")
 load(":test_git_file.bzl", "git_file_test_suite")
 load(":test_hub_and_spoke.bzl", "hub_and_spoke_test_suite")
@@ -253,6 +254,8 @@ git_file_test_suite(name = "test_git_file")
 hub_and_spoke_test_suite(name = "test_hub_and_spoke")
 
 cycle_member_marker_deps_test_suite(name = "test_cycle_member_marker_deps")
+
+fnmatch_test_suite(name = "test_fnmatch")
 
 freethreaded_test_suite(name = "test_freethreaded")
 

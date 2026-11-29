@@ -253,12 +253,10 @@ def _validate_wheel_identity(
 
 def _is_excluded_site_path(site_path: str, install_exclude_globs: List[str]) -> bool:
     for pattern in install_exclude_globs:
-        if fnmatch.fnmatchcase(site_path, pattern) or fnmatch.fnmatchcase(site_path + "/", pattern):
+        if fnmatch.fnmatchcase(site_path, pattern):
             return True
-        if pattern.endswith("/**"):
-            prefix = pattern[:-3]
-            if site_path == prefix or site_path.startswith(prefix + "/"):
-                return True
+        if pattern.endswith("*") and fnmatch.fnmatchcase(site_path + "/", pattern):
+            return True
     return False
 
 
