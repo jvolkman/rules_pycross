@@ -36,14 +36,14 @@ wheels = [
 
 [[package]]
 name = "delvewheel"
-version = "1.13.2"
+version = "1.13.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pefile" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9e/9b/ace748c3166f6668b4b4eb6c6b57fafb6bea358f948f7a2762c2051be9b1/delvewheel-1.13.2.tar.gz", hash = "sha256:e04b40d8186d80d3ef74dc8571b5d15026b7a8858e89312692a2b09fbcc67b0e", size = 64916, upload-time = "2026-10-09T14:13:18.316Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f4/3e/c1d1fe81edbae175a136465faf0c09e42e8fd281b02c37bf72ebf3a9674f/delvewheel-1.13.3.tar.gz", hash = "sha256:1275627b9dc1c89791323c5374edb44eb69d84253f73c0e89b8ba3a242eecb95", size = 64931, upload-time = "2026-11-24T14:56:00.238Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/05/ed05a24fb628232b68c4a0c701865bf0c2b3eb79cfbd14b1cde11c55edea/delvewheel-1.13.2-py3-none-any.whl", hash = "sha256:acdb03e1d7040982db65e525065f08163e9dedad54eeb8c7038be61f76c08816", size = 60391, upload-time = "2026-10-09T14:13:16.998Z" },
+    { url = "https://files.pythonhosted.org/packages/80/50/42ece464fdd146c91a8e5542777854bb25a125da47f851a0e1bd77002258/delvewheel-1.13.3-py3-none-any.whl", hash = "sha256:9b17288b32ee359d07388d41a3c99bc945148fbbfa1ad65e35cbfdc4083f27b6", size = 60406, upload-time = "2026-11-24T14:55:58.974Z" },
 ]
 
 [[package]]
@@ -69,11 +69,11 @@ wheels = [
 
 [[package]]
 name = "packaging"
-version = "26.3"
+version = "26.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7d/fa/3944b40b07da9ce895c0e6303a5ab7d53da063554f534556b134a54d6093/packaging-26.3.tar.gz", hash = "sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79", size = 313412, upload-time = "2026-08-04T18:15:28.737Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz", hash = "sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a", size = 355877, upload-time = "2026-11-23T21:44:11.152Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl", hash = "sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c", size = 129956, upload-time = "2026-08-04T18:15:27.159Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl", hash = "sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", size = 140049, upload-time = "2026-11-23T21:44:09.531Z" },
 ]
 
 [[package]]
@@ -105,7 +105,7 @@ wheels = [
 
 [[package]]
 name = "repairwheel"
-version = "0.8.0"
+version = "0.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "delvewheel" },
@@ -115,9 +115,9 @@ dependencies = [
     { name = "pyelftools" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/dd/9bd3439513c10a62ee9d29034b2f396165b62bbc12dc97ba5b64f883978b/repairwheel-0.8.0.tar.gz", hash = "sha256:5ce9bd64d00eabca81ab9ae570a0e10bbd09816c74c1a07ecb3c556c2ede85ea", size = 295552, upload-time = "2026-10-15T02:01:22.035Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3f/ae/ebf2d586aa2ec7aa53e142314cdd52c077c97091bfa9fe054228a471f281/repairwheel-0.8.1.tar.gz", hash = "sha256:0f46f1a2841c276e003d6824869d198830f5124168f963de34081cbe2d753203", size = 296204, upload-time = "2026-11-29T17:19:56.271Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/76/d5/83b88f57df37181d79d7e7e137c62fe4b725d3706664151d933805a1ecb7/repairwheel-0.8.0-py3-none-any.whl", hash = "sha256:dbb702b334a83b112a21f9dad1b0e7c011643b6deaf2269e2d808c9dcd36932b", size = 149840, upload-time = "2026-10-15T02:01:20.854Z" },
+    { url = "https://files.pythonhosted.org/packages/49/c1/d72f924b08ee2d861eddb6ad1b882a40b4a1dc856130d09f805264b620bf/repairwheel-0.8.1-py3-none-any.whl", hash = "sha256:76f16c32a2a05265faa31f944c70973aa8e0721382b52e6aee834188bafadbc8", size = 150000, upload-time = "2026-11-29T17:19:57.183Z" },
 ]
 
 [[package]]
@@ -141,8 +141,8 @@ repairwheel = [
 requires-dist = [
     { name = "build", marker = "extra == 'build'", specifier = "==1.6.1" },
     { name = "installer", marker = "extra == 'core'", specifier = "==1.1.0" },
-    { name = "packaging", marker = "extra == 'core'", specifier = "==26.3" },
-    { name = "repairwheel", marker = "extra == 'repairwheel'", specifier = "==0.8.0" },
+    { name = "packaging", marker = "extra == 'core'", specifier = "==26.4" },
+    { name = "repairwheel", marker = "extra == 'repairwheel'", specifier = "==0.8.1" },
 ]
 provides-extras = ["core", "build", "repairwheel"]
 
