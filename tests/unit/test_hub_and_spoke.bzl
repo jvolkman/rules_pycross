@@ -641,6 +641,76 @@ def _test_review_edge_cases(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_review_edge_cases_impl)
 
+# buildifier: disable=unused-variable
+def _test_slim_member_lock_env_packages_impl(env, target):
+    """slim_member_lock rewrites env_packages to version-free slots and filters sdist-fallback packages for __build."""
+
+    def _make_lock(ver_a, ver_g2):
+        pkgs = {
+            "app@{}".format(ver_a): {
+                "wheel_candidates": [_wheel("app-{}-py3-none-any.whl".format(ver_a), "k_app")],
+                "sdist_file": {"key": "s_app"},
+            },
+            "greenlet@3.2.5": {
+                "wheel_candidates": [_wheel("greenlet-3.2.5-cp39-cp39-manylinux_2_17_x86_64.whl", "k_g0")],
+            },
+            "greenlet@{}".format(ver_g2): {
+                "wheel_candidates": [_wheel("greenlet-{}-cp312-cp312-manylinux_2_17_x86_64.whl".format(ver_g2), "k_g1")],
+                "sdist_file": {"key": "s_g1"},
+            },
+            "atomicwrites@1.4.1": {
+                "wheel_candidates": [],
+                "sdist_file": {"key": "s_aw"},
+            },
+        }
+        return {
+            "packages": pkgs,
+            "pins": {"app": "app@{}".format(ver_a)},
+            "env_packages": {
+                "app@{}".format(ver_a): "",
+                "atomicwrites@1.4.1": 'sys_platform == "win32"',
+                "greenlet@3.2.5": 'python_version < "3.10"',
+                "greenlet@{}".format(ver_g2): 'python_version >= "3.10"',
+            },
+        }
+
+    m1 = _make_lock("1.0.0", "3.5.3")
+    m2 = _make_lock("1.1.0", "3.6.0")
+    rmap1 = {"k_app": "@w_app//:w", "s_app": "@s_app//:f", "k_g0": "@w_g0//:w", "k_g1": "@w_g1//:w", "s_g1": "@s_g1//:f", "s_aw": "@s_aw//:f"}
+    rmap2 = dict(rmap1)
+
+    slim1 = slim_member_lock(m1, m1["packages"], merged_repo_map = rmap1)
+    slim2 = slim_member_lock(m2, m2["packages"], merged_repo_map = rmap2)
+    env.expect.that_str(json.encode(slim1)).equals(json.encode(slim2))
+    env.expect.that_dict(slim1["env_packages"]).contains_exactly({
+        "app": "",
+        "atomicwrites": 'sys_platform == "win32"',
+        "greenlet@s0": 'python_version < "3.10"',
+        "greenlet@s1": 'python_version >= "3.10"',
+    })
+
+    # _markers/BUILD.bazel includes evaluators for env_packages markers.
+    markers = render_member_markers_build(slim1["packages"], {}, "ws__state", env_packages = slim1["env_packages"])
+    env.expect.that_str(markers).contains(marker_evaluator_name('sys_platform == "win32"'))
+    env.expect.that_str(markers).contains(marker_evaluator_name('python_version < "3.10"'))
+
+    # For <ws>__build, sdist-only (atomicwrites) and platform-wheel+sdist (greenlet@s1)
+    # are excluded from env_packages, while universal-wheel+sdist (app) and wheel-only (greenlet@s0) stay.
+    slim_build = slim_member_lock(
+        m1,
+        m1["packages"],
+        merged_repo_map = rmap1,
+        exclude_sdist_env_packages = True,
+    )
+    env.expect.that_dict(slim_build["env_packages"]).contains_exactly({
+        "app": "",
+        "greenlet@s0": 'python_version < "3.10"',
+    })
+
+def _test_slim_member_lock_env_packages(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_slim_member_lock_env_packages_impl)
+
 def hub_and_spoke_test_suite(name):
     test_suite(
         name = name,
@@ -650,6 +720,7 @@ def hub_and_spoke_test_suite(name):
             _test_spoke_version_invariance_and_cycles,
             _test_spoke_hooks_shim_and_aliases,
             _test_member_markers_and_version_free_slim,
+            _test_slim_member_lock_env_packages,
             _test_review_edge_cases,
         ],
     )

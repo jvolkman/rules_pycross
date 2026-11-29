@@ -25,6 +25,15 @@ pylock.workspace(
     lock_file = "//:pylock.toml",
 )
 pylock.repo(
+    name = "graphless_lock",
     workspace = "graphless_lock",
 )
-use_repo(pylock, "graphless_lock")
+pylock.repo(
+    name = "graphless_dev",
+    dependency_groups = [
+        "default",
+        "group:dev;testonly",
+    ],
+    workspace = "graphless_lock",
+)
+use_repo(pylock, "graphless_dev", "graphless_lock")

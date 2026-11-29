@@ -3,6 +3,8 @@
 # graph: six is only reachable as an unlisted transitive dependency.
 lock-version = "1.0"
 created-by = "pip"
+dependency-groups = ["dev"]
+default-groups = ["default"]
 
 [[packages]]
 name = "python-dateutil"
@@ -25,3 +27,15 @@ url = "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496a
 
 [packages.wheels.hashes]
 sha256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
+
+[[packages]]
+name = "iniconfig"
+version = "2.3.1"
+marker = "'dev' in dependency_groups"
+
+[[packages.wheels]]
+name = "iniconfig-2.3.1-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl"
+
+[packages.wheels.hashes]
+sha256 = "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7"

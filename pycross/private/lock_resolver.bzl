@@ -598,11 +598,13 @@ def _compute_cycle_groups(resolved_packages_dict):
 
     return cycle_groups
 
-def _compute_reachable_keys(pins, packages_by_package_key):
+def _compute_reachable_keys(pins, packages_by_package_key, extra_roots = None):
     """Compute the set of package keys transitively reachable from pins."""
     work = []
     for pin_dict in pins.values():
         work.extend(pin_dict.values())
+    if extra_roots and work:
+        work.extend(extra_roots)
 
     num_edges = 0
     for entry in packages_by_package_key.values():
@@ -851,6 +853,7 @@ def _resolve_member(
 
     testonly_pin_names = lock_model_data.get("testonly_pins", [])
     testonly_pins_set = {p: True for p in testonly_pin_names}
+    env_packages = lock_model_data.get("env_packages", {})
 
     if include_transitive:
         if member_extra_entries:
@@ -859,7 +862,8 @@ def _resolve_member(
         else:
             packages_by_package_key = base.packages_by_key
 
-        reachable_keys = _compute_reachable_keys(pins, packages_by_package_key)
+        env_roots = sorted(env_packages.keys()) if env_packages else None
+        reachable_keys = _compute_reachable_keys(pins, packages_by_package_key, extra_roots = env_roots)
 
         # With transitive_testonly, a transitive pin is testonly only if it is
         # not reachable from any non-testonly root pin.
@@ -868,6 +872,7 @@ def _resolve_member(
             non_testonly_reachable_keys = _compute_reachable_keys(
                 {name: v for name, v in pins.items() if parse_package_key(name).name not in testonly_pins_set},
                 packages_by_package_key,
+                extra_roots = env_roots,
             )
         resolved_keys_by_name = {}
         for pkg_key, resolved_pkg in resolved_packages_dict.items():
@@ -924,6 +929,7 @@ def _resolve_member(
         variants = lock_model_data.get("variants", []),
         resolution_marker_exprs = lock_model_data.get("resolution_marker_exprs", {}),
         testonly_pins = testonly_pin_names,
+        env_packages = env_packages,
     )
 
 def resolve(
@@ -1010,7 +1016,7 @@ def resolve_workspace(
             transitive_testonly = getattr(entry, "transitive_testonly", False),
             ungated_fallback = getattr(entry, "ungated_fallback", False),
         )
-        results[entry.name] = {
+        member_result = {
             "packages": resolved.packages,
             "pins": resolved.pins,
             "remote_files": resolved.remote_files,
@@ -1019,4 +1025,7 @@ def resolve_workspace(
             "resolution_marker_exprs": resolved.resolution_marker_exprs,
             "testonly_pins": resolved.testonly_pins,
         }
+        if resolved.env_packages:
+            member_result["env_packages"] = resolved.env_packages
+        results[entry.name] = member_result
     return results

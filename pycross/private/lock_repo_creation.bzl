@@ -612,6 +612,7 @@ def create_repos(
                     ws_overrides = ws_overrides,
                     spoke_hook_subdirs = hook_backend_subdirs,
                     merged_repo_map = merged_repo_map,
+                    exclude_sdist_env_packages = repo.is_build_tools_repo,
                 )),
                 workspace_name = workspace_name,
                 member_name = repo.name,

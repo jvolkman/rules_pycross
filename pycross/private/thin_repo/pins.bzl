@@ -4,10 +4,11 @@ load("//pycross/private:build_text.bzl", "alias", "config_setting_group", "deps_
 load(
     "//pycross/private:lock_contract.bzl",
     "member_constraint_label",
+    "member_marker_match_label",
     "spoke_slot_label",
     "state_repo_name",
 )
-load("//pycross/private:util.bzl", "base_package_key", "is_platform_specific", "sanitize_name", "underscore_name")
+load("//pycross/private:util.bzl", "base_package_key", "is_platform_specific", "marker_evaluator_name", "sanitize_name", "underscore_name")
 load(":availability.bzl", "emit_maybe_alias", "markers_condition")
 load(":common.bzl", "NO_MATCH_ERROR_TARGET", "effective_base_target_dict", "is_key_platform_specific", "safe_name")
 load(":selects.bzl", "proxy_actual", "target_select")
@@ -106,7 +107,8 @@ def pin_repo_context(
         target_platform = None,
         transition_bzl = None,
         packages = None,
-        resolution_marker_exprs = None):
+        resolution_marker_exprs = None,
+        env_target = None):
     """Build the repo-wide context struct shared by every `pin_build` call in a thin repo.
 
     Args:
@@ -117,6 +119,8 @@ def pin_repo_context(
         transition_bzl: Optional repo-local transition `.bzl` label.
         packages: Slimmed member packages dict, or None.
         resolution_marker_exprs: Optional member `resolution_marker_exprs` dict.
+        env_target: Optional repo-local flat environment bundle label (e.g. `"//:_env"`)
+            merged into every library pin target for graphless locks.
 
     Returns:
         Context struct passed to `pin_build`.
@@ -129,6 +133,7 @@ def pin_repo_context(
         transition_bzl = transition_bzl,
         packages = packages,
         resolution_marker_exprs = resolution_marker_exprs,
+        env_target = env_target,
     )
 
 def pin_spec(
@@ -189,6 +194,7 @@ def pin_build(pin, repo_ctx):
     transition_bzl = repo_ctx.transition_bzl
     packages = repo_ctx.packages
     resolution_marker_exprs = repo_ctx.resolution_marker_exprs
+    env_target = getattr(repo_ctx, "env_target", None)
 
     pkg_label_fn = lambda skey: spoke_slot_label(workspace_name, skey, "pkg")
     wheel_label_fn = lambda skey: spoke_slot_label(workspace_name, skey, "wheel")
@@ -251,6 +257,32 @@ def pin_build(pin, repo_ctx):
         if has_transition:
             _emit_proxy(lib_rule, maybe_name, json.encode("{}:{}".format(actual_pkg_ref, actual_maybe_name)), is_testonly = testonly)
 
+    def _emit_env_library_proxy(name, actual_name, target_dict):
+        out_lines = actual_lines if has_transition else lines
+        out_used = used_actual if has_transition else used_main
+        sel = target_select(
+            target_dict,
+            pkg_label_fn,
+            state_repo,
+            no_variant_fallbacks = no_variant_fallbacks,
+            resolution_marker_exprs = resolution_marker_exprs,
+        )
+        unselected_groups.update(sel.unselected_groups)
+        _emit_library_proxy_with_deps(
+            out_lines,
+            out_used,
+            actual_name if has_transition else name,
+            sel.expr,
+            [env_target],
+            {},
+            is_testonly = testonly,
+        )
+        if has_transition:
+            actual_label = "{}:{}".format(actual_pkg_ref, actual_name)
+            _emit_proxy(lib_rule, name, json.encode(actual_label), is_testonly = testonly)
+            return actual_label
+        return None
+
     actual_pkg_label = None
     if pin_target_dict:
         pkg_target_name = safe_name(target_name, "pkg")
@@ -285,8 +317,9 @@ def pin_build(pin, repo_ctx):
                 avail_cache,
                 group_cache,
             )
-            if static_deps or conditional_by_cond:
-                has_pkg_extras = True
+            has_pkg_extras = bool(static_deps or conditional_by_cond)
+            proxy_static_deps = ([env_target] + static_deps) if env_target else static_deps
+            if proxy_static_deps or conditional_by_cond:
                 pkg_emitted = True
                 base_sel = target_select(
                     pin_target_dict,
@@ -301,7 +334,7 @@ def pin_build(pin, repo_ctx):
                     out_used,
                     "pkg" if has_transition else pkg_target_name,
                     base_sel.expr,
-                    static_deps,
+                    proxy_static_deps,
                     conditional_by_cond,
                     is_testonly = testonly,
                 )
@@ -344,14 +377,16 @@ def pin_build(pin, repo_ctx):
                     avail_cache,
                     group_cache,
                 )
-                if not static_deps and not conditional_by_cond:
+                if static_deps or conditional_by_cond:
+                    has_pkg_extras = True
+                proxy_static_deps = ([env_target] + static_deps) if env_target else static_deps
+                if not proxy_static_deps and not conditional_by_cond:
                     branch_target_labels[pin_constraint] = pkg_label_fn(base_key)
                     continue
 
-                has_pkg_extras = True
                 sig_key = json.encode([
                     base_key,
-                    static_deps,
+                    proxy_static_deps,
                     [[c, sorted(ds)] for c, ds in sorted(conditional_by_cond.items())],
                 ])
                 if sig_key not in emitted_branch_proxies:
@@ -364,13 +399,13 @@ def pin_build(pin, repo_ctx):
                         out_used,
                         helper_name,
                         json.encode(pkg_label_fn(base_key)),
-                        static_deps,
+                        proxy_static_deps,
                         conditional_by_cond,
                         is_testonly = testonly,
                     )
                 branch_target_labels[pin_constraint] = ":" + emitted_branch_proxies[sig_key]
 
-            if has_pkg_extras:
+            if has_pkg_extras or env_target:
                 pkg_emitted = True
                 pkg_sel = target_select(
                     branch_target_labels,
@@ -389,20 +424,23 @@ def pin_build(pin, repo_ctx):
                     actual_pkg_label = pkg_sel.label
 
         if not pkg_emitted:
-            actual_pkg = proxy_actual(
-                actual_lines,
-                pin_target_dict,
-                pkg_label_fn,
-                state_repo,
-                "pkg",
-                actual_pkg_ref,
-                has_transition = has_transition,
-                no_variant_fallbacks = no_variant_fallbacks,
-                resolution_marker_exprs = resolution_marker_exprs,
-            )
-            unselected_groups.update(actual_pkg.unselected_groups)
-            _emit_proxy(lib_rule, pkg_target_name, actual_pkg.expr, is_testonly = testonly)
-            actual_pkg_label = actual_pkg.label
+            if env_target:
+                actual_pkg_label = _emit_env_library_proxy(pkg_target_name, "pkg", pin_target_dict)
+            else:
+                actual_pkg = proxy_actual(
+                    actual_lines,
+                    pin_target_dict,
+                    pkg_label_fn,
+                    state_repo,
+                    "pkg",
+                    actual_pkg_ref,
+                    has_transition = has_transition,
+                    no_variant_fallbacks = no_variant_fallbacks,
+                    resolution_marker_exprs = resolution_marker_exprs,
+                )
+                unselected_groups.update(actual_pkg.unselected_groups)
+                _emit_proxy(lib_rule, pkg_target_name, actual_pkg.expr, is_testonly = testonly)
+                actual_pkg_label = actual_pkg.label
 
         actual_wheel = proxy_actual(
             actual_lines,
@@ -435,19 +473,22 @@ def pin_build(pin, repo_ctx):
 
         if extras_dict:
             if has_pkg_extras:
-                actual_base = proxy_actual(
-                    actual_lines,
-                    pin_target_dict,
-                    pkg_label_fn,
-                    state_repo,
-                    "base",
-                    actual_pkg_ref,
-                    has_transition = has_transition,
-                    no_variant_fallbacks = no_variant_fallbacks,
-                    resolution_marker_exprs = resolution_marker_exprs,
-                )
-                unselected_groups.update(actual_base.unselected_groups)
-                _emit_proxy(lib_rule, "[]", actual_base.expr, is_testonly = testonly)
+                if env_target:
+                    _emit_env_library_proxy("[]", "base", pin_target_dict)
+                else:
+                    actual_base = proxy_actual(
+                        actual_lines,
+                        pin_target_dict,
+                        pkg_label_fn,
+                        state_repo,
+                        "base",
+                        actual_pkg_ref,
+                        has_transition = has_transition,
+                        no_variant_fallbacks = no_variant_fallbacks,
+                        resolution_marker_exprs = resolution_marker_exprs,
+                    )
+                    unselected_groups.update(actual_base.unselected_groups)
+                    _emit_proxy(lib_rule, "[]", actual_base.expr, is_testonly = testonly)
             else:
                 lines.extend(alias("[]", ":" + pkg_target_name))
 
@@ -469,24 +510,30 @@ def pin_build(pin, repo_ctx):
             _emit_proxy(file_rule, safe_name(target_name, "sdist"), actual_sdist.expr)
 
     for extra_name, extra_target_dict in sorted(extras_dict.items()):
-        actual_extra = proxy_actual(
-            actual_lines,
-            extra_target_dict,
-            pkg_label_fn,
-            state_repo,
-            "extra_{}".format(extra_name),
-            actual_pkg_ref,
-            has_transition = has_transition,
-            no_variant_fallbacks = no_variant_fallbacks,
-            resolution_marker_exprs = resolution_marker_exprs,
-        )
-        unselected_groups.update(actual_extra.unselected_groups)
-        _emit_proxy(lib_rule, "[{}]".format(extra_name), actual_extra.expr, is_testonly = testonly)
+        extra_target_name = "[{}]".format(extra_name)
+        actual_extra_name = "extra_{}".format(extra_name)
+        if env_target:
+            extra_actual_label = _emit_env_library_proxy(extra_target_name, actual_extra_name, extra_target_dict)
+        else:
+            actual_extra = proxy_actual(
+                actual_lines,
+                extra_target_dict,
+                pkg_label_fn,
+                state_repo,
+                actual_extra_name,
+                actual_pkg_ref,
+                has_transition = has_transition,
+                no_variant_fallbacks = no_variant_fallbacks,
+                resolution_marker_exprs = resolution_marker_exprs,
+            )
+            unselected_groups.update(actual_extra.unselected_groups)
+            _emit_proxy(lib_rule, extra_target_name, actual_extra.expr, is_testonly = testonly)
+            extra_actual_label = actual_extra.label
         _emit_maybe_target(
             maybe_name = "[{}]_maybe".format(extra_name),
             actual_maybe_name = "extra_{}_maybe".format(extra_name),
-            pkg_target = ":[{}]".format(extra_name),
-            actual_target = actual_extra.label,
+            pkg_target = ":" + extra_target_name,
+            actual_target = extra_actual_label,
             target_dict = extra_target_dict,
             available_keys = extras_maybe_keys.get(extra_name),
             helper_prefix = "_maybe_extra_{}".format(extra_name),
@@ -549,6 +596,52 @@ def pin_build(pin, repo_ctx):
         unselected_groups = unselected_groups,
     )
 
+def render_env_bundle_lines(env_packages, workspace_name):
+    """Render the repo-local `//:_env` `pycross_library_proxy` bundle target lines.
+
+    Used by flat-environment (graphless) locks so each member repo merges its
+    own marker-filtered package set without adding synthetic spoke cycles.
+
+    Args:
+        env_packages: Dict mapping version-free slot key -> PEP 508 environment marker.
+        workspace_name: Workspace name used to resolve spoke `:pkg` labels.
+
+    Returns:
+        List of BUILD file lines, or an empty list when `env_packages` is empty.
+    """
+    if not env_packages:
+        return []
+
+    static_deps = []
+    conditional_by_cond = {}
+    for slot_key, marker in sorted(env_packages.items()):
+        dep_label = spoke_slot_label(workspace_name, slot_key, "pkg")
+        if marker:
+            cond = member_marker_match_label(marker_evaluator_name(marker, ""))
+            conditional_by_cond.setdefault(cond, []).append(dep_label)
+        else:
+            static_deps.append(dep_label)
+
+    lines = [
+        "# Flat environment bundle for graphless locks.",
+        "pycross_library_proxy(",
+        '    name = "_env",',
+    ]
+    lines.extend(deps_plus_selects(
+        "deps",
+        static_deps,
+        conditional_by_cond,
+        indent = 1,
+        inline_values = False,
+        trailing_comma = True,
+    ))
+    lines.extend([
+        '    visibility = ["//:__subpackages__"],',
+        ")",
+        "",
+    ])
+    return lines
+
 def append_root_aliases(root_build_lines, grouped_pins):
     """Append top-level `//:pkg`, `//:pkg[]`, and `//:pkg[extra]` aliases to root BUILD lines.
 
@@ -582,7 +675,8 @@ def emit_pin_directories(
         has_flags,
         testonly_pins_set,
         state_repo = None,
-        resolution_marker_exprs = None):
+        resolution_marker_exprs = None,
+        env_target = None):
     """Generate `<pkg>/BUILD.bazel` (and `__actual/<pkg>/BUILD.bazel`) for each pinned package.
 
     Args:
@@ -596,6 +690,7 @@ def emit_pin_directories(
         testonly_pins_set: Set/dict of pin names marked testonly.
         state_repo: Optional apparent name of `@<ws>__state` (defaults to `state_repo_name(workspace_name)`).
         resolution_marker_exprs: Optional member `resolution_marker_exprs` dict.
+        env_target: Optional repo-local flat environment bundle label (e.g. `"//:_env"`).
 
     Returns:
         Dict of `{group_name: set_suffixes}` for all `_unselected_all_*` groups referenced.
@@ -608,6 +703,7 @@ def emit_pin_directories(
         transition_bzl = "//:_transition.bzl" if has_flags else None,
         packages = packages,
         resolution_marker_exprs = resolution_marker_exprs,
+        env_target = env_target,
     )
     variant_constraints = no_variant_fallbacks.sets if no_variant_fallbacks else None
     unselected_groups = {}

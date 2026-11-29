@@ -253,7 +253,8 @@ def format_raw_lock(
         variants = None,
         resolution_marker_exprs = None,
         root_dependency_markers = None,
-        fork_constraints = None):
+        fork_constraints = None,
+        env_packages = None):
     """Serialize translated lock data into the canonical `raw_lock.json` dict.
 
     Args:
@@ -265,6 +266,8 @@ def format_raw_lock(
         root_dependency_markers: Optional dict of pin name -> marker list (or `None`, omitted).
         fork_constraints: Optional dict mapping base package key (`name@version[~tag]`)
             -> resolution-marker constraint name for transitive fork pin synthesis.
+        env_packages: Optional dict mapping package key -> PEP 508 environment marker
+            for flat-environment (graphless) locks bundled via a repo-local `//:_env` target.
 
     Returns:
         A dict in raw_lock.json format.
@@ -287,6 +290,8 @@ def format_raw_lock(
         result["resolution_marker_exprs"] = resolution_marker_exprs
     if fork_constraints:
         result["fork_constraints"] = fork_constraints
+    if env_packages:
+        result["env_packages"] = env_packages
 
     filtered_markers = {
         name: markers

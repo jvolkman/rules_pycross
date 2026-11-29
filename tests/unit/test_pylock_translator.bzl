@@ -14,10 +14,12 @@ load("//pycross/private:util.bzl", "resolution_marker_constraint_name")
 
 def _lock_model(
         projects = ["*"],
-        dependency_groups = ["default"]):
+        dependency_groups = ["default"],
+        testonly_groups = []):
     return struct(
         projects = projects,
         dependency_groups = dependency_groups,
+        testonly_groups = testonly_groups,
     )
 
 def _whl(name, sha256, url = None, hashes = None):
@@ -648,7 +650,7 @@ def _edges(result, pkg_key):
 
 # buildifier: disable=unused-variable
 def _test_pylock_graphless_impl(env, target):
-    """pip lock / uv export write no graph: packages are tied into one cycle via a hub."""
+    """pip lock / uv export write no graph: packages stay deps-free and emit env_packages."""
     project = {"project": {"name": "my-project", "dependencies": ["requests"]}}
     lock = {
         "lock-version": "1.0",
@@ -677,22 +679,33 @@ def _test_pylock_graphless_impl(env, target):
     ])
     env.expect.that_collection(result["pins"].keys()).contains_exactly(["requests"])
 
-    # The hub (first unconditional package) depends on everything, gated by
-    # each package's environment marker; selection markers are stripped.
-    env.expect.that_dict(_edges(result, "certifi@2024.8.30")).contains_exactly({
-        "requests@2.32.3": "",
-        "urllib3@2.2.0": "",
+    # Spokes stay dependency-free; per-repo env_packages carries environment markers
+    # with selection markers stripped.
+    for key in result["packages"].keys():
+        env.expect.that_collection(result["packages"][key]["dependencies"]).has_size(0)
+    env.expect.that_dict(result["env_packages"]).contains_exactly({
+        "certifi@2024.8.30": "",
         "colorama@0.4.6": 'sys_platform == "win32"',
         "greenlet@3.2.5": 'python_version < "3.10"',
         "greenlet@3.5.3": 'python_version >= "3.10"',
+        "requests@2.32.3": "",
+        "urllib3@2.2.0": "",
     })
 
-    # Every other package depends on the hub, closing the cycle.
-    for key in ["requests@2.32.3", "urllib3@2.2.0", "colorama@0.4.6", "greenlet@3.2.5"]:
-        env.expect.that_dict(_edges(result, key)).contains_exactly({"certifi@2024.8.30": ""})
-
     resolved = resolve(result)
-    env.expect.that_collection(resolved.cycle_groups.values()[0]).contains_exactly(result["packages"].keys())
+    env.expect.that_dict(resolved.cycle_groups).contains_exactly({})
+    env.expect.that_dict(resolved.env_packages).contains_exactly(result["env_packages"])
+
+    # include_transitive (used by <ws>__build and `dependency_groups = [..., "transitive"]`)
+    # still pins every package in the flat environment.
+    resolved_trans = resolve(result, include_transitive = True)
+    env.expect.that_collection(resolved_trans.pins.keys()).contains_exactly([
+        "certifi",
+        "colorama",
+        "greenlet",
+        "requests",
+        "urllib3",
+    ])
 
 def _test_pylock_graphless(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -700,7 +713,7 @@ def _test_pylock_graphless(name):
 
 # buildifier: disable=unused-variable
 def _test_pylock_graphless_all_marked_impl(env, target):
-    """Without an unconditional package, every package links to every other."""
+    """When every package in a graphless lock has a marker, env_packages preserves each marker."""
     lock = {
         "lock-version": "1.0",
         "packages": [
@@ -709,8 +722,12 @@ def _test_pylock_graphless_all_marked_impl(env, target):
         ],
     }
     result = translate_pylock(lock, None, _lock_model())
-    env.expect.that_dict(_edges(result, "greenlet@3.2.5")).contains_exactly({"greenlet@3.5.3": 'python_version >= "3.10"'})
-    env.expect.that_dict(_edges(result, "greenlet@3.5.3")).contains_exactly({"greenlet@3.2.5": 'python_version < "3.10"'})
+    env.expect.that_collection(result["packages"]["greenlet@3.2.5"]["dependencies"]).has_size(0)
+    env.expect.that_collection(result["packages"]["greenlet@3.5.3"]["dependencies"]).has_size(0)
+    env.expect.that_dict(result["env_packages"]).contains_exactly({
+        "greenlet@3.2.5": 'python_version < "3.10"',
+        "greenlet@3.5.3": 'python_version >= "3.10"',
+    })
 
 def _test_pylock_graphless_all_marked(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -721,6 +738,7 @@ def _test_pylock_graphless_single_package_impl(env, target):
     lock = {"lock-version": "1.0", "packages": [_graphless_pkg("six", "1.16.0")]}
     result = translate_pylock(lock, None, _lock_model())
     env.expect.that_collection(result["packages"]["six@1.16.0"]["dependencies"]).has_size(0)
+    env.expect.that_bool("env_packages" in result).equals(False)
 
 def _test_pylock_graphless_single_package(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -750,27 +768,29 @@ def _test_pylock_pdm_orphan_impl(env, target):
     }
     result = translate_pylock(lock, project, _lock_model())
 
-    # pysocks is an orphan in a requested group: it joins the hub cycle. pytest
-    # only selects the unrequested "dev" group, so it is still dropped.
+    # pysocks is an orphan in a requested group: surviving packages are bundled
+    # in env_packages without adding synthetic hub cycles. pytest only selects
+    # the unrequested "dev" group, so it is still dropped.
     env.expect.that_collection(_pkg_names(result)).contains_exactly(["certifi", "idna", "pysocks", "requests", "urllib3"])
-    env.expect.that_dict(_edges(result, "certifi@2024.8.30")).contains_exactly({
-        "idna@3.10": "",
-        "pysocks@1.7.1": "",
-        "requests@2.32.3": "",
-        "urllib3@2.2.3": "",
-    })
+    env.expect.that_collection(result["packages"]["certifi@2024.8.30"]["dependencies"]).has_size(0)
 
-    # Graph edges are kept alongside the hub edge, without duplicates.
+    # Real PDM graph edges are preserved untouched.
     env.expect.that_dict(_edges(result, "requests@2.32.3")).contains_exactly({
         "certifi@2024.8.30": "",
         "idna@3.10": "",
         "urllib3@2.2.3": "",
     })
+    env.expect.that_dict(result["env_packages"]).contains_exactly({
+        "certifi@2024.8.30": "",
+        "idna@3.10": "",
+        "pysocks@1.7.1": "",
+        "requests@2.32.3": "",
+        "urllib3@2.2.3": "",
+    })
     env.expect.that_collection(result["pins"].keys()).contains_exactly(["requests", "requests[socks]"])
 
-    base_keys = list(result["packages"].keys())
     resolved = resolve(result)
-    env.expect.that_collection(resolved.cycle_groups.values()[0]).contains_exactly(base_keys)
+    env.expect.that_dict(resolved.cycle_groups).contains_exactly({})
 
 def _test_pylock_pdm_orphan(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -778,7 +798,7 @@ def _test_pylock_pdm_orphan(name):
 
 # buildifier: disable=unused-variable
 def _test_pylock_pdm_reachable_no_hub_impl(env, target):
-    """A fully reachable PDM graph keeps its precise edges."""
+    """A fully reachable PDM graph keeps its precise edges without env_packages."""
     project = {"project": {"name": "my-project", "dependencies": ["requests==2.32.3"]}}
     lock = {
         "lock-version": "1.0",
@@ -792,6 +812,7 @@ def _test_pylock_pdm_reachable_no_hub_impl(env, target):
     env.expect.that_collection(_pkg_names(result)).contains_exactly(["certifi", "requests"])
     env.expect.that_collection(result["packages"]["certifi@2024.8.30"]["dependencies"]).has_size(0)
     env.expect.that_dict(_edges(result, "requests@2.32.3")).contains_exactly({"certifi@2024.8.30": ""})
+    env.expect.that_bool("env_packages" in result).equals(False)
 
 def _test_pylock_pdm_reachable_no_hub(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -830,11 +851,17 @@ def _test_pylock_selection_marker_boolean_pruning_impl(env, target):
 
     default_res = translate_pylock(lock, project, _lock_model(dependency_groups = ["default"]))
     env.expect.that_collection(default_res["packages"].keys()).contains_exactly(["a@1.0.0", "c@1.0.0"])
-    env.expect.that_dict(_edges(default_res, "c@1.0.0")).contains_exactly({"a@1.0.0": 'sys_platform == "win32"'})
+    env.expect.that_dict(default_res["env_packages"]).contains_exactly({
+        "a@1.0.0": 'sys_platform == "win32"',
+        "c@1.0.0": "",
+    })
 
     dev_res = translate_pylock(lock, project, _lock_model(dependency_groups = ["group:dev"]))
     env.expect.that_collection(dev_res["packages"].keys()).contains_exactly(["a@1.0.0", "c@1.0.0"])
-    env.expect.that_dict(_edges(dev_res, "c@1.0.0")).contains_exactly({"a@1.0.0": 'sys_platform == "linux"'})
+    env.expect.that_dict(dev_res["env_packages"]).contains_exactly({
+        "a@1.0.0": 'sys_platform == "linux"',
+        "c@1.0.0": "",
+    })
 
 def _test_pylock_selection_marker_boolean_pruning(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1044,6 +1071,71 @@ def _test_pylock_multiversion_fork_edges_and_unmarked_branch(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_pylock_multiversion_fork_edges_and_unmarked_branch_impl)
 
+# --- test_pylock_lock_declared_groups ---
+
+# buildifier: disable=unused-variable
+def _test_pylock_lock_declared_groups_impl(env, target):
+    """PEP 751 top-level dependency-groups/extras/default-groups work even when absent from pyproject.toml."""
+    project = {
+        "project": {
+            "name": "my-project",
+            "dependencies": ["virtualenv"],
+        },
+    }
+    lock = {
+        "lock-version": "1.0",
+        "created-by": "pipenv",
+        "dependency-groups": ["dev"],
+        "default-groups": ["default"],
+        "extras": ["Extra_One"],
+        "packages": [
+            _graphless_pkg("virtualenv", "21.0.0", '("default" in dependency_groups) or ("dev" in dependency_groups)'),
+            _graphless_pkg("distlib", "0.4.4", '("default" in dependency_groups) or ("dev" in dependency_groups)'),
+            _graphless_pkg("pytz", "2026.5", '"default" in dependency_groups'),
+            _graphless_pkg("pytest", "8.3.3", '"dev" in dependency_groups'),
+            _graphless_pkg("atomicwrites", "1.4.1", '("dev" in dependency_groups) and (sys_platform == "win32")'),
+            _graphless_pkg("extra-pkg", "1.0.0", '"extra-one" in extras'),
+        ],
+    }
+
+    # 1. Default-only keeps only default packages (no dev or extra-one leak).
+    default_res = translate_pylock(lock, project, _lock_model(dependency_groups = ["default"]))
+    env.expect.that_collection(_pkg_names(default_res)).contains_exactly(["distlib", "pytz", "virtualenv"])
+    env.expect.that_collection(default_res["pins"].keys()).contains_exactly(["virtualenv"])
+    env.expect.that_dict(default_res["env_packages"]).contains_exactly({
+        "distlib@0.4.4": "",
+        "pytz@2026.5": "",
+        "virtualenv@21.0.0": "",
+    })
+
+    # 2. default + group:dev;testonly seeds lock-only dev roots as testonly while
+    # keeping shared default roots non-testonly and preserving env markers.
+    dev_res = translate_pylock(
+        lock,
+        project,
+        _lock_model(dependency_groups = ["default", "group:dev"], testonly_groups = ["group:dev"]),
+    )
+    env.expect.that_collection(_pkg_names(dev_res)).contains_exactly(["atomicwrites", "distlib", "pytest", "pytz", "virtualenv"])
+    env.expect.that_collection(dev_res["pins"].keys()).contains_exactly(["atomicwrites", "distlib", "pytest", "virtualenv"])
+    env.expect.that_collection(dev_res["testonly_pins"]).contains_exactly(["atomicwrites", "distlib", "pytest"])
+    env.expect.that_collection(dev_res["root_dependency_markers"]["atomicwrites"]).contains_exactly(['sys_platform == "win32"'])
+    env.expect.that_bool("virtualenv" in dev_res["root_dependency_markers"]).equals(False)
+
+    # 3. group:dev alone excludes default-only pytz and marks dev pins non-testonly.
+    dev_only = translate_pylock(lock, project, _lock_model(dependency_groups = ["group:dev"]))
+    env.expect.that_collection(_pkg_names(dev_only)).contains_exactly(["atomicwrites", "distlib", "pytest", "virtualenv"])
+    env.expect.that_collection(dev_only["testonly_pins"]).has_size(0)
+
+    # 4. Lock-declared extras match via PEP 685 normalization.
+    extra_res = translate_pylock(lock, project, _lock_model(dependency_groups = ["optional:extra-one"]))
+    env.expect.that_collection(_pkg_names(extra_res)).contains_exactly(["extra-pkg"])
+    env.expect.that_collection(extra_res["pins"].keys()).contains_exactly(["extra-pkg"])
+    env.expect.that_bool("env_packages" in extra_res).equals(False)
+
+def _test_pylock_lock_declared_groups(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_pylock_lock_declared_groups_impl)
+
 # --- Test suite ---
 
 def pylock_translator_test_suite(name):
@@ -1076,5 +1168,6 @@ def pylock_translator_test_suite(name):
             _test_pylock_selection_marker_boolean_pruning,
             _test_pylock_transitive_include_group_and_index,
             _test_pylock_multiversion_fork_edges_and_unmarked_branch,
+            _test_pylock_lock_declared_groups,
         ],
     )

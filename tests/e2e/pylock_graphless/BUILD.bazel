@@ -7,3 +7,11 @@ py_test(
         "@graphless_lock//python_dateutil",
     ],
 )
+
+py_test(
+    name = "test_graphless_dev",
+    srcs = ["test_graphless_dev.py"],
+    deps = [
+        "@graphless_dev//iniconfig",
+    ],
+)

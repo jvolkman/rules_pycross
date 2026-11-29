@@ -30,7 +30,9 @@ load(":spoke_hooks.bzl", "is_spoke_hook_backend", "run_package_repo_hooks")
 load(
     ":util.bzl",
     "base_package_key",
+    "has_build_fallback",
     "has_resolved_sdist",
+    "is_universal_py3_wheel",
     "is_wheel_platform_specific",
     "parse_package_key",
     "underscore_name",
@@ -154,13 +156,22 @@ def merge_workspace_locks(member_locks, skip_variant_members = None):
         result["member_variant_flags"] = member_variant_flags
     return result
 
+def _may_build_from_sdist(pkg, merged_repo_map = None):
+    """Return True if a package may fall back to an sdist or build_target on some platform."""
+    if not has_build_fallback(pkg):
+        return False
+    if not pkg.get("build_target") and merged_repo_map != None and not has_resolved_sdist(pkg, merged_repo_map):
+        return False
+    return not any([is_universal_py3_wheel(c["filename"]) for c in pkg.get("wheel_candidates", [])])
+
 def slim_member_lock(
         member_lock,
         merged_packages,
         fork_slots = None,
         ws_overrides = None,
         spoke_hook_subdirs = None,
-        merged_repo_map = None):
+        merged_repo_map = None,
+        exclude_sdist_env_packages = False):
     """Build the minimal, version-free per-member manifest needed by `thin_package_repo`.
 
     Rewrites every pin target key to a version-free `slot_key` (`foo`, `foo@s0`,
@@ -177,6 +188,9 @@ def slim_member_lock(
         spoke_hook_subdirs: Optional `{backend_name: subdir}` dict from `spoke_hook_backend_subdirs`.
         merged_repo_map: Optional remote file key -> repository label dict for matching
             `spoke_repo.bzl`'s resolved sdist predicate.
+        exclude_sdist_env_packages: If True (used for `<ws>__build`), omit any
+            package that may build from source from `env_packages` so sdist builds
+            depending on `<ws>__build` tools cannot form a cycle through `//:_env`.
 
     Returns:
         Version-free slimmed dict suitable for `json.encode()` into `thin_package_repo.lock_data`.
@@ -251,6 +265,20 @@ def slim_member_lock(
         val = member_lock.get(key)
         if val:
             slim[key] = val
+
+    raw_env_packages = member_lock.get("env_packages")
+    if raw_env_packages:
+        slim_env = {}
+        for pkg_key in sorted(raw_env_packages.keys()):
+            if exclude_sdist_env_packages:
+                merged_pkg = merged_packages.get(pkg_key, member_packages.get(pkg_key, {}))
+                if _may_build_from_sdist(merged_pkg, merged_repo_map):
+                    continue
+            slot_key = cycle_node_key(pkg_key, slots.get(pkg_key, ""))
+            slim_env[slot_key] = raw_env_packages[pkg_key]
+        if slim_env:
+            slim["env_packages"] = {k: slim_env[k] for k in sorted(slim_env.keys())}
+
     return slim
 
 def normalize_workspace_variants(variant_sets):

@@ -30,7 +30,7 @@ load(
     "record_root_marker",
     "strip_sha256_prefix",
 )
-load(":util.bzl", "format_package_key", "parse_package_key", "url_filename")
+load(":util.bzl", "canonicalize_group_key", "format_package_key", "parse_package_key", "url_filename")
 
 _INVERT_OP = {
     "==": "!=",
@@ -80,13 +80,25 @@ def _collect_selection_names(parsed):
 def _selection_env(requested_groups):
     dep_groups = []
     req_extras = []
+    seen_groups = {}
+    seen_extras = {}
     for g in requested_groups:
         if g == "default":
-            dep_groups.append("default")
+            if "default" not in seen_groups:
+                seen_groups["default"] = True
+                dep_groups.append("default")
         elif g.startswith("group:"):
-            dep_groups.append(g[len("group:"):])
+            raw = g[len("group:"):]
+            for name in (raw, canonicalize_name(raw)):
+                if name not in seen_groups:
+                    seen_groups[name] = True
+                    dep_groups.append(name)
         elif g.startswith("optional:"):
-            req_extras.append(g[len("optional:"):])
+            raw = g[len("optional:"):]
+            for name in (raw, canonicalize_name(raw)):
+                if name not in seen_extras:
+                    seen_extras[name] = True
+                    req_extras.append(name)
     return {"dependency_groups": dep_groups, "extras": req_extras}
 
 def _strip_selection_markers(marker, requested_groups = None):
@@ -199,80 +211,47 @@ def _invert_marker_ast(marker):
         return None
     return results[0]
 
-def _set_dependencies(pkg, updates):
-    """Replace or append dependency entries in one pass, preserving order."""
-    updated_keys = {(d["name"], d["version"]): True for d in updates}
-    pkg["dependencies"] = [
-        d
-        for d in pkg["dependencies"]
-        if (d["name"], d["version"]) not in updated_keys
-    ] + updates
-
-def _link_through_hub(lock_packages, versions_all):
-    """Ties a graphless lock into a single dependency cycle.
-
-    Graphless locks (pip lock, uv export) describe one environment: every
-    package is installed when its own marker matches. To model that, a hub
-    depends on every other package, gated by that package's marker, and every
-    package depends on the hub. The resulting cycle lets the cycle machinery
-    give any root the full marker-filtered environment.
-
-    The hub is a real unconditional package (always installed, so depending on
-    it is exact). If there is none, every package links to every other instead.
-
-    Args:
-        lock_packages: {pkg_key: raw_package}, updated in place.
-        versions_all: {name: {version: env_marker}}.
-    """
-    keys = sorted(lock_packages.keys())
-    unconditional = [
-        k
-        for k in keys
-        if versions_all[lock_packages[k]["name"]] == {lock_packages[k]["version"]: ""}
-    ]
-    hubs = unconditional[:1] or keys
-    single_hub = len(hubs) == 1
-    hub_pkg = lock_packages[hubs[0]] if single_hub else None
-    hub_back_dep = [{"name": hub_pkg["name"], "version": hub_pkg["version"], "marker": ""}] if single_hub else None
-    for hub in hubs:
-        hub_updates = []
-        for k in keys:
-            if k == hub:
-                continue
-            pkg = lock_packages[k]
-            hub_updates.append({
-                "name": pkg["name"],
-                "version": pkg["version"],
-                "marker": versions_all[pkg["name"]][pkg["version"]],
-            })
-            if single_hub:
-                _set_dependencies(pkg, hub_back_dep)
-        _set_dependencies(lock_packages[hub], hub_updates)
-
-def _compute_pylock_requested_groups(project_dict, lock_model):
+def _compute_pylock_requested_groups(project_dict, lock_dict, lock_model):
     if not project_dict:
         return None
     project_section = project_dict.get("project", {})
     optional_deps = project_section.get("optional-dependencies", {})
     dev_deps = project_dict.get("dependency-groups", {})
+    available_groups = ["default"]
+    seen = {"default": True}
+
+    def _add_group(key):
+        canon = canonicalize_group_key(key)
+        if canon not in seen:
+            seen[canon] = True
+            available_groups.append(key)
+
+    for g in optional_deps.keys():
+        _add_group("optional:" + g)
+    for g in dev_deps.keys():
+        _add_group("group:" + g)
+    for g in lock_dict.get("extras", []):
+        _add_group("optional:" + g)
+    for g in lock_dict.get("dependency-groups", []):
+        _add_group("group:" + g)
+    for g in lock_dict.get("default-groups", []):
+        if g != "default":
+            _add_group("group:" + g)
+
     return compute_requested_groups_for_model(
         lock_model,
-        available_groups = (
-            ["default"] +
-            ["optional:" + g for g in optional_deps.keys()] +
-            ["group:" + g for g in dev_deps.keys()]
-        ),
+        available_groups = available_groups,
         project_name = project_section.get("name"),
     )
 
-def _resolve_pylock_project_pins(project_dict, requested_groups_dict, lock_packages, deps_by_name, pkg_markers, versions_all):
-    """Filter lock_packages and compute pins, testonly_pins, and root_dependency_markers."""
+def _resolve_pylock_project_pins(project_dict, requested_groups_dict, lock_packages, deps_by_name, pkg_markers, has_graph):
+    """Filter lock_packages and compute pins, testonly_pins, root_dependency_markers, and flat-env flag."""
     if not project_dict:
         # Default: include all (use first key per name; fork detection below may override)
         pins = {}
         for pkg_key, pkg in lock_packages.items():
             pins.setdefault(pkg["name"], pkg_key)
-        return lock_packages, pins, [], {}
+        return lock_packages, pins, [], {}, (not has_graph and len(lock_packages) > 1)
 
     root_package_names = {}
     testonly_root_names = {}
@@ -283,65 +262,99 @@ def _resolve_pylock_project_pins(project_dict, requested_groups_dict, lock_packa
             (testonly_root_names if is_testonly else root_package_names)[pin_name] = True
             record_root_marker(root_dependency_markers, pin_name, req.marker)
 
+    # Seed roots for lock-declared groups absent from pyproject.toml (for example,
+    # pipenv's `dependency-groups = ["dev"]` exported from a Pipfile).
+    project_section = project_dict.get("project", {})
+    project_optionals = {canonicalize_name(g): True for g in project_section.get("optional-dependencies", {}).keys()}
+    project_dep_groups = {canonicalize_name(g): True for g in project_dict.get("dependency-groups", {}).keys()}
+    for group_key, is_testonly in sorted(requested_groups_dict.items()):
+        if group_key.startswith("group:"):
+            if canonicalize_name(group_key[len("group:"):]) in project_dep_groups:
+                continue
+        elif group_key.startswith("optional:"):
+            if canonicalize_name(group_key[len("optional:"):]) in project_optionals:
+                continue
+        else:
+            continue
+        single_group = {group_key: is_testonly}
+        for pkg_key, pkg in sorted(lock_packages.items()):
+            raw_marker = pkg_markers[pkg_key]
+            if not _selects_requested_group(raw_marker, single_group):
+                continue
+            env_marker = _strip_selection_markers(raw_marker, single_group)
+            if env_marker == None:
+                continue
+            (testonly_root_names if is_testonly else root_package_names)[pkg["name"]] = True
+            record_root_marker(root_dependency_markers, pkg["name"], env_marker)
+
     testonly_package_names = {n: True for n in testonly_root_names if n not in root_package_names}
 
-    # BFS from all root base package names to find reachable packages
-    visited_names = {}
     all_roots = dict(root_package_names)
     all_roots.update(testonly_package_names)
     root_base_names = {parse_package_key(n).name: True for n in all_roots.keys()}
-    queue = sorted(root_base_names.keys())
-    enqueued = dict(root_base_names)
-    head = 0
 
-    # Starlark has no while loop, simulate with for+range.
-    # Each unique package name is enqueued at most once; upper bound is initial roots + edges.
-    total_edges = 0
-    for pkg_key in lock_packages:
-        total_edges += len(lock_packages[pkg_key].get("dependencies", []))
-    max_iter = total_edges + len(queue) + 1
-    for _ in range(max_iter):
-        if head >= len(queue):
-            break
-        curr = queue[head]
-        head += 1
-        visited_names[curr] = True
+    is_flat_env = False
+    if not has_graph:
+        # Graphless locks (pip lock, uv export, pipenv) describe one environment:
+        # keep all selection-filtered packages whenever at least one root is present
+        # and bundle them per-repo in `//:_env` rather than adding synthetic cycles.
+        if not any([n in deps_by_name for n in root_base_names]):
+            return {}, {}, [], {}, False
+        is_flat_env = len(lock_packages) > 1
+    else:
+        # BFS from all root base package names to find reachable packages.
+        visited_names = {}
+        queue = sorted(root_base_names.keys())
+        enqueued = dict(root_base_names)
+        head = 0
 
-        for pkg_key in deps_by_name.get(curr, []):
-            if pkg_key not in lock_packages:
-                continue
-            for dep in lock_packages[pkg_key].get("dependencies", []):
-                dep_name = parse_package_key(dep["name"]).name
-                if dep_name not in enqueued:
-                    enqueued[dep_name] = True
-                    queue.append(dep_name)
+        # Starlark has no while loop, simulate with for+range.
+        # Each unique package name is enqueued at most once; upper bound is initial roots + edges.
+        total_edges = 0
+        for pkg_key in lock_packages:
+            total_edges += len(lock_packages[pkg_key].get("dependencies", []))
+        max_iter = total_edges + len(queue) + 1
+        for _ in range(max_iter):
+            if head >= len(queue):
+                break
+            curr = queue[head]
+            head += 1
+            visited_names[curr] = True
 
-    if head < len(queue):
-        fail("BFS traversal exceeded max iterations; this is a bug in pycross")
+            for pkg_key in deps_by_name.get(curr, []):
+                if pkg_key not in lock_packages:
+                    continue
+                for dep in lock_packages[pkg_key].get("dependencies", []):
+                    dep_name = parse_package_key(dep["name"]).name
+                    if dep_name not in enqueued:
+                        enqueued[dep_name] = True
+                        queue.append(dep_name)
 
-    # PDM's export drops extras edges (requests[socks] -> pysocks), leaving
-    # locked packages unreachable from the roots. If any such orphan's PDM
-    # selection marker names a requested group, model the lock as graphless
-    # instead. Other unreachable packages are pruned as before.
-    orphans = {
-        k: True
-        for k, pkg in lock_packages.items()
-        if pkg["name"] not in visited_names and _selects_requested_group(pkg_markers[k], requested_groups_dict)
-    }
-    if orphans:
-        lock_packages = {
-            k: pkg
+        if head < len(queue):
+            fail("BFS traversal exceeded max iterations; this is a bug in pycross")
+
+        # PDM's export drops extras edges (requests[socks] -> pysocks), leaving
+        # locked packages unreachable from the roots. If any such orphan's PDM
+        # selection marker names a requested group, bundle this repo's surviving
+        # packages via `//:_env` instead. Other unreachable packages are pruned as before.
+        orphans = {
+            k: True
             for k, pkg in lock_packages.items()
-            if k in orphans or pkg["name"] in visited_names
+            if pkg["name"] not in visited_names and _selects_requested_group(pkg_markers[k], requested_groups_dict)
         }
-        _link_through_hub(lock_packages, versions_all)
-        visited_names = {pkg["name"]: True for pkg in lock_packages.values()}
-
-    lock_packages = {
-        pkg_key: pkg
-        for pkg_key, pkg in lock_packages.items()
-        if pkg["name"] in visited_names
-    }
+        if orphans:
+            lock_packages = {
+                k: pkg
+                for k, pkg in lock_packages.items()
+                if k in orphans or pkg["name"] in visited_names
+            }
+            is_flat_env = len(lock_packages) > 1
+        else:
+            lock_packages = {
+                pkg_key: pkg
+                for pkg_key, pkg in lock_packages.items()
+                if pkg["name"] in visited_names
+            }
 
     pins = {}
     for root_name in sorted(all_roots.keys()):
@@ -353,7 +366,7 @@ def _resolve_pylock_project_pins(project_dict, requested_groups_dict, lock_packa
             else:
                 pins[root_name] = keys[0]
 
-    return lock_packages, pins, sorted(testonly_package_names.keys()), root_dependency_markers
+    return lock_packages, pins, sorted(testonly_package_names.keys()), root_dependency_markers, is_flat_env
 
 def translate_pylock(lock_dict, project_dict, lock_model):
     """Translates pylock data to raw_lock_data dict.
@@ -382,14 +395,15 @@ def translate_pylock(lock_dict, project_dict, lock_model):
         if "version" not in pkg:
             fail("pylock package '{}' has no version, which rules_pycross requires".format(pkg["name"]))
 
-    # pip lock and uv export write no dependency graph; see _link_through_hub.
-    has_graph = [
+    # pip lock, uv export, and pipenv write no dependency graph; their packages
+    # are bundled per-repo via `env_packages` (`//:_env` in thin_package_repo).
+    has_graph = bool([
         True
         for pkg in packages_list
         if "dependencies" in pkg or "dependencies" in pkg.get("tool", {}).get("pdm", {})
-    ]
+    ])
 
-    requested_groups_dict = _compute_pylock_requested_groups(project_dict, lock_model)
+    requested_groups_dict = _compute_pylock_requested_groups(project_dict, lock_dict, lock_model)
 
     # Track all versions per name to support multi-target forks.
     versions_all = {}  # {name: {version: marker}} - all active versions with env markers
@@ -541,21 +555,25 @@ def translate_pylock(lock_dict, project_dict, lock_model):
 
         lock_packages[pkg_key] = raw_package
 
-    if len(lock_packages) > 1 and not has_graph:
-        _link_through_hub(lock_packages, versions_all)
-
     deps_by_name = {}  # {name: [pkg_key, ...]}
     for pkg_key, pkg in lock_packages.items():
         deps_by_name.setdefault(pkg["name"], []).append(pkg_key)
 
-    lock_packages, pins, testonly_pins, root_dependency_markers = _resolve_pylock_project_pins(
+    lock_packages, pins, testonly_pins, root_dependency_markers, is_flat_env = _resolve_pylock_project_pins(
         project_dict,
         requested_groups_dict,
         lock_packages,
         deps_by_name,
         pkg_markers,
-        versions_all,
+        has_graph,
     )
+
+    env_packages = None
+    if is_flat_env:
+        env_packages = {
+            pkg_key: versions_all[pkg["name"]][pkg["version"]]
+            for pkg_key, pkg in sorted(lock_packages.items())
+        }
 
     resolution_marker_exprs, forks_by_name = find_package_marker_forks(
         lock_packages.values(),
@@ -571,6 +589,7 @@ def translate_pylock(lock_dict, project_dict, lock_model):
         resolution_marker_exprs = resolution_marker_exprs,
         root_dependency_markers = root_dependency_markers,
         fork_constraints = fork_constraints_by_key(forks_by_name),
+        env_packages = env_packages,
     )
 
 # buildifier: disable=unused-variable
