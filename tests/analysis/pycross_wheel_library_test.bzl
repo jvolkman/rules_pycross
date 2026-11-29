@@ -1,6 +1,9 @@
 """Module docstring for tests."""
 
 load("@rules_python//python:py_info.bzl", "PyInfo")
+
+# buildifier: disable=bzl-visibility
+load("@rules_python//python/private:py_info.bzl", "VenvSymlinkKind")
 load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
 load("@rules_testing//lib:truth.bzl", "matching")
 load("@rules_testing//lib:util.bzl", "util")
@@ -21,7 +24,13 @@ load("//pycross/private:variant_resolver.bzl", "pycross_no_variant_selected")
 load("//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:wheel_library.bzl", "pycross_wheel_library", "pycross_wheel_metadata")
+load(
+    "//pycross/private:wheel_library.bzl",
+    "fnmatchcase_for_testing",
+    "is_excluded_path_for_testing",
+    "pycross_wheel_library",
+    "pycross_wheel_metadata",
+)
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:wheel_zipimport_library.bzl", "pycross_wheel_zipimport_library")
@@ -1009,6 +1018,185 @@ def _test_format_proxy_label_strips_actual_prefix_impl(env, target):
     nested = format_proxy_label_for_testing(Label("//foo/__actual/bar:pkg"))
     env.expect.that_str(nested).equals(str(Label("//foo/__actual/bar:pkg")))
 
+def _test_fnmatchcase_and_is_excluded_path(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_fnmatchcase_and_is_excluded_path_impl,
+    )
+
+# buildifier: disable=unused-variable
+def _test_fnmatchcase_and_is_excluded_path_impl(env, target):
+    fnmatch_cases = [
+        ("soundfile.py", "soundfile.py", True),
+        ("SoundFile.py", "soundfile.py", False),
+        ("test_foo.py", "test_*.py", True),
+        ("a/b/c.py", "a/*.py", True),
+        ("foo", "f?o", True),
+        ("fooo", "f?o", False),
+        ("a", "[abc]", True),
+        ("d", "[abc]", False),
+        ("d", "[!abc]", True),
+        ("a", "[!abc]", False),
+        ("]", "[]a]", True),
+        ("a", "[]a]", True),
+        ("b", "[]a]", False),
+        ("]", "[!]]", False),
+        ("a", "[!]]", True),
+        ("-", "[-a]", True),
+        ("-", "[a-]", True),
+        ("m", "[a-z]", True),
+        ("A", "[a-z]", False),
+        ("m", "[z-a]", False),
+        ("-", "[z-a]", False),
+        ("[a", "[a", True),
+        ("[]", "[]", True),
+        ("[!]", "[!]", True),
+        ("-", "[a-b-c]", True),
+    ]
+    for s, pat, expected in fnmatch_cases:
+        env.expect.that_bool(fnmatchcase_for_testing(s, pat)).equals(expected)
+
+    excluded_cases = [
+        ("soundfile.py", ["soundfile.py"], True),
+        ("soundfile.py", ["other.py"], False),
+        ("tests", ["tests/**"], True),
+        ("tests/sub", ["tests/**"], True),
+        ("tests", ["tests/*"], True),
+        ("tests", ["tests/"], False),
+        ("a[0]", ["a[0]/**"], False),
+        ("pkg", ["*.pyc"], False),
+        ("pkg", ["pkg/*.pyc"], False),
+        ("pkg", ["pkg/sub/**"], False),
+        ("google/cloud", ["google/**"], True),
+        ("foo/x/bar.py", ["foo/**/bar.py"], True),
+        ("foo/bar.py", ["foo/**/bar.py"], False),
+        ("abc", ["*b*"], True),
+    ]
+    for p, globs, expected in excluded_cases:
+        env.expect.that_bool(is_excluded_path_for_testing(p, globs)).equals(expected)
+
+def _test_pycross_wheel_library_install_exclude_globs_partial(name):
+    _define_precompile_subject(
+        name,
+        precompile = "enabled",
+        site_paths = ["soundfile.py", "other.py", "tests"],
+        install_exclude_globs = ["soundfile.py", "tests/**"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        config_settings = {
+            str(Label("@rules_python//python/config_settings:venvs_site_packages")): "yes",
+        },
+        impl = _test_pycross_wheel_library_install_exclude_globs_partial_impl,
+    )
+
+def _test_pycross_wheel_library_install_exclude_globs_partial_impl(env, target):
+    venv_paths = [e.venv_path for e in target[PyInfo].venv_symlinks.to_list()]
+    env.expect.that_collection(venv_paths).contains_at_least(["other.py", "test-1.0.dist-info"])
+    env.expect.that_collection(venv_paths).not_contains("soundfile.py")
+    env.expect.that_collection(venv_paths).not_contains("tests")
+    env.expect.that_collection(venv_paths).not_contains_predicate(
+        matching.str_matches("*soundfile*.pyc"),
+    )
+    env.expect.that_collection(venv_paths).contains_predicate(
+        matching.str_matches("__pycache__/other.cpython-*.pyc"),
+    )
+    env.expect.that_collection(target[PyInfo].imports.to_list()).contains_exactly([])
+    env.expect.that_collection(target[PycrossPackageInfo].site_paths).contains_exactly(["other.py"])
+
+    install_action = env.expect.that_target(target).action_named("PycrossWheelInstall")
+    argv = install_action.actual.argv
+    expected_site_paths = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == "--expected-site-path"]
+    env.expect.that_collection(expected_site_paths).contains_exactly(["other.py"])
+
+def _test_pycross_wheel_library_install_exclude_globs_all_site_paths(name):
+    util.helper_target(
+        native.filegroup,
+        name = name + "_wheel_file",
+        srcs = ["test-1.0-py3-none-any.whl"],
+    )
+    util.helper_target(
+        pycross_wheel_metadata,
+        name = name + "_wheel",
+        wheel = name + "_wheel_file",
+        site_paths = ["soundfile.py"],
+    )
+    util.helper_target(
+        pycross_wheel_library,
+        name = name + "_subject",
+        wheel = name + "_wheel",
+        package_name = "PySoundFile",
+        package_version = "0.9.0.post1",
+        install_exclude_globs = ["soundfile.py"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        config_settings = {
+            str(Label("@rules_python//python/config_settings:venvs_site_packages")): "yes",
+        },
+        impl = _test_pycross_wheel_library_install_exclude_globs_all_site_paths_impl,
+    )
+
+def _test_pycross_wheel_library_install_exclude_globs_all_site_paths_impl(env, target):
+    # All site_paths excluded: no dangling soundfile.py or duplicate dist-info venv symlinks.
+    env.expect.that_collection(target[PyInfo].venv_symlinks.to_list()).contains_exactly([])
+    env.expect.that_collection(target[PyInfo].imports.to_list()).contains_predicate(
+        matching.str_endswith("/site-packages"),
+    )
+    env.expect.that_collection(target[PycrossPackageInfo].site_paths).contains_exactly([])
+
+    install_action = env.expect.that_target(target).action_named("PycrossWheelInstall")
+    install_action.argv().not_contains("--expected-site-path")
+
+def _test_pycross_wheel_library_install_exclude_globs_data_schemes(name):
+    util.helper_target(
+        native.filegroup,
+        name = name + "_wheel",
+        srcs = ["test-1.0-py3-none-any.whl"],
+    )
+    util.helper_target(
+        pycross_wheel_library,
+        name = name + "_subject",
+        wheel = name + "_wheel",
+        package_name = "My-Pkg",
+        package_version = "1.0",
+        site_paths = ["my_pkg"],
+        bin_paths = ["console_cli"],
+        data_paths = ["keep_data", "drop_data"],
+        include_paths = ["keep.h", "drop.h"],
+        install_exclude_globs = [
+            "*.data/scripts/*",  # must NOT drop entry_points console scripts from bin_paths
+            "*.data/data/drop_data/**",
+            "My_Pkg-1.0.data/headers/drop.h",
+        ],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        config_settings = {
+            str(Label("@rules_python//python/config_settings:venvs_site_packages")): "yes",
+        },
+        impl = _test_pycross_wheel_library_install_exclude_globs_data_schemes_impl,
+    )
+
+def _test_pycross_wheel_library_install_exclude_globs_data_schemes_impl(env, target):
+    venv_paths = [e.venv_path for e in target[PyInfo].venv_symlinks.to_list()]
+    expected_venv = ["my_pkg", "my_pkg-1.0.dist-info"]
+    if hasattr(VenvSymlinkKind, "BIN"):
+        expected_venv.append("console_cli")
+    if hasattr(VenvSymlinkKind, "DATA"):
+        expected_venv.append("keep_data")
+        if hasattr(VenvSymlinkKind, "INCLUDE"):
+            expected_venv.append("keep.h")
+    env.expect.that_collection(venv_paths).contains_exactly(expected_venv)
+    env.expect.that_collection(target[PycrossPackageInfo].bin_paths).contains_exactly(["console_cli"])
+    env.expect.that_collection(target[PycrossPackageInfo].data_paths).contains_exactly(["keep_data"])
+    env.expect.that_collection(target[PycrossPackageInfo].include_paths).contains_exactly(["keep.h"])
+
 def pycross_wheel_library_test_suite(name):
     test_suite(
         name = name,
@@ -1026,6 +1214,10 @@ def pycross_wheel_library_test_suite(name):
             _test_pycross_thin_library_proxy_forwards_providers,
             _test_pycross_thin_library_proxy_no_match_deferred,
             _test_format_proxy_label_strips_actual_prefix,
+            _test_fnmatchcase_and_is_excluded_path,
+            _test_pycross_wheel_library_install_exclude_globs_partial,
+            _test_pycross_wheel_library_install_exclude_globs_all_site_paths,
+            _test_pycross_wheel_library_install_exclude_globs_data_schemes,
             _test_no_variant_selected_fails_by_default,
             _test_no_variant_selected_deferred,
             _test_no_variant_selected_long_name_deferred,

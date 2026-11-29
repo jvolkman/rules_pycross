@@ -35,8 +35,8 @@ class LifecycleTest(unittest.TestCase):
                 f,
             )
 
-        os.environ["PYCROSS_BUILD_ROOT"] = "build_root"
-        os.environ["PYCROSS_SDIST_DIR"] = "sdist_dir"
+        os.environ["PYCROSS_BUILD_ROOT"] = str(self.temp_path / "build_root")
+        os.environ["PYCROSS_SDIST_DIR"] = str(self.temp_path / "sdist_dir")
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -133,6 +133,45 @@ class LifecycleTest(unittest.TestCase):
             self.assertIn(key, seen_in_hook)
             self.assertNotIn(key, seen_in_prepare_env)
             self.assertNotIn(key, seen_in_build)
+
+    @patch("pycross.private.build.tools.utils.lifecycle.os.chdir")
+    @patch("pycross.private.build.tools.utils.lifecycle.setup_path_tools")
+    @patch("pycross.private.build.tools.utils.lifecycle.apply_sysconfig_overrides")
+    @patch("pycross.private.build.tools.utils.lifecycle.run_pep517_build", return_value="out.whl")
+    @patch("pycross.private.build.tools.utils.lifecycle.load_target_sysconfig", return_value={})
+    def test_lifecycle_creates_isolated_home_after_extract_wipes_temp_dir(
+        self,
+        _mock_load_sysconfig,
+        _mock_pep517,
+        _mock_apply_sys,
+        _mock_setup_path,
+        _mock_chdir,
+    ):
+        import shutil
+
+        build_root = (self.temp_path / "build_root").resolve()
+        seen_dirs = {}
+
+        def fake_extract(ctx):
+            if ctx.temp_dir.exists():
+                shutil.rmtree(ctx.temp_dir)
+
+        def check_venv(ctx):
+            seen_dirs["home"] = Path(ctx.build_env["HOME"])
+            seen_dirs["cache"] = Path(ctx.build_env["XDG_CACHE_HOME"])
+            seen_dirs["home_exists"] = seen_dirs["home"].is_dir()
+            seen_dirs["cache_exists"] = seen_dirs["cache"].is_dir()
+
+        with (
+            patch.dict(os.environ, {"PYCROSS_BUILD_ROOT": str(build_root)}),
+            patch("pycross.private.build.tools.utils.lifecycle.extract_sdist", side_effect=fake_extract),
+        ):
+            run_standard_build_lifecycle(str(self.config_path), BackendStrategy(setup_venv=check_venv))
+
+        self.assertEqual(seen_dirs["home"], build_root / "home")
+        self.assertEqual(seen_dirs["cache"], build_root / "home" / ".cache")
+        self.assertTrue(seen_dirs["home_exists"])
+        self.assertTrue(seen_dirs["cache_exists"])
 
 
 class PreBuildPatchesTest(unittest.TestCase):

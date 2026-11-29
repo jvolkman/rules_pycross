@@ -103,6 +103,139 @@ def get_wrapper_flags(compile_flags: Sequence[str]) -> List[str]:
     return result
 
 
+def _iter_header_flag_groups(flags: Sequence[str]) -> List[Tuple[str, List[str]]]:
+    """Extract system-header and C++-stdlib flag groups as `(canonical_key, tokens)`."""
+    groups: List[Tuple[str, List[str]]] = []
+    i = 0
+    n = len(flags)
+    while i < n:
+        flag = flags[i]
+        if flag == "-nostdinc++":
+            groups.append(("-nostdinc++", [flag]))
+            i += 1
+            continue
+        if flag in ("-isystem", "-isystem-after", "-cxx-isystem", "-stdlib++-isystem", "--stdlib"):
+            if i + 1 < n:
+                val = flags[i + 1]
+                key_prefix = "-stdlib" if flag == "--stdlib" else flag
+                groups.append((f"{key_prefix}:{val}", [flag, val]))
+                i += 2
+            else:
+                i += 1
+            continue
+        if flag.startswith("-isystem-after"):
+            val = flag[len("-isystem-after") :]
+            groups.append((f"-isystem-after:{val}", [flag]))
+            i += 1
+            continue
+        if flag.startswith("-isystem"):
+            val = flag[len("-isystem") :]
+            groups.append((f"-isystem:{val}", [flag]))
+            i += 1
+            continue
+        if flag.startswith("-cxx-isystem"):
+            val = flag[len("-cxx-isystem") :]
+            groups.append((f"-cxx-isystem:{val}", [flag]))
+            i += 1
+            continue
+        if flag.startswith("-stdlib++-isystem"):
+            val = flag[len("-stdlib++-isystem") :]
+            groups.append((f"-stdlib++-isystem:{val}", [flag]))
+            i += 1
+            continue
+        if flag.startswith(("-stdlib=", "--stdlib=")):
+            _, _, val = flag.partition("=")
+            groups.append((f"-stdlib:{val}", [flag]))
+            i += 1
+            continue
+        if (
+            flag == "-Xclang"
+            and i + 3 < n
+            and flags[i + 1] in ("-internal-isystem", "-internal-externc-isystem")
+            and flags[i + 2] == "-Xclang"
+        ):
+            val = flags[i + 3]
+            groups.append((f"{flags[i + 1]}:{val}", list(flags[i : i + 4])))
+            i += 4
+            continue
+        i += 1
+    return groups
+
+
+def get_cxx_only_wrapper_flags(cflags: Sequence[str], cxxflags: Sequence[str]) -> List[str]:
+    """Extract C++-only header/stdlib flags present in CXXFLAGS but absent from CFLAGS.
+
+    Older setuptools (< 72.2) compiles C++ sources with $CC and $CFLAGS. On
+    hermetic toolchains (e.g. -nostdlibinc), C++ standard library headers only
+    appear in CXXFLAGS; prepending them in the CC wrapper for C++ inputs keeps
+    libc++ ahead of C/glibc headers for #include_next chains.
+    """
+    seen = {key for key, _ in _iter_header_flag_groups(cflags)}
+    result: List[str] = []
+    for key, tokens in _iter_header_flag_groups(cxxflags):
+        if key in seen:
+            continue
+        seen.add(key)
+        result.extend(tokens)
+    return result
+
+
+# Driver options that consume the next argv token as a non-input value.
+_SKIP_NEXT_VALUE_ARGS = (
+    "-o",
+    "-MF",
+    "-MT",
+    "-MQ",
+    "-I",
+    "-F",
+    "-iframework",
+    "-isystem",
+    "-isystem-after",
+    "-cxx-isystem",
+    "-stdlib++-isystem",
+    "--stdlib",
+    "-iquote",
+    "-idirafter",
+    "-L",
+    "-D",
+    "-U",
+    "-include",
+    "-imacros",
+    "-target",
+    "--target",
+    "-isysroot",
+    "--sysroot",
+    "-B",
+    "-dumpbase",
+    "-dumpdir",
+    "-Xclang",
+    "-Xlinker",
+    "-Xpreprocessor",
+    "-Xassembler",
+)
+
+# Exclude preprocessed C++ modes (`c++-cpp-output`, `*.ii`, `*.mii`): they skip
+# preprocessing, so injecting `-isystem`/`-stdlib` fails under `-Werror`.
+_CXX_LANG_NAMES = (
+    "c++",
+    "c++-header",
+    "objective-c++",
+    "objective-c++-header",
+)
+
+_CXX_SOURCE_PATTERNS = (
+    "*.cpp",
+    "*.cc",
+    "*.cxx",
+    "*.C",
+    "*.c++",
+    "*.cp",
+    "*.CPP",
+    "*.mm",
+    "*.M",
+)
+
+
 def _format_exec_cmd(cc_exe: str, prefix_flags: List[str], tail_flags: List[str]) -> str:
     parts = (
         [shlex.quote(cc_exe)] + [shlex.quote(f) for f in prefix_flags] + ['"$@"'] + [shlex.quote(f) for f in tail_flags]
@@ -119,6 +252,7 @@ def wrap_compiler(
     ldsharedflags: Optional[Sequence[str]] = None,
     *,
     target_os: str | None = None,
+    cxx_compile_flags: Sequence[str] = (),
 ) -> Path:
     """Generate POSIX /bin/sh compiler wrapper scripts to filter incompatible linker flags."""
     assert lang in ("cc", "cxx")
@@ -154,84 +288,166 @@ def wrap_compiler(
     exec_link = _format_exec_cmd(cc_exe, wrapper_flags, linker_flags)
     exec_non_link = _format_exec_cmd(cc_exe, wrapper_flags, [])
 
-    with open(wrapper_path, "w") as f:
-        f.write(
+    cxx_init = ""
+    cxx_loop_prefix = ""
+    cxx_case_branches = ""
+    cxx_prepend = ""
+    if cxx_compile_flags:
+        skip_next_pattern = "|".join(_SKIP_NEXT_VALUE_ARGS)
+        cxx_lang_pattern = "|".join(_CXX_LANG_NAMES)
+        cxx_source_pattern = "|".join(_CXX_SOURCE_PATTERNS)
+        quoted_cxx_flags = " ".join(shlex.quote(f) for f in cxx_compile_flags)
+        cxx_init = "is_cxx=0\nexpect_x=0\nskip_next=0\nx_lang=\n"
+        cxx_loop_prefix = textwrap.indent(
             textwrap.dedent(
                 f"""\
-                #!/bin/sh
-                set -f
-                is_link=1
-                is_shared=0
-                needs_filter=0
-                saw_archive_groups=0
-                keep_archive_groups={keep_archive_groups}
-                if [ "$#" -eq 0 ]; then
-                    is_link=0
-                fi
-                for arg in "$@"; do
-                    case "$arg" in
-                        {non_link_pattern})
-                            is_link=0
-                            keep_archive_groups=0
-                            ;;
-                        -r)
-                            # -r links inputs into another object file, so archive groups still matter.
-                            # Skip the normal final-link flags, which can conflict with partial links.
-                            is_link=0
-                            ;;
-                        {shared_link_pattern})
-                            is_shared=1
-                            ;;
-                        # Either the start or end marker sets the same flag.
-                        {archive_group_pattern})
-                            saw_archive_groups=1
-                            ;;
-                        {filtered_pattern})
-                            needs_filter=1
-                            ;;
-                    esac
-                done
-                # A -Wl group marker can be paired with one passed via -Xlinker or a response file.
-                # Counting only the -Wl markers can discard a valid group.
-                # The linker matches the markers and processes the group.
-                if [ "$saw_archive_groups" -eq 1 ] && [ "$keep_archive_groups" -eq 0 ]; then
-                    needs_filter=1
-                fi
-                if [ "$needs_filter" -eq 1 ]; then
-                    argc=$#
-                    i=0
-                    while [ "$i" -lt "$argc" ]; do
-                        arg=$1
-                        shift
-                        i=$((i + 1))
-                        case "$arg" in
-                            {archive_group_pattern})
-                                if [ "$keep_archive_groups" -eq 0 ]; then
-                                    continue
-                                fi
-                                ;;
-                            {filtered_pattern})
-                                continue
+                if [ "$expect_x" -eq 1 ]; then
+                    expect_x=0
+                    if [ "$arg" = "none" ]; then
+                        x_lang=
+                    else
+                        x_lang="$arg"
+                        case "$x_lang" in
+                            {cxx_lang_pattern})
+                                is_cxx=1
                                 ;;
                         esac
-                        set -- "$@" "$arg"
-                    done
-                fi
-                if [ "$#" -eq 1 ] && [ "$1" = "-v" ]; then
-                    is_link=0
-                fi
-                if [ "$is_link" -eq 1 ]; then
-                    if [ "$is_shared" -eq 1 ]; then
-                        {exec_shared}
-                    else
-                        {exec_link}
                     fi
-                else
-                    {exec_non_link}
+                    continue
+                fi
+                if [ "$skip_next" -eq 1 ]; then
+                    skip_next=0
+                    continue
                 fi
                 """
-            )
+            ),
+            "    ",
         )
+        cxx_case_branches = textwrap.indent(
+            textwrap.dedent(
+                f"""\
+                -x)
+                    expect_x=1
+                    ;;
+                -x*)
+                    x_val=${{arg#-x}}
+                    if [ "$x_val" = "none" ]; then
+                        x_lang=
+                    else
+                        x_lang="$x_val"
+                        case "$x_lang" in
+                            {cxx_lang_pattern})
+                                is_cxx=1
+                                ;;
+                        esac
+                    fi
+                    ;;
+                {skip_next_pattern})
+                    skip_next=1
+                    ;;
+                """
+            ),
+            "        ",
+        )
+        cxx_source_branches = textwrap.indent(
+            textwrap.dedent(
+                f"""\
+                -*)
+                    ;;
+                {cxx_source_pattern})
+                    if [ -z "$x_lang" ]; then
+                        is_cxx=1
+                    fi
+                    ;;
+                """
+            ),
+            "        ",
+        )
+        cxx_prepend = f'if [ "$is_cxx" -eq 1 ]; then\n    set -- {quoted_cxx_flags} "$@"\nfi\n'
+    else:
+        cxx_source_branches = ""
+
+    script = (
+        "#!/bin/sh\n"
+        "set -f\n"
+        "is_link=1\n"
+        "is_shared=0\n"
+        "needs_filter=0\n"
+        "saw_archive_groups=0\n"
+        f"keep_archive_groups={keep_archive_groups}\n"
+        f"{cxx_init}"
+        'if [ "$#" -eq 0 ]; then\n'
+        "    is_link=0\n"
+        "fi\n"
+        'for arg in "$@"; do\n'
+        f"{cxx_loop_prefix}"
+        '    case "$arg" in\n'
+        f"{cxx_case_branches}"
+        f"        {non_link_pattern})\n"
+        "            is_link=0\n"
+        "            keep_archive_groups=0\n"
+        "            ;;\n"
+        "        -r)\n"
+        "            # -r links inputs into another object file, so archive groups still matter.\n"
+        "            # Skip the normal final-link flags, which can conflict with partial links.\n"
+        "            is_link=0\n"
+        "            ;;\n"
+        f"        {shared_link_pattern})\n"
+        "            is_shared=1\n"
+        "            ;;\n"
+        "        # Either the start or end marker sets the same flag.\n"
+        f"        {archive_group_pattern})\n"
+        "            saw_archive_groups=1\n"
+        "            ;;\n"
+        f"        {filtered_pattern})\n"
+        "            needs_filter=1\n"
+        "            ;;\n"
+        f"{cxx_source_branches}"
+        "    esac\n"
+        "done\n"
+        "# A -Wl group marker can be paired with one passed via -Xlinker or a response file.\n"
+        "# Counting only the -Wl markers can discard a valid group.\n"
+        "# The linker matches the markers and processes the group.\n"
+        'if [ "$saw_archive_groups" -eq 1 ] && [ "$keep_archive_groups" -eq 0 ]; then\n'
+        "    needs_filter=1\n"
+        "fi\n"
+        'if [ "$needs_filter" -eq 1 ]; then\n'
+        "    argc=$#\n"
+        "    i=0\n"
+        '    while [ "$i" -lt "$argc" ]; do\n'
+        "        arg=$1\n"
+        "        shift\n"
+        "        i=$((i + 1))\n"
+        '        case "$arg" in\n'
+        f"            {archive_group_pattern})\n"
+        '                if [ "$keep_archive_groups" -eq 0 ]; then\n'
+        "                    continue\n"
+        "                fi\n"
+        "                ;;\n"
+        f"            {filtered_pattern})\n"
+        "                continue\n"
+        "                ;;\n"
+        "        esac\n"
+        '        set -- "$@" "$arg"\n'
+        "    done\n"
+        "fi\n"
+        'if [ "$#" -eq 1 ] && [ "$1" = "-v" ]; then\n'
+        "    is_link=0\n"
+        "fi\n"
+        f"{cxx_prepend}"
+        'if [ "$is_link" -eq 1 ]; then\n'
+        '    if [ "$is_shared" -eq 1 ]; then\n'
+        f"        {exec_shared}\n"
+        "    else\n"
+        f"        {exec_link}\n"
+        "    fi\n"
+        "else\n"
+        f"    {exec_non_link}\n"
+        "fi\n"
+    )
+
+    with open(wrapper_path, "w") as f:
+        f.write(script)
 
     wrapper_path.chmod(0o755)
     return wrapper_path
@@ -379,6 +595,7 @@ def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState
         orig_cc = replace_placeholder(ctx.prefix, cc_config["CC"])
         orig_cxx = replace_placeholder(ctx.prefix, cc_config["CXX"])
         target_os = cc_config.get("target_os")
+        cxx_only_flags = get_cxx_only_wrapper_flags(raw_cflags, raw_cxxflags)
         cc_path = wrap_compiler(
             "cc",
             orig_cc,
@@ -387,6 +604,7 @@ def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState
             ldflags=raw_ldflags,
             ldsharedflags=raw_ldsharedflags,
             target_os=target_os,
+            cxx_compile_flags=cxx_only_flags,
         ).absolute()
         cxx_path = wrap_compiler(
             "cxx",

@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from pycross.private.build.tools.utils.cc_toolchain import _resolve_msvc_environment
+from pycross.private.build.tools.utils.cc_toolchain import get_cxx_only_wrapper_flags
 from pycross.private.build.tools.utils.cc_toolchain import get_wrapper_flags
 from pycross.private.build.tools.utils.cc_toolchain import join_flags
 from pycross.private.build.tools.utils.cc_toolchain import setup_cc_layer
@@ -82,6 +83,178 @@ class CcToolchainTest(unittest.TestCase):
     def test_get_wrapper_flags_trailing_flag(self):
         self.assertEqual(get_wrapper_flags(["-O2", "-target"]), [])
         self.assertEqual(get_wrapper_flags(["-O2", "--sysroot=/tmp/s", "-isysroot"]), ["--sysroot=/tmp/s"])
+
+    def test_get_cxx_only_wrapper_flags(self):
+        cflags = [
+            "-nostdlibinc",
+            "-isystem",
+            "/kernel/include",
+            "-isystem/glibc/include",
+            "-isystem-after",
+            "/shared-after/include",
+            "-Xclang",
+            "-internal-isystem",
+            "-Xclang",
+            "/compiler-rt/include",
+        ]
+        cxxflags = [
+            "-nostdlibinc",
+            "-nostdinc++",
+            "-isystem",
+            "/libcxx/include",
+            "-isystem",
+            "/libcxxabi/include",
+            "-isystem/kernel/include",
+            "-isystem",
+            "/glibc/include",
+            "-isystem-after",
+            "/shared-after/include",
+            "-isystem-after",
+            "/cxx-after/include",
+            "-cxx-isystem",
+            "/extra-cxx/include",
+            "-stdlib++-isystem",
+            "/stdlibxx/include",
+            "-stdlib=libc++",
+            "--stdlib",
+            "libc++",  # duplicate of -stdlib=libc++, deduplicated
+            "--stdlib=libstdc++",
+            "-stdlib",
+            "ignored_invalid_two_token",
+            "-Xclang",
+            "-internal-isystem",
+            "-Xclang",
+            "/compiler-rt/include",
+            "-Xclang",
+            "-internal-isystem",
+            "-Xclang",
+            "/cxx-internal/include",
+            "-std=c++17",
+            "-isystem-after",  # trailing malformed flag ignored (must not split as -isystem + -after)
+        ]
+        self.assertEqual(
+            get_cxx_only_wrapper_flags(cflags, cxxflags),
+            [
+                "-nostdinc++",
+                "-isystem",
+                "/libcxx/include",
+                "-isystem",
+                "/libcxxabi/include",
+                "-isystem-after",
+                "/cxx-after/include",
+                "-cxx-isystem",
+                "/extra-cxx/include",
+                "-stdlib++-isystem",
+                "/stdlibxx/include",
+                "-stdlib=libc++",
+                "--stdlib=libstdc++",
+                "-Xclang",
+                "-internal-isystem",
+                "-Xclang",
+                "/cxx-internal/include",
+            ],
+        )
+        self.assertEqual(get_cxx_only_wrapper_flags(["-O2"], ["-O2", "-std=c++17"]), [])
+
+    def test_setup_cc_layer_cc_wrapper_injects_cxx_headers_for_cpp_inputs(self):
+        ctx = MockBuildContext(self.temp_path)
+        fake_cc = self._make_fake_cc()
+        libcxx = str(self.temp_path / "dir with spaces" / "libcxx")
+        libcxxabi = str(self.temp_path / "libcxxabi")
+        glibc = str(self.temp_path / "glibc")
+        cc_config = {
+            "CC": str(fake_cc),
+            "CXX": str(fake_cc),
+            "CFLAGS": [
+                "-target",
+                "x86_64-linux-gnu",
+                "--sysroot=/dev/null",
+                "-nostdlibinc",
+                "-isystem",
+                glibc,
+            ],
+            "CXXFLAGS": [
+                "-target",
+                "x86_64-linux-gnu",
+                "--sysroot=/dev/null",
+                "-nostdlibinc",
+                "-isystem",
+                libcxx,
+                "-isystem",
+                libcxxabi,
+                "-isystem",
+                glibc,
+                "-std=c++17",
+            ],
+            "LDFLAGS": ["-fuse-ld=lld"],
+            "LDSHAREDFLAGS": ["-fuse-ld=lld", "-shared"],
+            "AR": "/usr/bin/ar",
+            "ARFLAGS": ["rcs"],
+            "target_os": "linux",
+        }
+
+        setup_cc_layer(ctx, cc_config)
+        cc_wrapper = ctx.sysconfig_vars["CC"]
+        cxx_wrapper = ctx.sysconfig_vars["CXX"]
+        cflags = shlex.split(ctx.sysconfig_vars["CFLAGS"])
+
+        def run(wrapper: str, *args: str) -> list[str]:
+            return json.loads(subprocess.check_output([wrapper, *args], text=True))
+
+        base_prefix = ["-target", "x86_64-linux-gnu", "--sysroot=/dev/null"]
+        cxx_prefix = ["-isystem", libcxx, "-isystem", libcxxabi]
+
+        # C compiles must NOT receive C++ stdlib -isystem paths.
+        self.assertEqual(
+            run(cc_wrapper, *cflags, "-c", "foo.c", "-o", "foo.o"),
+            base_prefix + cflags + ["-c", "foo.c", "-o", "foo.o"],
+        )
+
+        # C++ compiles via $CC + $CFLAGS (setuptools < 72.2) prepend libc++ ahead of $CFLAGS's glibc -isystem.
+        for cpp_args in (
+            [*cflags, "-c", "lib/World/src/d4c.cpp", "-o", "d4c.o"],
+            [*cflags, "-c", "foo.cc", "-o", "foo.o"],
+            [*cflags, "-c", "foo.cxx", "-o", "foo.o"],
+            [*cflags, "-c", "foo.C", "-o", "foo.o"],
+            [*cflags, "-c", "foo.mm", "-o", "foo.o"],
+            [*cflags, "-x", "c++", "-c", "-", "-o", "probe.o"],
+            [*cflags, "-xc++", "-c", "-", "-o", "probe.o"],
+            [*cflags, "-x", "c", "a.cpp", "-x", "none", "-c", "b.cpp"],
+            [*cflags, "-xc", "a.cpp", "-xnone", "-c", "b.cpp"],
+        ):
+            with self.subTest(cpp_args=cpp_args):
+                self.assertEqual(run(cc_wrapper, *cpp_args), base_prefix + cxx_prefix + cpp_args)
+
+        # Combined needs_filter=1 + is_cxx=1 strips filtered linker flags and still prepends C++ headers.
+        self.assertEqual(
+            run(cc_wrapper, *cflags, "-Wl,--as-needed", "-c", "foo.cpp", "-o", "foo.o"),
+            base_prefix + cxx_prefix + cflags + ["-c", "foo.cpp", "-o", "foo.o"],
+        )
+
+        # Compile-and-link of a C++ probe via $CC gets both C++ header prefix and linker tail.
+        self.assertEqual(
+            run(cc_wrapper, *cflags, "probe.cpp", "-o", "probe"),
+            base_prefix + cxx_prefix + cflags + ["probe.cpp", "-o", "probe", "-fuse-ld=lld"],
+        )
+
+        # Non-input values, explicit `-x c`, and preprocessed C++ inputs (which fail under `-Werror`
+        # with unused `-isystem`) must NOT trigger C++ headers.
+        for non_cxx_args in (
+            [*cflags, "-I", "/path/dir.cpp", "-c", "foo.c", "-o", "out.cpp"],
+            [*cflags, "-isystem-after", "/path/dir.cpp", "-c", "foo.c"],
+            [*cflags, "-DFOO=bar.cpp", "-c", "foo.c"],
+            [*cflags, "-x", "c", "-c", "weird.cpp", "-o", "weird.o"],
+            [*cflags, "-xc", "-c", "weird.cpp", "-o", "weird.o"],
+            [*cflags, "-c", "preprocessed.ii", "-o", "preprocessed.o"],
+            [*cflags, "-c", "preprocessed.mii", "-o", "preprocessed.o"],
+            [*cflags, "-x", "c++-cpp-output", "-c", "-", "-o", "preprocessed.o"],
+            ["--version"],
+        ):
+            with self.subTest(non_cxx_args=non_cxx_args):
+                self.assertEqual(run(cc_wrapper, *non_cxx_args), base_prefix + non_cxx_args)
+
+        # $CXX wrapper does not inject duplicate C++ header flags (CXXFLAGS already carries them).
+        self.assertEqual(run(cxx_wrapper, "-c", "foo.cpp"), base_prefix + ["-c", "foo.cpp"])
 
     def test_wrap_compiler_link_vs_non_link_invocations(self):
         bin_dir = self.temp_path / "bin"

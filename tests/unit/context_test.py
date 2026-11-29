@@ -194,6 +194,44 @@ class BuildContextTest(unittest.TestCase):
         self.assertEqual(ctx.build_env["MAKEFLAGS"], "-j2")
         self.assertEqual(ctx.build_env["CARGO_VENDORED_SOURCES"], "vendor")
 
+    def test_isolated_home_and_xdg_cache_defaults_and_user_override(self):
+        # POSIX: defaults override unset or host-inherited HOME / XDG_CACHE_HOME.
+        for extra_env in ({}, {"HOME": "/host/home", "XDG_CACHE_HOME": "/host/cache"}):
+            with self.subTest(extra_env=extra_env):
+                ctx = self._load("posix", "bazel-out/pkg/sdist", extra_environ=extra_env)
+                expected_home = ctx.temp_dir / "home"
+                self.assertEqual(ctx.build_env["HOME"], str(expected_home))
+                self.assertEqual(ctx.build_env["XDG_CACHE_HOME"], str(expected_home / ".cache"))
+                self.assertNotIn("USERPROFILE", ctx.build_env)
+
+        # Windows: also isolates USERPROFILE.
+        win_ctx = self._load(
+            "nt",
+            "bazel-out/pkg/sdist",
+            extra_environ={"HOME": "C:\\Users\\host", "USERPROFILE": "C:\\Users\\host"},
+        )
+        win_home = win_ctx.temp_dir / "home"
+        self.assertEqual(win_ctx.build_env["HOME"], str(win_home))
+        self.assertEqual(win_ctx.build_env["XDG_CACHE_HOME"], str(win_home / ".cache"))
+        self.assertEqual(win_ctx.build_env["USERPROFILE"], str(win_home))
+
+        # Explicit user build_env overrides take precedence on both platforms.
+        posix_override = self._load(
+            "posix",
+            "bazel-out/pkg/sdist",
+            build_env={"HOME": "/custom/home", "XDG_CACHE_HOME": "/custom/cache"},
+        )
+        self.assertEqual(posix_override.build_env["HOME"], "/custom/home")
+        self.assertEqual(posix_override.build_env["XDG_CACHE_HOME"], "/custom/cache")
+
+        win_override = self._load(
+            "nt",
+            "bazel-out/pkg/sdist",
+            build_env={"home": "D:\\custom\\home", "userprofile": "D:\\custom\\profile"},
+        )
+        self.assertEqual(win_override.build_env["HOME"], "D:\\custom\\home")
+        self.assertEqual(win_override.build_env["USERPROFILE"], "D:\\custom\\profile")
+
 
 if __name__ == "__main__":
     unittest.main()

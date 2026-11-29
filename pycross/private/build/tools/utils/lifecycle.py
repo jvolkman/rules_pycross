@@ -86,6 +86,8 @@ def _apply_pre_build_patches(ctx: BuildContext) -> None:
 def run_standard_build_lifecycle(config_path: str, strategy: BackendStrategy) -> None:
     ctx = load_build_context(config_path)
     extract_sdist(ctx)
+    # extract_sdist wipes ctx.temp_dir; recreate the isolated HOME/.cache tree now.
+    (ctx.temp_dir / "home" / ".cache").mkdir(parents=True, exist_ok=True)
     os.chdir(ctx.sdist_dir)
     _inject_extra_files(ctx)
     _apply_pre_build_patches(ctx)
