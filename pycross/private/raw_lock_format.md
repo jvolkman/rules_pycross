@@ -14,6 +14,7 @@ The raw lock model is a JSON object containing information about packages, pins 
 - `variants`: (Array of VariantSet Objects, Optional) A list of variant sets (used by UV).
 - `resolution_marker_exprs`: (Object, Optional) A dictionary mapping constraint names for resolution-marker forks (or UV conflict edge splits) to PEP 508 marker expression strings, or to compound `{"variant": ..., "marker": ...}` objects combining a UV variant constraint with a marker constraint.
 - `root_dependency_markers`: (Object, Optional) A dictionary mapping root pin names (including extras) to lists of PEP 508 environment marker strings under which root projects request them. Only pins that are exclusively requested under markers appear here.
+- `env_packages`: (Object, Optional) A dictionary mapping package keys to PEP 508 environment marker strings (`""` when unconditional) for flat-environment locks (such as graphless `pylock.toml` files or PDM orphan-fallback exports) that are bundled per repo in `//:_env`.
 
 ---
 

@@ -19,7 +19,7 @@ load("//pycross/private/thin_repo:availability.bzl", "render_maybe_build")
 load("//pycross/private/thin_repo:markers.bzl", "render_member_markers_build")
 load("//pycross/private/thin_repo:metadata.bzl", "emit_backend_files", "hook_subdir_build", "requirements_bzl")
 load("//pycross/private/thin_repo:modules_mapping_deps.bzl", "modules_mapping_deps")
-load("//pycross/private/thin_repo:pins.bzl", "append_root_aliases", "emit_pin_directories")
+load("//pycross/private/thin_repo:pins.bzl", "append_root_aliases", "emit_pin_directories", "render_env_bundle_lines")
 load("//pycross/private/thin_repo:selects.bzl", "variant_fallbacks")
 load("//pycross/private/thin_repo:transition.bzl", "render_transition_bzl")
 load("//pycross/private/thin_repo:variants.bzl", "collect_variants", "transition_settings", "variants_build")
@@ -55,11 +55,13 @@ def _thin_package_repo_impl(rctx):
     rctx.file("REPO.bazel", "")
     rctx.file("requirements.bzl", requirements_bzl(rctx, pins, packages, testonly_pins_set))
 
+    env_packages = lock.get("env_packages", {})
     markers_content = render_member_markers_build(
         packages,
         resolution_marker_exprs,
         state_repo,
         has_variants = bool(variant_info.sets),
+        env_packages = env_packages,
     )
     if markers_content:
         rctx.file("_markers/BUILD.bazel", markers_content)
@@ -145,12 +147,15 @@ def _thin_package_repo_impl(rctx):
     if mm.needs_selects:
         root_build_lines.insert(0, 'load("@bazel_skylib//lib:selects.bzl", "selects")')
 
+    proxy_loads = []
+    if env_packages:
+        proxy_loads.append("pycross_library_proxy")
     if has_flags or target_platform:
         mapping_name = "_modules_mapping"
         if has_flags:
             root_build_lines.insert(0, 'load("//:_transition.bzl", "pycross_transitioning_file_proxy")')
         else:
-            root_build_lines.insert(0, 'load("@rules_pycross//pycross/private:proxy.bzl", "pycross_transitioning_file_proxy")')
+            proxy_loads.append("pycross_transitioning_file_proxy")
         root_build_lines.extend([
             "pycross_transitioning_file_proxy(",
             '    name = "modules_mapping",',
@@ -161,6 +166,13 @@ def _thin_package_repo_impl(rctx):
         root_build_lines.extend([")", ""])
     else:
         mapping_name = "modules_mapping"
+    if proxy_loads:
+        root_build_lines.insert(0, 'load("@rules_pycross//pycross/private:proxy.bzl", {})'.format(
+            ", ".join([json.encode(sym) for sym in proxy_loads]),
+        ))
+
+    if env_packages:
+        root_build_lines.extend(render_env_bundle_lines(env_packages, workspace_name))
 
     root_build_lines.extend([
         'exports_files(["requirements.bzl"])',
@@ -191,6 +203,7 @@ def _thin_package_repo_impl(rctx):
         testonly_pins_set,
         state_repo = state_repo,
         resolution_marker_exprs = resolution_marker_exprs,
+        env_target = "//:_env" if env_packages else None,
     ))
     emit_backend_files(rctx, rctx.attr.backend_names, state_repo)
 

@@ -28,7 +28,7 @@ load("//pycross/private/thin_repo:metadata.bzl", "hook_subdir_build", "requireme
 load("//pycross/private/thin_repo:modules_mapping_deps.bzl", "modules_mapping_deps")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private/thin_repo:pins.bzl", "append_root_aliases", "pin_build", "pin_repo_context", "pin_spec")
+load("//pycross/private/thin_repo:pins.bzl", "append_root_aliases", "pin_build", "pin_repo_context", "pin_spec", "render_env_bundle_lines")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:selects.bzl", "variant_fallbacks")
@@ -52,7 +52,8 @@ def _pin_build(
         testonly = False,
         sdist_target_dict = None,
         packages = None,
-        resolution_marker_exprs = None):
+        resolution_marker_exprs = None,
+        env_target = None):
     return pin_build(
         pin_spec(
             target_name = target_name,
@@ -70,6 +71,7 @@ def _pin_build(
             transition_bzl = transition_bzl,
             packages = packages,
             resolution_marker_exprs = resolution_marker_exprs,
+            env_target = env_target,
         ),
     )
 
@@ -2020,12 +2022,88 @@ def _test_pin_build_direct_extras_aggregation_shapes(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_pin_build_direct_extras_aggregation_shapes_impl)
 
+# buildifier: disable=unused-variable
+def _test_env_bundle_and_pin_build_env_target_impl(env, target):
+    """Flat-environment //:_env rendering and pin_build env_target wiring (with and without transitions)."""
+    env_text = "\n".join(render_env_bundle_lines(
+        {
+            "six": "",
+            "greenlet@s0": 'python_version < "3.10"',
+            "greenlet@s1": 'python_version >= "3.10"',
+        },
+        "ws",
+    ))
+    env.expect.that_str(env_text).contains('name = "_env",')
+    env.expect.that_str(env_text).contains('"@ws__pkg_six//:pkg",')
+    env.expect.that_str(env_text).contains('"@ws__pkg_greenlet//:pkg_s0",')
+    env.expect.that_str(env_text).contains('"@ws__pkg_greenlet//:pkg_s1",')
+    env.expect.that_str(env_text).contains("//_markers:{}_match".format(marker_evaluator_name('python_version < "3.10"')))
+    env.expect.that_str(env_text).contains('visibility = ["//:__subpackages__"],')
+
+    # Non-transitioned pin merges //:_env directly in <pkg>/BUILD.bazel.
+    plain = _pin_build(
+        target_name = "requests",
+        pin_target_dict = {"": "requests"},
+        extras_dict = {"socks": {"": "requests[socks]"}},
+        workspace_name = "ws",
+        env_target = "//:_env",
+    )
+    env.expect.that_bool(plain.actual_build == None).equals(True)
+    env.expect.that_str(plain.build).contains('"pycross_library_proxy"')
+    env.expect.that_bool("pycross_thin_library_proxy" in plain.build).equals(False)
+    pkg_block = plain.build.split('name = "pkg"')[1].split("\n)")[0]
+    env.expect.that_str(pkg_block).contains('"//:_env",')
+    env.expect.that_str(pkg_block).contains('"@ws__pkg_requests//:[socks]",')
+    base_block = plain.build.split('name = "[]"')[1].split("\n)")[0]
+    env.expect.that_str(base_block).contains('"//:_env",')
+    extra_block = plain.build.split('name = "[socks]"')[1].split("\n)")[0]
+    env.expect.that_str(extra_block).contains('"//:_env",')
+
+    # Transitioned pin with maybe_available_keys and testonly merges //:_env inside __actual/<pkg>/BUILD.bazel.
+    trans = _pin_build(
+        target_name = "requests",
+        pin_target_dict = {"": "requests"},
+        workspace_name = "ws",
+        target_platform = "@my//platform:linux",
+        maybe_available_keys = ["requests"],
+        packages = {"requests": {"availability_markers": ['sys_platform == "win32"']}},
+        testonly = True,
+        env_target = "//:_env",
+    )
+    env.expect.that_bool(trans.actual_build != None).equals(True)
+    env.expect.that_str(trans.actual_build).contains('load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")')
+    env.expect.that_str(trans.actual_build).contains('"//:_env",')
+    env.expect.that_str(trans.actual_build).contains("testonly = True,")
+    env.expect.that_str(trans.actual_build).contains('"//__actual/requests:pkg"')
+    env.expect.that_str(trans.build).contains('actual = "//__actual/requests:pkg",')
+    env.expect.that_str(trans.build).contains('actual = "//__actual/requests:maybe",')
+    env.expect.that_str(trans.build).contains('platform = "@my//platform:linux",')
+
+    # Multi-version fork with extras and env_target attaches //:_env to every branch.
+    fork_env = _pin_build(
+        target_name = "greenlet",
+        pin_target_dict = {"res_lt310": "greenlet@s0", "res_ge310": "greenlet@s1"},
+        extras_dict = {"opt": {"res_ge310": "greenlet[opt]@s1"}},
+        workspace_name = "ws",
+        resolution_marker_exprs = {"res_lt310": 'python_version < "3.10"', "res_ge310": 'python_version >= "3.10"'},
+        env_target = "//:_env",
+    )
+    env.expect.that_str(fork_env.build.split('name = "_pkg_greenlet_s0"')[1].split("\n)")[0]).contains('"//:_env",')
+    s1_block = fork_env.build.split('name = "_pkg_greenlet_s1"')[1].split("\n)")[0]
+    env.expect.that_str(s1_block).contains('"//:_env",')
+    env.expect.that_str(s1_block).contains('"@ws__pkg_greenlet//:[opt]_s1",')
+
+def _test_env_bundle_and_pin_build_env_target(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_env_bundle_and_pin_build_env_target_impl)
+
 def thin_package_repo_test_suite(name):
     test_suite(
         name = name,
         tests = [
             _test_effective_base_target_dict_all_shapes,
             _test_pin_build_direct_extras_aggregation_shapes,
+            _test_env_bundle_and_pin_build_env_target,
             _test_variants_build_shared_flag,
             _test_variants_build_repo_default,
             _test_variants_build_shared_flag_pinned,

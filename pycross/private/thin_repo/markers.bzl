@@ -29,7 +29,7 @@ def _render_evaluator(lines, eval_name, expr, setting_name, variant_state_lbl):
     lines.extend([")", ""])
     lines.extend(flag_setting(setting_name, ":" + eval_name, "true"))
 
-def render_member_markers_build(packages, resolution_marker_exprs, state_repo, has_variants = False):
+def render_member_markers_build(packages, resolution_marker_exprs, state_repo, has_variants = False, env_packages = None):
     """Render `_markers/BUILD.bazel` for a thin package repo, or None if unused.
 
     Args:
@@ -37,6 +37,7 @@ def render_member_markers_build(packages, resolution_marker_exprs, state_repo, h
         resolution_marker_exprs: Member-filtered `resolution_marker_exprs` dict.
         state_repo: Apparent name of the workspace's `@<ws>__state` repo.
         has_variants: Whether the workspace defines variant sets in `@<ws>__state`.
+        env_packages: Optional `{slot_key: env_marker}` dict for flat-environment locks.
 
     Returns:
         Generated `_markers/BUILD.bazel` string, or None if no evaluators are needed.
@@ -46,6 +47,9 @@ def render_member_markers_build(packages, resolution_marker_exprs, state_repo, h
         for m in pkg.get("availability_markers", []):
             if m:
                 unique_avail[m] = True
+    for m in (env_packages or {}).values():
+        if m:
+            unique_avail[m] = True
 
     res_exprs = resolution_marker_exprs or {}
     if not unique_avail and not res_exprs:

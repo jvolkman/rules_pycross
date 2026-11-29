@@ -463,6 +463,7 @@ def create_repos(
         # Instantiate sdist repos once per workspace package requiring source builds.
         sdist_repo_map = {}
         used_sdist_repos = {}
+        sdist_build_repos = {}  # thin_repo name -> True (repos referenced by sdist builds)
         default_known_packages = known_packages_by_repo[ws.repos[0].name] if ws.repos else []
         for pkg_key, pkg in sorted(merged_packages.items()):
             if is_extras_proxy(pkg_key, pkg) or pkg.get("build_target") or sdist_builds_disallowed(pkg):
@@ -495,6 +496,7 @@ def create_repos(
                     ", ".join(sorted(known_packages_by_repo.keys())),
                 ))
             thin_repo = pkg.get("build_tools_repo") or build_repo_name(workspace_name)
+            sdist_build_repos[thin_repo] = True
             sdist_repo_attrs = {
                 "name": pkg_sdist_repo,
                 "sdist": sdist_label,
@@ -612,6 +614,7 @@ def create_repos(
                     ws_overrides = ws_overrides,
                     spoke_hook_subdirs = hook_backend_subdirs,
                     merged_repo_map = merged_repo_map,
+                    exclude_sdist_env_packages = repo.is_build_tools_repo or repo.name in sdist_build_repos,
                 )),
                 workspace_name = workspace_name,
                 member_name = repo.name,

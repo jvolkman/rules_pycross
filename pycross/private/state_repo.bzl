@@ -30,7 +30,9 @@ load(":spoke_hooks.bzl", "is_spoke_hook_backend", "run_package_repo_hooks")
 load(
     ":util.bzl",
     "base_package_key",
+    "has_build_fallback",
     "has_resolved_sdist",
+    "is_universal_py3_wheel",
     "is_wheel_platform_specific",
     "parse_package_key",
     "underscore_name",
@@ -154,13 +156,62 @@ def merge_workspace_locks(member_locks, skip_variant_members = None):
         result["member_variant_flags"] = member_variant_flags
     return result
 
+def _is_resolved_universal_wheel(cand, merged_repo_map):
+    if not is_universal_py3_wheel(cand["filename"]):
+        return False
+    if merged_repo_map == None:
+        return True
+    ref = cand.get("file_reference", {})
+    return "label" in ref or ref.get("key") in merged_repo_map
+
+def _may_build_from_sdist(pkg, merged_repo_map = None):
+    """Return True if a package may fall back to an sdist or build_target on some platform."""
+    if not has_build_fallback(pkg):
+        return False
+    if not pkg.get("build_target") and merged_repo_map != None and not has_resolved_sdist(pkg, merged_repo_map):
+        return False
+    return not any([_is_resolved_universal_wheel(c, merged_repo_map) for c in pkg.get("wheel_candidates", [])])
+
+def _sdist_reaching_keys(merged_packages, merged_repo_map = None):
+    """Return `{pkg_key: True}` for packages that may build from source or transitively depend on one."""
+    rev_deps = {}
+    total_edges = 0
+    for pkg_key, pkg in merged_packages.items():
+        for md in pkg.get("marker_dependencies", []):
+            dep_key = md["key"]
+            rev_deps.setdefault(dep_key, []).append(pkg_key)
+            total_edges += 1
+
+    excluded = {}
+    queue = []
+    for pkg_key, pkg in merged_packages.items():
+        if _may_build_from_sdist(pkg, merged_repo_map):
+            excluded[pkg_key] = True
+            queue.append(pkg_key)
+
+    head = 0
+    max_iters = len(merged_packages) + total_edges + 1
+    for _ in range(max_iters):
+        if head >= len(queue):
+            break
+        curr = queue[head]
+        head += 1
+        for parent in rev_deps.get(curr, []):
+            if parent not in excluded:
+                excluded[parent] = True
+                queue.append(parent)
+    if head < len(queue):
+        fail("_sdist_reaching_keys exceeded max iterations; this is a bug in pycross")
+    return excluded
+
 def slim_member_lock(
         member_lock,
         merged_packages,
         fork_slots = None,
         ws_overrides = None,
         spoke_hook_subdirs = None,
-        merged_repo_map = None):
+        merged_repo_map = None,
+        exclude_sdist_env_packages = False):
     """Build the minimal, version-free per-member manifest needed by `thin_package_repo`.
 
     Rewrites every pin target key to a version-free `slot_key` (`foo`, `foo@s0`,
@@ -177,6 +228,9 @@ def slim_member_lock(
         spoke_hook_subdirs: Optional `{backend_name: subdir}` dict from `spoke_hook_backend_subdirs`.
         merged_repo_map: Optional remote file key -> repository label dict for matching
             `spoke_repo.bzl`'s resolved sdist predicate.
+        exclude_sdist_env_packages: If True (used for `<ws>__build`), omit any
+            package that may build from source from `env_packages` so sdist builds
+            depending on `<ws>__build` tools cannot form a cycle through `//:_env`.
 
     Returns:
         Version-free slimmed dict suitable for `json.encode()` into `thin_package_repo.lock_data`.
@@ -251,6 +305,22 @@ def slim_member_lock(
         val = member_lock.get(key)
         if val:
             slim[key] = val
+
+    raw_env_packages = member_lock.get("env_packages")
+    if raw_env_packages:
+        sdist_excluded = _sdist_reaching_keys(merged_packages, merged_repo_map) if exclude_sdist_env_packages else {}
+        slim_env = {}
+        for pkg_key in sorted(raw_env_packages.keys()):
+            if exclude_sdist_env_packages:
+                if pkg_key in sdist_excluded:
+                    continue
+                if pkg_key not in merged_packages and _may_build_from_sdist(member_packages.get(pkg_key, {}), merged_repo_map):
+                    continue
+            slot_key = cycle_node_key(pkg_key, slots.get(pkg_key, ""))
+            slim_env[slot_key] = raw_env_packages[pkg_key]
+        if slim_env:
+            slim["env_packages"] = {k: slim_env[k] for k in sorted(slim_env.keys())}
+
     return slim
 
 def normalize_workspace_variants(variant_sets):
