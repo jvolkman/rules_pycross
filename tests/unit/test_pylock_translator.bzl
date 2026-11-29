@@ -697,9 +697,24 @@ def _test_pylock_graphless_impl(env, target):
     env.expect.that_dict(resolved.env_packages).contains_exactly(result["env_packages"])
 
     # include_transitive (used by <ws>__build and `dependency_groups = [..., "transitive"]`)
-    # still pins every package in the flat environment.
-    resolved_trans = resolve(result, include_transitive = True)
+    # still pins every package in the flat environment, respecting transitive_testonly.
+    resolved_trans = resolve(result, include_transitive = True, transitive_testonly = True)
     env.expect.that_collection(resolved_trans.pins.keys()).contains_exactly([
+        "certifi",
+        "colorama",
+        "greenlet",
+        "requests",
+        "urllib3",
+    ])
+    env.expect.that_collection(resolved_trans.testonly_pins).has_size(0)
+
+    all_to = translate_pylock(
+        lock,
+        project,
+        _lock_model(dependency_groups = ["default"], testonly_groups = ["default"]),
+    )
+    resolved_to = resolve(all_to, include_transitive = True, transitive_testonly = True)
+    env.expect.that_collection(resolved_to.testonly_pins).contains_exactly([
         "certifi",
         "colorama",
         "greenlet",
@@ -1075,7 +1090,7 @@ def _test_pylock_multiversion_fork_edges_and_unmarked_branch(name):
 
 # buildifier: disable=unused-variable
 def _test_pylock_lock_declared_groups_impl(env, target):
-    """PEP 751 top-level dependency-groups/extras/default-groups work even when absent from pyproject.toml."""
+    """PEP 751 top-level dependency-groups/extras/default-groups work with or without pyproject.toml."""
     project = {
         "project": {
             "name": "my-project",
@@ -1085,52 +1100,103 @@ def _test_pylock_lock_declared_groups_impl(env, target):
     lock = {
         "lock-version": "1.0",
         "created-by": "pipenv",
-        "dependency-groups": ["dev"],
-        "default-groups": ["default"],
-        "extras": ["Extra_One"],
+        # Include "default" / "Default" in lock group lists to verify no bogus "group:default" is added.
+        "dependency-groups": ["default", "dev"],
+        "default-groups": ["Default"],
+        "extras": ["Extra_One", "extra-two"],
         "packages": [
             _graphless_pkg("virtualenv", "21.0.0", '("default" in dependency_groups) or ("dev" in dependency_groups)'),
-            _graphless_pkg("distlib", "0.4.4", '("default" in dependency_groups) or ("dev" in dependency_groups)'),
+            _graphless_pkg("distlib", "0.4.4", '("default" in dependency_groups) or ("dev" in dependency_groups and sys_platform == "win32")'),
             _graphless_pkg("pytz", "2026.5", '"default" in dependency_groups'),
             _graphless_pkg("pytest", "8.3.3", '"dev" in dependency_groups'),
             _graphless_pkg("atomicwrites", "1.4.1", '("dev" in dependency_groups) and (sys_platform == "win32")'),
+            _graphless_pkg("greenlet", "3.2.5", '("default" in dependency_groups) and (python_version < "3.10")'),
+            _graphless_pkg("greenlet", "3.5.3", '("dev" in dependency_groups) and (python_version >= "3.10")'),
             _graphless_pkg("extra-pkg", "1.0.0", '"extra-one" in extras'),
+            _graphless_pkg("conj-pkg", "1.0.0", '"extra-one" in extras and "extra-two" in extras'),
         ],
     }
 
-    # 1. Default-only keeps only default packages (no dev or extra-one leak).
+    # 1. Default-only keeps only default packages (no dev or extra leak).
     default_res = translate_pylock(lock, project, _lock_model(dependency_groups = ["default"]))
-    env.expect.that_collection(_pkg_names(default_res)).contains_exactly(["distlib", "pytz", "virtualenv"])
+    env.expect.that_collection(_pkg_names(default_res)).contains_exactly(["distlib", "greenlet", "pytz", "virtualenv"])
     env.expect.that_collection(default_res["pins"].keys()).contains_exactly(["virtualenv"])
     env.expect.that_dict(default_res["env_packages"]).contains_exactly({
         "distlib@0.4.4": "",
+        "greenlet@3.2.5": 'python_version < "3.10"',
         "pytz@2026.5": "",
         "virtualenv@21.0.0": "",
     })
 
-    # 2. default + group:dev;testonly seeds lock-only dev roots as testonly while
-    # keeping shared default roots non-testonly and preserving env markers.
+    # 2. default + group:*;testonly must NOT create a bogus "group:default" pin for pytz,
+    # keeps shared default+dev packages (distlib, greenlet) non-testonly with full repo-level
+    # markers across all active versions, and marks dev-only pins (pytest, atomicwrites) testonly.
     dev_res = translate_pylock(
         lock,
         project,
-        _lock_model(dependency_groups = ["default", "group:dev"], testonly_groups = ["group:dev"]),
+        _lock_model(dependency_groups = ["default", "group:*"], testonly_groups = ["group:*"]),
     )
-    env.expect.that_collection(_pkg_names(dev_res)).contains_exactly(["atomicwrites", "distlib", "pytest", "pytz", "virtualenv"])
-    env.expect.that_collection(dev_res["pins"].keys()).contains_exactly(["atomicwrites", "distlib", "pytest", "virtualenv"])
-    env.expect.that_collection(dev_res["testonly_pins"]).contains_exactly(["atomicwrites", "distlib", "pytest"])
+    env.expect.that_collection(dev_res["pins"].keys()).contains_exactly([
+        "atomicwrites",
+        "distlib",
+        "greenlet",
+        "pytest",
+        "virtualenv",
+    ])
+    env.expect.that_collection(dev_res["testonly_pins"]).contains_exactly(["atomicwrites", "pytest"])
     env.expect.that_collection(dev_res["root_dependency_markers"]["atomicwrites"]).contains_exactly(['sys_platform == "win32"'])
+    env.expect.that_bool("distlib" in dev_res["root_dependency_markers"]).equals(False)
     env.expect.that_bool("virtualenv" in dev_res["root_dependency_markers"]).equals(False)
+    env.expect.that_collection(dev_res["root_dependency_markers"]["greenlet"]).contains_exactly([
+        'python_version < "3.10"',
+        'python_version >= "3.10"',
+    ])
 
-    # 3. group:dev alone excludes default-only pytz and marks dev pins non-testonly.
-    dev_only = translate_pylock(lock, project, _lock_model(dependency_groups = ["group:dev"]))
-    env.expect.that_collection(_pkg_names(dev_only)).contains_exactly(["atomicwrites", "distlib", "pytest", "virtualenv"])
+    # 3. group:* alone excludes default-only pytz and greenlet@3.2.5.
+    dev_only = translate_pylock(lock, project, _lock_model(dependency_groups = ["group:*"]))
+    env.expect.that_collection(dev_only["packages"].keys()).contains_exactly([
+        "atomicwrites@1.4.1",
+        "distlib@0.4.4",
+        "greenlet@3.5.3",
+        "pytest@8.3.3",
+        "virtualenv@21.0.0",
+    ])
     env.expect.that_collection(dev_only["testonly_pins"]).has_size(0)
 
-    # 4. Lock-declared extras match via PEP 685 normalization.
+    # 4. Lock-declared extras match via PEP 685 normalization, including conjunctive markers.
     extra_res = translate_pylock(lock, project, _lock_model(dependency_groups = ["optional:extra-one"]))
     env.expect.that_collection(_pkg_names(extra_res)).contains_exactly(["extra-pkg"])
     env.expect.that_collection(extra_res["pins"].keys()).contains_exactly(["extra-pkg"])
     env.expect.that_bool("env_packages" in extra_res).equals(False)
+
+    conj_res = translate_pylock(
+        lock,
+        project,
+        _lock_model(
+            dependency_groups = ["optional:extra-one", "optional:extra-two"],
+            testonly_groups = ["optional:extra-two"],
+        ),
+    )
+    env.expect.that_collection(conj_res["pins"].keys()).contains_exactly(["conj-pkg", "extra-pkg"])
+    env.expect.that_collection(conj_res["testonly_pins"]).contains_exactly(["conj-pkg"])
+
+    # 5. Standalone pylock.toml (no pyproject.toml) and tool-only pyproject.toml both honor
+    # lock-declared groups and testonly splits instead of silently ignoring dependency_groups.
+    for proj in (None, {"tool": {"ruff": {"line-length": 100}}}):
+        sa_default = translate_pylock(lock, proj, _lock_model(dependency_groups = ["default"]))
+        env.expect.that_collection(_pkg_names(sa_default)).contains_exactly(["distlib", "greenlet", "pytz", "virtualenv"])
+        env.expect.that_collection(sa_default["pins"].keys()).contains_exactly(["distlib", "greenlet", "pytz", "virtualenv"])
+
+        sa_dev = translate_pylock(
+            lock,
+            proj,
+            _lock_model(dependency_groups = ["default", "group:dev"], testonly_groups = ["group:dev"]),
+        )
+        env.expect.that_collection(sa_dev["testonly_pins"]).contains_exactly(["atomicwrites", "pytest"])
+
+        sa_empty = translate_pylock(lock, proj, _lock_model(dependency_groups = []))
+        env.expect.that_int(len(sa_empty["packages"])).equals(0)
+        env.expect.that_int(len(sa_empty["pins"])).equals(0)
 
 def _test_pylock_lock_declared_groups(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

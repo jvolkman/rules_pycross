@@ -662,6 +662,19 @@ def _test_slim_member_lock_env_packages_impl(env, target):
                 "wheel_candidates": [],
                 "sdist_file": {"key": "s_aw"},
             },
+            "wrapper@1.0.0": {
+                "wheel_candidates": [_wheel("wrapper-1.0.0-py3-none-any.whl", "k_wrap")],
+                "marker_dependencies": [{"key": "atomicwrites@1.4.1"}],
+            },
+            "never-sdist@1.0.0": {
+                "wheel_candidates": [_wheel("never_sdist-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl", "k_ns")],
+                "sdist_file": {"key": "s_ns"},
+                "build_mode": "never",
+            },
+            "custom-bt@1.0.0": {
+                "wheel_candidates": [],
+                "build_target": "//:custom_whl",
+            },
         }
         return {
             "packages": pkgs,
@@ -669,14 +682,27 @@ def _test_slim_member_lock_env_packages_impl(env, target):
             "env_packages": {
                 "app@{}".format(ver_a): "",
                 "atomicwrites@1.4.1": 'sys_platform == "win32"',
+                "custom-bt@1.0.0": "",
                 "greenlet@3.2.5": 'python_version < "3.10"',
                 "greenlet@{}".format(ver_g2): 'python_version >= "3.10"',
+                "never-sdist@1.0.0": "",
+                "wrapper@1.0.0": "",
             },
         }
 
     m1 = _make_lock("1.0.0", "3.5.3")
     m2 = _make_lock("1.1.0", "3.6.0")
-    rmap1 = {"k_app": "@w_app//:w", "s_app": "@s_app//:f", "k_g0": "@w_g0//:w", "k_g1": "@w_g1//:w", "s_g1": "@s_g1//:f", "s_aw": "@s_aw//:f"}
+    rmap1 = {
+        "k_app": "@w_app//:w",
+        "s_app": "@s_app//:f",
+        "k_g0": "@w_g0//:w",
+        "k_g1": "@w_g1//:w",
+        "s_g1": "@s_g1//:f",
+        "s_aw": "@s_aw//:f",
+        "k_wrap": "@w_wrap//:w",
+        "k_ns": "@w_ns//:w",
+        "s_ns": "@s_ns//:f",
+    }
     rmap2 = dict(rmap1)
 
     slim1 = slim_member_lock(m1, m1["packages"], merged_repo_map = rmap1)
@@ -685,8 +711,11 @@ def _test_slim_member_lock_env_packages_impl(env, target):
     env.expect.that_dict(slim1["env_packages"]).contains_exactly({
         "app": "",
         "atomicwrites": 'sys_platform == "win32"',
+        "custom-bt": "",
         "greenlet@s0": 'python_version < "3.10"',
         "greenlet@s1": 'python_version >= "3.10"',
+        "never-sdist": "",
+        "wrapper": "",
     })
 
     # _markers/BUILD.bazel includes evaluators for env_packages markers.
@@ -694,8 +723,10 @@ def _test_slim_member_lock_env_packages_impl(env, target):
     env.expect.that_str(markers).contains(marker_evaluator_name('sys_platform == "win32"'))
     env.expect.that_str(markers).contains(marker_evaluator_name('python_version < "3.10"'))
 
-    # For <ws>__build, sdist-only (atomicwrites) and platform-wheel+sdist (greenlet@s1)
-    # are excluded from env_packages, while universal-wheel+sdist (app) and wheel-only (greenlet@s0) stay.
+    # For build-tools repos, sdist-only (atomicwrites), build_target (custom-bt),
+    # platform-wheel+sdist (greenlet@s1), and transitive sdist dependents (wrapper) are
+    # excluded, while universal-wheel+sdist (app), wheel-only (greenlet@s0), and
+    # build_mode="never" (never-sdist) stay.
     slim_build = slim_member_lock(
         m1,
         m1["packages"],
@@ -705,7 +736,22 @@ def _test_slim_member_lock_env_packages_impl(env, target):
     env.expect.that_dict(slim_build["env_packages"]).contains_exactly({
         "app": "",
         "greenlet@s0": 'python_version < "3.10"',
+        "never-sdist": "",
     })
+
+    # When every entry is excluded, env_packages is omitted completely.
+    only_sdist = {
+        "packages": {"atomicwrites@1.4.1": m1["packages"]["atomicwrites@1.4.1"]},
+        "pins": {"atomicwrites": "atomicwrites@1.4.1"},
+        "env_packages": {"atomicwrites@1.4.1": ""},
+    }
+    slim_empty_env = slim_member_lock(
+        only_sdist,
+        only_sdist["packages"],
+        merged_repo_map = rmap1,
+        exclude_sdist_env_packages = True,
+    )
+    env.expect.that_bool("env_packages" in slim_empty_env).equals(False)
 
 def _test_slim_member_lock_env_packages(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

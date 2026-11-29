@@ -31,7 +31,7 @@ sha256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
 [[packages]]
 name = "iniconfig"
 version = "2.3.1"
-marker = "'dev' in dependency_groups"
+marker = "('dev' in dependency_groups) and (python_version >= '3.8')"
 
 [[packages.wheels]]
 name = "iniconfig-2.3.1-py3-none-any.whl"

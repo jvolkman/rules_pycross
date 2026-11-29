@@ -211,12 +211,23 @@ def _invert_marker_ast(marker):
         return None
     return results[0]
 
+def _has_lock_declared_groups(lock_dict):
+    return bool(
+        lock_dict.get("extras") or
+        lock_dict.get("dependency-groups") or
+        lock_dict.get("default-groups"),
+    )
+
+def _has_project_dep_metadata(project_dict):
+    return bool(project_dict and ("project" in project_dict or "dependency-groups" in project_dict))
+
 def _compute_pylock_requested_groups(project_dict, lock_dict, lock_model):
-    if not project_dict:
+    if not _has_project_dep_metadata(project_dict) and not _has_lock_declared_groups(lock_dict):
         return None
-    project_section = project_dict.get("project", {})
+    proj = project_dict or {}
+    project_section = proj.get("project", {})
     optional_deps = project_section.get("optional-dependencies", {})
-    dev_deps = project_dict.get("dependency-groups", {})
+    dev_deps = proj.get("dependency-groups", {})
     available_groups = ["default"]
     seen = {"default": True}
 
@@ -233,9 +244,10 @@ def _compute_pylock_requested_groups(project_dict, lock_dict, lock_model):
     for g in lock_dict.get("extras", []):
         _add_group("optional:" + g)
     for g in lock_dict.get("dependency-groups", []):
-        _add_group("group:" + g)
+        if canonicalize_name(g) != "default":
+            _add_group("group:" + g)
     for g in lock_dict.get("default-groups", []):
-        if g != "default":
+        if canonicalize_name(g) != "default":
             _add_group("group:" + g)
 
     return compute_requested_groups_for_model(
@@ -244,48 +256,79 @@ def _compute_pylock_requested_groups(project_dict, lock_dict, lock_model):
         project_name = project_section.get("name"),
     )
 
-def _resolve_pylock_project_pins(project_dict, requested_groups_dict, lock_packages, deps_by_name, pkg_markers, has_graph):
+def _resolve_pylock_project_pins(project_dict, requested_groups_dict, lock_packages, deps_by_name, pkg_markers, versions_all, has_graph):
     """Filter lock_packages and compute pins, testonly_pins, root_dependency_markers, and flat-env flag."""
-    if not project_dict:
-        # Default: include all (use first key per name; fork detection below may override)
+    if requested_groups_dict == None:
+        # Standalone lockfile without group metadata: include all active packages.
         pins = {}
         for pkg_key, pkg in lock_packages.items():
             pins.setdefault(pkg["name"], pkg_key)
         return lock_packages, pins, [], {}, (not has_graph and len(lock_packages) > 1)
 
+    proj = project_dict or {}
     root_package_names = {}
     testonly_root_names = {}
     root_dependency_markers = {}
-    for req, is_testonly in collect_pep621_requirements(project_dict, requested_groups_dict):
+    for req, is_testonly in collect_pep621_requirements(proj, requested_groups_dict):
         pin_names = [req.name] + [format_package_key(req.name, extra = canonicalize_name(e)) for e in req.extras]
         for pin_name in pin_names:
             (testonly_root_names if is_testonly else root_package_names)[pin_name] = True
             record_root_marker(root_dependency_markers, pin_name, req.marker)
 
     # Seed roots for lock-declared groups absent from pyproject.toml (for example,
-    # pipenv's `dependency-groups = ["dev"]` exported from a Pipfile).
-    project_section = project_dict.get("project", {})
+    # pipenv's `dependency-groups = ["dev"]` exported from a Pipfile, or a standalone
+    # pylock.toml declaring top-level groups without a `[project]` table).
+    has_project_table = "project" in proj
+    project_section = proj.get("project", {})
     project_optionals = {canonicalize_name(g): True for g in project_section.get("optional-dependencies", {}).keys()}
-    project_dep_groups = {canonicalize_name(g): True for g in project_dict.get("dependency-groups", {}).keys()}
-    for group_key, is_testonly in sorted(requested_groups_dict.items()):
-        if group_key.startswith("group:"):
+    project_dep_groups = {canonicalize_name(g): True for g in proj.get("dependency-groups", {}).keys()}
+    lock_only_groups = {}
+    project_requested = {}
+    for group_key, is_testonly in requested_groups_dict.items():
+        if group_key == "default":
+            if has_project_table:
+                project_requested[group_key] = is_testonly
+            else:
+                lock_only_groups[group_key] = is_testonly
+        elif group_key.startswith("group:"):
             if canonicalize_name(group_key[len("group:"):]) in project_dep_groups:
-                continue
+                project_requested[group_key] = is_testonly
+            else:
+                lock_only_groups[group_key] = is_testonly
         elif group_key.startswith("optional:"):
             if canonicalize_name(group_key[len("optional:"):]) in project_optionals:
-                continue
-        else:
-            continue
-        single_group = {group_key: is_testonly}
+                project_requested[group_key] = is_testonly
+            else:
+                lock_only_groups[group_key] = is_testonly
+
+    if lock_only_groups:
+        non_testonly_groups = {g: False for g, is_to in requested_groups_dict.items() if not is_to}
+        seeded_names = {}
         for pkg_key, pkg in sorted(lock_packages.items()):
             raw_marker = pkg_markers[pkg_key]
-            if not _selects_requested_group(raw_marker, single_group):
-                continue
-            env_marker = _strip_selection_markers(raw_marker, single_group)
-            if env_marker == None:
-                continue
-            (testonly_root_names if is_testonly else root_package_names)[pkg["name"]] = True
-            record_root_marker(root_dependency_markers, pkg["name"], env_marker)
+            should_seed = False
+            if "default" in lock_only_groups and _strip_selection_markers(raw_marker, {"default": False}) != None:
+                should_seed = True
+            elif _selects_requested_group(raw_marker, lock_only_groups):
+                should_seed = True
+            elif (
+                project_requested and
+                ("dependency_groups" in raw_marker or "extras" in raw_marker) and
+                _strip_selection_markers(raw_marker, project_requested) != _strip_selection_markers(raw_marker, requested_groups_dict)
+            ):
+                should_seed = True
+            if should_seed:
+                seeded_names[pkg["name"]] = True
+
+        for pkg_name in sorted(seeded_names.keys()):
+            active_keys = [k for k in deps_by_name.get(pkg_name, []) if k in lock_packages]
+            is_non_testonly = bool(non_testonly_groups) and any([
+                _strip_selection_markers(pkg_markers[k], non_testonly_groups) != None
+                for k in active_keys
+            ])
+            (root_package_names if is_non_testonly else testonly_root_names)[pkg_name] = True
+            for ver in sorted(versions_all.get(pkg_name, {}).keys()):
+                record_root_marker(root_dependency_markers, pkg_name, versions_all[pkg_name][ver])
 
     testonly_package_names = {n: True for n in testonly_root_names if n not in root_package_names}
 
@@ -565,6 +608,7 @@ def translate_pylock(lock_dict, project_dict, lock_model):
         lock_packages,
         deps_by_name,
         pkg_markers,
+        versions_all,
         has_graph,
     )
 

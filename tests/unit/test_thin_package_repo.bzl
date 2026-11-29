@@ -2059,19 +2059,39 @@ def _test_env_bundle_and_pin_build_env_target_impl(env, target):
     extra_block = plain.build.split('name = "[socks]"')[1].split("\n)")[0]
     env.expect.that_str(extra_block).contains('"//:_env",')
 
-    # Transitioned pin merges //:_env inside __actual/<pkg>/BUILD.bazel behind the transition.
+    # Transitioned pin with maybe_available_keys and testonly merges //:_env inside __actual/<pkg>/BUILD.bazel.
     trans = _pin_build(
         target_name = "requests",
         pin_target_dict = {"": "requests"},
         workspace_name = "ws",
         target_platform = "@my//platform:linux",
+        maybe_available_keys = ["requests"],
+        packages = {"requests": {"availability_markers": ['sys_platform == "win32"']}},
+        testonly = True,
         env_target = "//:_env",
     )
     env.expect.that_bool(trans.actual_build != None).equals(True)
     env.expect.that_str(trans.actual_build).contains('load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")')
     env.expect.that_str(trans.actual_build).contains('"//:_env",')
+    env.expect.that_str(trans.actual_build).contains("testonly = True,")
+    env.expect.that_str(trans.actual_build).contains('"//__actual/requests:pkg"')
     env.expect.that_str(trans.build).contains('actual = "//__actual/requests:pkg",')
+    env.expect.that_str(trans.build).contains('actual = "//__actual/requests:maybe",')
     env.expect.that_str(trans.build).contains('platform = "@my//platform:linux",')
+
+    # Multi-version fork with extras and env_target attaches //:_env to every branch.
+    fork_env = _pin_build(
+        target_name = "greenlet",
+        pin_target_dict = {"res_lt310": "greenlet@s0", "res_ge310": "greenlet@s1"},
+        extras_dict = {"opt": {"res_ge310": "greenlet[opt]@s1"}},
+        workspace_name = "ws",
+        resolution_marker_exprs = {"res_lt310": 'python_version < "3.10"', "res_ge310": 'python_version >= "3.10"'},
+        env_target = "//:_env",
+    )
+    env.expect.that_str(fork_env.build.split('name = "_pkg_greenlet_s0"')[1].split("\n)")[0]).contains('"//:_env",')
+    s1_block = fork_env.build.split('name = "_pkg_greenlet_s1"')[1].split("\n)")[0]
+    env.expect.that_str(s1_block).contains('"//:_env",')
+    env.expect.that_str(s1_block).contains('"@ws__pkg_greenlet//:[opt]_s1",')
 
 def _test_env_bundle_and_pin_build_env_target(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
