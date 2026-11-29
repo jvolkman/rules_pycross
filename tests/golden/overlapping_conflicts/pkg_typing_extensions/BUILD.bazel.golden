@@ -20,7 +20,7 @@ pycross_wheel_dir(
 )
 
 pycross_resettable_wheel_library(
-    name = "pkg_s0",
+    name = "4.11.0",
     reset_gate = None,
     package_name = "typing-extensions",
     package_version = "4.11.0",
@@ -28,13 +28,18 @@ pycross_resettable_wheel_library(
 )
 
 alias(
+    name = "pkg_s0",
+    actual = ":4.11.0",
+)
+
+alias(
     name = "_raw_s0",
-    actual = ":pkg_s0",
+    actual = ":4.11.0",
 )
 
 pycross_dist_info(
     name = "dist_info_s0",
-    pkg = ":pkg_s0",
+    pkg = ":4.11.0",
 )
 
 alias(
@@ -50,7 +55,7 @@ pycross_wheel_dir(
 )
 
 pycross_resettable_wheel_library(
-    name = "pkg_s1",
+    name = "4.12.2",
     reset_gate = None,
     package_name = "typing-extensions",
     package_version = "4.12.2",
@@ -58,12 +63,17 @@ pycross_resettable_wheel_library(
 )
 
 alias(
+    name = "pkg_s1",
+    actual = ":4.12.2",
+)
+
+alias(
     name = "_raw_s1",
-    actual = ":pkg_s1",
+    actual = ":4.12.2",
 )
 
 pycross_dist_info(
     name = "dist_info_s1",
-    pkg = ":pkg_s1",
+    pkg = ":4.12.2",
 )
 

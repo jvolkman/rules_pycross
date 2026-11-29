@@ -14,6 +14,7 @@ load(
     "sdist_repo_name",
     "spoke_repo_name",
     "spoke_slot_label",
+    "spoke_versioned_lib_target",
     "state_constraint_label",
     "state_repo_name",
     "whldir_name",
@@ -228,6 +229,13 @@ def _test_lock_contract_and_helpers_impl(env, target):
     env.expect.that_str(spoke_slot_label("uv", "my-pkg@s1", "wheel")).equals("@uv__pkg_my_pkg//:wheel_s1")
     env.expect.that_str(spoke_slot_label("uv", "my-pkg[opt]@s0", "raw")).equals("@uv__pkg_my_pkg//:_raw_[opt]_s0")
     env.expect.that_str(spoke_slot_label("uv", "my-pkg@s0", "hook", subdir = "_cargo")).equals("@uv__pkg_my_pkg//_cargo:pkg_s0")
+    env.expect.that_str(spoke_versioned_lib_target("six@1.17.0")).equals("1.17.0")
+    env.expect.that_str(spoke_versioned_lib_target("torch@2.7.0+cu124")).equals("2.7.0+cu124")
+    env.expect.that_str(spoke_versioned_lib_target("torch@2.9.1~aaaa1111")).equals("2.9.1~aaaa1111")
+    env.expect.that_str(spoke_versioned_lib_target("foo@1!2.0")).equals("1!2.0")
+    env.expect.that_str(spoke_versioned_lib_target("bar[gpu]@1.0.0")).equals("1.0.0[gpu]")
+    env.expect.that_str(spoke_versioned_lib_target("foo@dev")).equals("pkg@dev")
+    env.expect.that_str(spoke_versioned_lib_target("foo")).equals("pkg@")
     env.expect.that_str(whldir_name("Typing_Extensions@4.12.2")).equals("typing_extensions-4.12.2.whldir")
     env.expect.that_str(whldir_name("torch@2.5.0~abcd1234")).equals("torch-2.5.0~abcd1234.whldir")
     env.expect.that_bool(is_extras_proxy("foo[bar]@1.0", {})).equals(True)

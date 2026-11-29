@@ -24,7 +24,7 @@ pycross_wheel_dir(
 )
 
 pycross_wheel_library(
-    name = "pkg",
+    name = "0.1.0",
     package_name = "devtool",
     package_version = "0.1.0",
     wheel = ":_wheel_sel",
@@ -32,12 +32,17 @@ pycross_wheel_library(
 )
 
 alias(
+    name = "pkg",
+    actual = ":0.1.0",
+)
+
+alias(
     name = "_raw",
-    actual = ":pkg",
+    actual = ":0.1.0",
 )
 
 pycross_dist_info(
     name = "dist_info",
-    pkg = ":pkg",
+    pkg = ":0.1.0",
 )
 

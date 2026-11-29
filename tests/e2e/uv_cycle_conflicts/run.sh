@@ -26,13 +26,13 @@ assert_installs() {
   fi
 }
 
-assert_installs "above" "pkg" 1
-assert_installs "cyc_p" "_raw" 1
-assert_installs "cyc_q" "_raw" 1
-assert_installs "cyc_y" "_raw" 1
-assert_installs "cyc_x" "_raw" 2
-assert_installs "iniconfig" "pkg_s0" 1
-assert_installs "iniconfig" "pkg_s1" 1
+assert_installs "above" "1\.0\.0" 1
+assert_installs "cyc_p" "1\.0\.0" 1
+assert_installs "cyc_q" "1\.0\.0" 1
+assert_installs "cyc_y" "1\.0\.0" 1
+assert_installs "cyc_x" "1\.0\.0" 2
+assert_installs "iniconfig" "1\.1\.1" 1
+assert_installs "iniconfig" "2\.0\.0" 1
 
 total=$(wc -l <<<"$installs" | tr -d ' ')
 if [[ "$total" != 8 ]]; then

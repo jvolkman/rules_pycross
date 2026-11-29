@@ -20,7 +20,7 @@ pycross_wheel_dir(
 )
 
 pycross_resettable_wheel_library(
-    name = "pkg_s0",
+    name = "1.1.1",
     reset_gate = None,
     package_name = "iniconfig",
     package_version = "1.1.1",
@@ -28,13 +28,18 @@ pycross_resettable_wheel_library(
 )
 
 alias(
+    name = "pkg_s0",
+    actual = ":1.1.1",
+)
+
+alias(
     name = "_raw_s0",
-    actual = ":pkg_s0",
+    actual = ":1.1.1",
 )
 
 pycross_dist_info(
     name = "dist_info_s0",
-    pkg = ":pkg_s0",
+    pkg = ":1.1.1",
 )
 
 alias(
@@ -50,7 +55,7 @@ pycross_wheel_dir(
 )
 
 pycross_resettable_wheel_library(
-    name = "pkg_s1",
+    name = "2.0.0",
     reset_gate = None,
     package_name = "iniconfig",
     package_version = "2.0.0",
@@ -58,12 +63,17 @@ pycross_resettable_wheel_library(
 )
 
 alias(
+    name = "pkg_s1",
+    actual = ":2.0.0",
+)
+
+alias(
     name = "_raw_s1",
-    actual = ":pkg_s1",
+    actual = ":2.0.0",
 )
 
 pycross_dist_info(
     name = "dist_info_s1",
-    pkg = ":pkg_s1",
+    pkg = ":2.0.0",
 )
 

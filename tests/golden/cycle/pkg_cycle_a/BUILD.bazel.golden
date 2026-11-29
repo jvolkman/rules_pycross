@@ -41,16 +41,21 @@ pycross_wheel_dir(
 )
 
 pycross_wheel_library(
-    name = "_raw",
+    name = "1.0.0",
     package_name = "cycle-a",
     package_version = "1.0.0",
     wheel = ":_wheel_sel",
     deps = _deps,
 )
 
+alias(
+    name = "_raw",
+    actual = ":1.0.0",
+)
+
 pycross_dist_info(
     name = "dist_info",
-    pkg = ":_raw",
+    pkg = ":1.0.0",
 )
 
 pycross_library_proxy(

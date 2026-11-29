@@ -72,7 +72,7 @@ pycross_wheel_dir(
 )
 
 pycross_wheel_library(
-    name = "pkg",
+    name = "7.4.4",
     package_name = "pytest",
     package_version = "7.4.4",
     wheel = ":_wheel_sel",
@@ -80,12 +80,17 @@ pycross_wheel_library(
 )
 
 alias(
+    name = "pkg",
+    actual = ":7.4.4",
+)
+
+alias(
     name = "_raw",
-    actual = ":pkg",
+    actual = ":7.4.4",
 )
 
 pycross_dist_info(
     name = "dist_info",
-    pkg = ":pkg",
+    pkg = ":7.4.4",
 )
 

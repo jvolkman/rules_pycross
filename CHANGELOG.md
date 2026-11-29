@@ -46,14 +46,15 @@ All notable changes to this project will be documented in this file.
   monolithic `@<ws>__pkgs` repository with a version-free workspace control hub
   (`@<ws>__state`) plus one spoke repository per canonical package
   (`@<ws>__pkg_<underscore_name>`). Thin member repos (`@<repo>//<pkg>`) and
-  spoke target names (`:pkg`, `:pkg_s0`, `:pkg_s1`, ...) stay version-free via
-  deterministic fork slots, so a routine single-package version bump
-  regenerates and re-fetches only the bumped package's spoke repo and its new
-  wheel/sdist download repo while keeping `@<ws>__state`, thin member repos,
-  and all unchanged package spokes and `pypi_*` download repos cached. Global
-  remote file repos (`pypi_<sanitized_key>`) remain cross-workspace
-  deduplicated and share `--repo_contents_cache` entries across workspaces.
-  (Bazel's extension-wide `RepositoryMappingValue` still triggers package
+  spoke aliases (`:pkg`, `:pkg_s0`, `:_raw`, ...) stay version-free via
+  deterministic fork slots while each spoke's underlying `pycross_wheel_library`
+  target keeps its versioned name (`:<version>[~<tag>]`), so a routine
+  single-package version bump regenerates and re-fetches only the bumped
+  package's spoke repo and its new wheel/sdist download repo while keeping
+  `@<ws>__state`, thin member repos, and all unchanged package spokes and
+  `pypi_*` download repos cached. Global remote file repos
+  (`pypi_<sanitized_key>`) remain cross-workspace deduplicated and share
+  `--repo_contents_cache` entries across workspaces. (Bazel's extension-wide `RepositoryMappingValue` still triggers package
   reloading when versioned `pypi_*` / `<ws>__sdist_*` repo names change;
   upstream per-entry tracking is in progress in `bazelbuild/bazel#32797`.)
   - Sdist build repositories are renamed from `<ws>__pkgs_sdist_<key>` to

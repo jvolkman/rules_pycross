@@ -153,6 +153,29 @@ def spoke_pkg_target(slot = "", extra = ""):
     base = "[{}]".format(extra) if extra else "pkg"
     return base + _slot_sfx(slot)
 
+def spoke_versioned_lib_target(pkg_key):
+    """Return the versioned `pycross_wheel_library` target name inside a spoke repo.
+
+    Uses `<version>[~<tag>][[<extra>]]` (e.g. `1.17.0`, `2.7.0+cu124`,
+    `2.9.1~aaaa1111`, `1.0.0[extra]`) when the version starts with a digit so
+    `aquery`/`cquery`, `bazel-out` paths, and stack traces display the locked
+    version without repeating the package name or adding extra Bazel packages.
+    Falls back to `pkg@<version>...` when the version is empty, contains `/`, or
+    does not start with a digit so it never collides with fixed spoke targets.
+
+    Args:
+        pkg_key: Package key in the lock (e.g. `six@1.17.0`, `torch@2.9.1~aaaa1111`).
+
+    Returns:
+        Versioned target name string inside `@<ws>__pkg_<name>`.
+    """
+    parts = parse_package_key(pkg_key)
+    ver_tag = "{}~{}".format(parts.version, parts.tag) if parts.tag else parts.version
+    suffix = "[{}]".format(parts.extra) if parts.extra else ""
+    if ver_tag and "0" <= ver_tag[0] and ver_tag[0] <= "9" and "/" not in ver_tag:
+        return ver_tag + suffix
+    return "pkg@{}{}".format(ver_tag, suffix)
+
 def spoke_raw_target(slot = "", extra = ""):
     """Return version-free raw library target name (`_raw[_<slot>]` or `_raw_[<extra>][_<slot>]`)."""
     base = "_raw_[{}]".format(extra) if extra else "_raw"

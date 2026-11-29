@@ -130,9 +130,10 @@ def _test_cycle_group_rendering_impl(env, target):
     alpha_deps_section = alpha.split("_deps = [")[1].split("]")[0] if "_deps = [" in alpha else ""
     env.expect.that_bool("beta" not in alpha_deps_section).equals(True)
 
-    # dist_info for cycle members points directly at :_raw, bypassing the cycle proxy.
+    # dist_info for cycle members points directly at the versioned wheel library, bypassing the cycle proxy.
     alpha_di = alpha.split('name = "dist_info"')[1].split(")", 1)[0]
-    env.expect.that_str(alpha_di).contains('pkg = ":_raw"')
+    env.expect.that_str(alpha_di).contains('pkg = ":1.0"')
+    env.expect.that_str(alpha).contains('name = "_raw",\n    actual = ":1.0",')
 
 def _test_cycle_group_rendering(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -304,8 +305,9 @@ def _test_no_cycles_no_cycle_targets_impl(env, target):
     }
     a_build = _render_spokes(lock, {"a_wheel": "@repo//a:wheel", "b_wheel": "@repo//b:wheel"}).spokes["a"]
     env.expect.that_bool("_cycle_" not in a_build).equals(True)
-    env.expect.that_str(a_build).contains('name = "pkg"')
-    env.expect.that_str(a_build).contains('name = "_raw",\n    actual = ":pkg",')
+    env.expect.that_str(a_build).contains('pycross_wheel_library(\n    name = "1.0",')
+    env.expect.that_str(a_build).contains('name = "pkg",\n    actual = ":1.0",')
+    env.expect.that_str(a_build).contains('name = "_raw",\n    actual = ":1.0",')
 
 def _test_no_cycles_no_cycle_targets(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -631,9 +633,13 @@ def _reset_lock(packages, cycle_groups = None):
     return _render_spokes(lock, repo_map, reset_conflict_sets = _RESET_SETS)
 
 def _library(spoke_build, target_name):
-    """The rule kind and gate of a spoke's library target."""
+    """The rule kind and gate of a spoke's library target (following version-free alias -> :<ver>)."""
+    resolved_name = target_name
+    alias_marker = 'alias(\n    name = "{}",\n    actual = ":'.format(target_name)
+    if alias_marker in spoke_build:
+        resolved_name = spoke_build.split(alias_marker, 1)[1].split('"', 1)[0]
     for kind in ("pycross_resettable_wheel_library(", "pycross_wheel_library("):
-        marker = '{}\n    name = "{}",'.format(kind, target_name)
+        marker = '{}\n    name = "{}",'.format(kind, resolved_name)
         if marker in spoke_build:
             body = spoke_build.split(marker)[1].split("\n)")[0]
             gate = body.split("reset_gate = ")[1].split(",")[0] if "reset_gate = " in body else None

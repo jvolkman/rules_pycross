@@ -94,7 +94,7 @@ bazel test "$@" //:test_config_settings_variant_b --@project//_variants=extra_va
 installs_aquery=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//:test_config_settings_variant_a + //:test_config_settings_variant_b))' \
   --output=text 2>/dev/null)
 installs=$(grep "^  Outputs:" <<<"$installs_aquery")
-for pkg in "__pkg_idna/\(_reset_\)\?pkg\(_s[0-9]\+\)\?" "__pkg_markupsafe/\(_reset_\)\?pkg"; do
+for pkg in "__pkg_idna/\(_reset_\)\?3\.7" "__pkg_markupsafe/\(_reset_\)\?3\.0\.4"; do
   count=$(grep -c "${pkg} (TreeArtifact)" <<<"$installs" || true)
   if [[ "$count" != 1 ]]; then
     echo "Expected 1 install of ${pkg} across config_settings variants, got ${count}:"

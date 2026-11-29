@@ -284,7 +284,9 @@ def _test_spoke_version_invariance_and_cycles_impl(env, target):
     # Upstream app spoke payload and rendered BUILD.bazel are byte-identical when leaf bumps 2.0.0 -> 2.1.0.
     env.expect.that_str(json.encode(spokes_v1["app"].payload)).equals(json.encode(spokes_v2["app"].payload))
     app_build = render_spoke_build(spokes_v1["app"].payload)
-    env.expect.that_str(app_build).contains('name = "_raw",\n    actual = ":pkg",')
+    env.expect.that_str(app_build).contains('name = "1.0.0",')
+    env.expect.that_str(app_build).contains('name = "pkg",\n    actual = ":1.0.0",')
+    env.expect.that_str(app_build).contains('name = "_raw",\n    actual = ":1.0.0",')
     env.expect.that_str(app_build).contains('package = "app@1.0.0",')
     env.expect.that_str(app_build).contains('"@ws__pkg_leaf//:pkg"')
     env.expect.that_str(app_build).contains('"@ws__pkg_leaf//:_reset_gate"')

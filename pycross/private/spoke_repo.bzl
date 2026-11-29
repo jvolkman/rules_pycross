@@ -3,8 +3,9 @@
 Each spoke owns all locked versions, `~<8hex>` source forks, and `[extra]` keys
 of one canonical Python package, exposing version-free target names via
 deterministic fork slots (`""`, `"s0"`, `"s1"`, ...):
+- `:<ver>[~<tag>]` — underlying versioned `pycross_wheel_library` target (aliased by `:pkg[_<slot>]` / `:_raw[_<slot>]`)
 - `:pkg[_<slot>]` / `:[<extra>][_<slot>]` — public library / proxy target
-- `:_raw[_<slot>]` / `:_raw_[<extra>][_<slot>]` — underlying wheel library (or alias when not in a cycle)
+- `:_raw[_<slot>]` / `:_raw_[<extra>][_<slot>]` — version-free alias to the underlying wheel library (used by cycles and `modules_mapping`)
 - `:wheel[_<slot>]` — `pycross_wheel_dir` wrapping wheel selection
 - `:sdist[_<slot>]` — sdist archive alias (when present)
 - `:dist_info[_<slot>]` — `pycross_dist_info` target
@@ -34,6 +35,7 @@ load(
     "spoke_sdist_deps_target",
     "spoke_sdist_target",
     "spoke_target_label",
+    "spoke_versioned_lib_target",
     "spoke_wheel_available_target",
     "spoke_wheel_sel_target",
     "spoke_wheel_target",
@@ -670,11 +672,11 @@ def render_spoke_build(payload):
                 "",
             ])
 
-        # 2f. Variant-reset gate & wheel library
+        # 2f. Variant-reset gate & versioned wheel library behind version-free aliases
         raw_gate_label = _emit_reset_gate_for_entry(entry, resolved_filenames, all_resolved)
         reset = entry.get("reset")
         raw_st = reset.get("raw_status", "never") if reset else "never"
-        lib_name = spoke_raw_target(slot, extra) if in_cycle else spoke_pkg_target(slot, extra)
+        lib_name = spoke_versioned_lib_target(pkg_key)
 
         if raw_st != "never":
             loads["reset"] = True
@@ -710,7 +712,8 @@ def render_spoke_build(payload):
         body_lines.extend([")", ""])
 
         if not in_cycle:
-            body_lines.extend(alias(spoke_raw_target(slot, extra), ":" + lib_name))
+            body_lines.extend(alias(spoke_pkg_target(slot, extra), ":" + lib_name))
+        body_lines.extend(alias(spoke_raw_target(slot, extra), ":" + lib_name))
 
         # 2g. dist_info (points at underlying wheel library lib_name)
         pycross_loads.setdefault("dist_info.bzl", {})["pycross_dist_info"] = True
