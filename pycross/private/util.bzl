@@ -91,23 +91,67 @@ def extract_pep508_name(spec):
     """
     return pypackaging.requirements.parse(spec).name
 
-def resolution_marker_constraint_name(name, version, tag = ""):
-    """Generate a deterministic constraint name for a resolution-marker fork.
+def hex_hash8(val):
+    """Return a deterministic 8-character lowercase hex digest of `val`."""
+    return ("00000000" + ("%x" % (hash(val) & 0xffffffff)))[-8:]
+
+def resolution_marker_constraint_name(marker_expr):
+    """Generate a deterministic, version-free constraint name for a PEP 508 marker expression.
 
     Used when a package has multiple versions (or sources at the same version)
-    resolved for different environments.
+    resolved for different environments, or when a dependency edge carries a
+    resolution marker.
 
     Args:
-        name: Canonical package name.
-        version: Package version string.
-        tag: Optional disambiguating source tag (omitted when empty).
+        marker_expr: PEP 508 marker expression string.
 
     Returns:
-        A constraint name like "res_numpy_2_3_4" or "res_torch_2_9_1_a1b2c3d4".
+        A content-hashed constraint name like `"res_a1b2c3d4"`.
     """
-    ver = "{}_{}".format(version, tag) if tag else version
-    sanitized = (name + "_" + ver).replace("-", "_").replace(".", "_").replace("+", "_").replace("~", "_")
-    return "res_{}".format(sanitized)
+    return "res_{}".format(hex_hash8(marker_expr))
+
+def record_resolution_marker(exprs, cname, expr):
+    """Record `exprs[cname] = expr`, failing if `cname` already maps to a different value.
+
+    Guards content-hashed resolution constraint names (`res_<hex_hash8>`) against
+    silent hash collisions merging two distinct marker expressions.
+
+    Args:
+        exprs: Mutable dict mapping resolution constraint name -> marker expression
+            string or compound `{"variant": ..., "marker": ...}` dict.
+        cname: Resolution constraint name.
+        expr: Marker expression string or compound constraint dict.
+    """
+    if cname in exprs and exprs[cname] != expr:
+        fail("Resolution marker constraint name collision for '{}': {} vs {}".format(
+            cname,
+            repr(exprs[cname]),
+            repr(expr),
+        ))
+    exprs[cname] = expr
+
+def has_resolved_sdist(pkg, repo_map = None):
+    """Return True if `pkg` has a resolvable `sdist_file` reference.
+
+    Matches the predicate `spoke_repo.bzl` uses when emitting `//:sdist[_<slot>]`:
+    an explicit `label` or a `key` present in `repo_map` (when `repo_map` is provided).
+
+    Args:
+        pkg: Resolved package dict.
+        repo_map: Optional dict mapping remote file key -> repository label.
+
+    Returns:
+        Bool indicating whether an sdist archive target exists for `pkg`.
+    """
+    sdist_file = pkg.get("sdist_file")
+    if not sdist_file:
+        return False
+    if sdist_file.get("label"):
+        return True
+    key = sdist_file.get("key")
+    if not key:
+        return False
+    return True if repo_map == None else key in repo_map
 
 def format_package_key(name, version = "", extra = "", tag = ""):
     """Format a package key from its components.

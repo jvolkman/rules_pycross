@@ -1,9 +1,10 @@
 """Package repo hook for cargo lock generating backends (e.g. maturin, setuptools-rust).
 
-Generates a _cargo/ sub-directory in the package repo with
-pycross_generate_cargo_lock targets for each overridden package.
+Generates a _cargo/ sub-directory in each overridden package's spoke repo with
+pycross_generate_cargo_lock targets for each locked version of that package.
 Targets are versioned (e.g., _cargo:jiter@0.5.0) to handle multiple
-versions of the same package.
+versions of the same package; the spoke aliases them to version-free targets
+for thin repos.
 """
 
 load("@rules_pycross//pycross:backend.bzl", "merge_backend_overrides")
@@ -17,7 +18,7 @@ def cargo_lock_package_repo_hook(packages_info, override_packages):
 
     Args:
         packages_info: dict of normalized_name -> {"versions": [struct(version, package_key, has_sdist)]}.
-            All packages in the package repo.
+            Contains the package(s) in the spoke repo being generated.
         override_packages: dict of pkg_name -> dict of backend_attrs.
             Only packages that have overrides.
 

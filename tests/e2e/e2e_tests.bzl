@@ -19,6 +19,7 @@ def define_e2e_tests():
         "gazelle_integration",
         "generate_lock",
         "git_sources",
+        "incremental_invalidation",
         "local_wheel",
         "namespace_pkgs",
         "patches_and_hooks",

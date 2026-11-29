@@ -225,8 +225,15 @@ backends = module_extension(
                           "without re-extracting the sdist archive.",
                 ),
                 "package_repo_hook_bzl": attr.label(
-                    doc = "Optional label of a .bzl file providing a hook for " +
-                          "thin repo generation.",
+                    doc = "Optional label of a .bzl file providing a hook that generates " +
+                          "auxiliary targets from locked package metadata. When " +
+                          "`package_repo_hook_subdir` is non-empty, the hook runs inside each " +
+                          "per-package spoke repo (`@<ws>__pkg_<name>`) with only that " +
+                          "package in `packages_info`, sees a `//_sdist:<pkg_key>` shim, and " +
+                          "must emit a target named `<pkg_key>` or `<name>@<version>` so thin " +
+                          "repos can alias it. When `package_repo_hook_subdir` is empty, the " +
+                          "hook runs in `@<ws>__state` with only the packages matched by its " +
+                          "overrides.",
                 ),
                 "package_repo_hook_fn": attr.string(
                     doc = "Optional function name in package_repo_hook_bzl. Defaults to " +
@@ -234,7 +241,9 @@ backends = module_extension(
                 ),
                 "package_repo_hook_subdir": attr.string(
                     doc = "Optional subpackage directory (e.g. '_cargo') whose targets emitted by " +
-                          "package_repo_hook_bzl in the workspace repo should be aliased in thin repos.",
+                          "`package_repo_hook_bzl` in each package spoke repo are aliased in thin " +
+                          "repos as `@<repo>//<subdir>:<pkg>`. Leave empty to run the hook in " +
+                          "`@<ws>__state` without thin-repo aliases.",
                 ),
                 "override_json": attr.label(
                     doc = "Optional label of a generated JSON file containing overrides for this backend.",

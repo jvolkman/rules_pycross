@@ -6,8 +6,8 @@ for declaring maturin-specific package overrides. The overrides are written to
 every lock extension.
 
 For each overridden package that has an sdist, the lock repos also get a
-`_cargo` package with a `pycross_generate_cargo_lock` target per version (for
-example `bazel run @pypi//_cargo:jiter@<version>` writes a Cargo.lock for jiter).
+`_cargo` package with a `pycross_generate_cargo_lock` target (for example
+`bazel run @pypi//_cargo:jiter` writes a Cargo.lock for jiter).
 """
 
 load(

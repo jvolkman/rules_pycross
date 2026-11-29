@@ -13,6 +13,9 @@ load("//pycross/private:pdm_lock_model.bzl", "discover_pdm_all_members", "transl
 # buildifier: disable=bzl-visibility
 load("//pycross/private:translator_project.bzl", "read_project_dicts_for_testing")
 
+# buildifier: disable=bzl-visibility
+load("//pycross/private:util.bzl", "resolution_marker_constraint_name")
+
 def _lock_model(
         projects = ["*"],
         dependency_groups = ["default"]):
@@ -318,18 +321,22 @@ def _test_pdm_resolution_forks_impl(env, target):
     # Both versions should be present as separate packages
     env.expect.that_collection(result["packages"].keys()).contains_exactly(["greenlet@3.2.5", "greenlet@3.5.3"])
 
-    # Resolution marker expressions should be generated
+    # Resolution marker expressions should be generated with version-free content-hashed keys
+    m_325 = 'python_version < "3.10" and python_version >= "3.9"'
+    m_353 = 'python_version >= "3.10"'
+    c_325 = resolution_marker_constraint_name(m_325)
+    c_353 = resolution_marker_constraint_name(m_353)
     res_exprs = result.get("resolution_marker_exprs", {})
-    env.expect.that_bool("res_greenlet_3_2_5" in res_exprs).equals(True)
-    env.expect.that_bool("res_greenlet_3_5_3" in res_exprs).equals(True)
+    env.expect.that_bool(c_325 in res_exprs).equals(True)
+    env.expect.that_bool(c_353 in res_exprs).equals(True)
 
-    env.expect.that_str(res_exprs["res_greenlet_3_2_5"]).equals('python_version < "3.10" and python_version >= "3.9"')
-    env.expect.that_str(res_exprs["res_greenlet_3_5_3"]).equals('python_version >= "3.10"')
+    env.expect.that_str(res_exprs[c_325]).equals(m_325)
+    env.expect.that_str(res_exprs[c_353]).equals(m_353)
 
     # Pinned specs should be conditional
     pins = result["pins"]["greenlet"]
-    env.expect.that_str(pins["res_greenlet_3_2_5"]).equals("greenlet@3.2.5")
-    env.expect.that_str(pins["res_greenlet_3_5_3"]).equals("greenlet@3.5.3")
+    env.expect.that_str(pins[c_325]).equals("greenlet@3.2.5")
+    env.expect.that_str(pins[c_353]).equals("greenlet@3.5.3")
 
 def _test_pdm_resolution_forks(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -800,6 +807,47 @@ def _test_pdm_versionless_non_local_fails(name):
         impl = _test_pdm_versionless_non_local_fails_impl,
     )
 
+# buildifier: disable=unused-variable
+def _test_pdm_unforked_marker_not_tied_to_other_fork_impl(env, target):
+    """An unforked package reached from a local member stays unconditional even if its marker matches another package's fork."""
+    project = _minimal_project(["local-lib"])
+    lock = _minimal_lock([
+        {
+            "name": "local-lib",
+            "version": "0.1.0",
+            "path": "./local-lib",
+            "dependencies": [
+                "forked",
+                'exceptiongroup; python_version < "3.11"',
+            ],
+        },
+        {
+            "name": "forked",
+            "version": "1.0.0",
+            "marker": 'python_version < "3.11"',
+            "files": [_whl("forked-1.0.0-py3-none-any.whl", "111")],
+        },
+        {
+            "name": "forked",
+            "version": "2.0.0",
+            "marker": 'python_version >= "3.11"',
+            "files": [_whl("forked-2.0.0-py3-none-any.whl", "222")],
+        },
+        {
+            "name": "exceptiongroup",
+            "version": "1.2.0",
+            "marker": 'python_version < "3.11"',
+            "files": [_whl("exceptiongroup-1.2.0-py3-none-any.whl", "333")],
+        },
+    ])
+    result = translate_pdm(project, lock, _lock_model())
+    env.expect.that_bool(type(result["pins"]["forked"]) == "dict").equals(True)
+    env.expect.that_str(result["pins"]["exceptiongroup"]).equals("exceptiongroup@1.2.0")
+
+def _test_pdm_unforked_marker_not_tied_to_other_fork(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_pdm_unforked_marker_not_tied_to_other_fork_impl)
+
 # --- Test suite ---
 
 def pdm_translator_test_suite(name):
@@ -827,5 +875,6 @@ def pdm_translator_test_suite(name):
             _test_pdm_file_missing_hash,
             _test_pdm_versionless_local_package,
             _test_pdm_versionless_non_local_fails,
+            _test_pdm_unforked_marker_not_tied_to_other_fork,
         ],
     )
