@@ -5,6 +5,7 @@ Shared by PDM, Poetry, UV, and Pylock Starlark translators.
 
 load(":lock_common.bzl", "read_toml_cached", "sibling_project_file")
 load(":translator_util.bzl", "canonicalize_name", "parse_pep508_requirement")
+load(":util.bzl", "canonicalize_group_key")
 
 def _expand_pep735_group(dev_deps, group_name):
     """Expand a PEP 735 dependency group transitively, resolving `{include-group = ...}` entries.
@@ -180,8 +181,18 @@ def _compute_requested_dependency_groups(
 
     Processes wildcard group expansions and applies last-wins testonly
     resolution to construct the final dictionary of requested groups.
+    Group names under `optional:` and `group:` are matched using PEP 685 /
+    PEP 735 normalization while preserving the original keys from
+    `available_groups` in the returned dict.
     """
-    available_set = {g: True for g in available_groups}
+    available_set = {}
+    canonical_to_available = {}
+    for g in available_groups:
+        available_set[g] = True
+        canonical_to_available.setdefault(canonicalize_group_key(g), []).append(g)
+
+    testonly_set = {canonicalize_group_key(g): True for g in testonly_groups}
+    non_testonly_set = {canonicalize_group_key(g): True for g in non_testonly_groups}
 
     include_all = "*" in dependency_groups
     effective_groups = list(available_set.keys()) if include_all else dependency_groups
@@ -189,15 +200,16 @@ def _compute_requested_dependency_groups(
     requested = {}
 
     for group in effective_groups:
+        norm_group = canonicalize_group_key(group)
         kind, sep, name = group.partition(":")
         kind_wildcard = kind + ":*" if sep and kind in _GROUP_KINDS else ""
-        if group in testonly_groups:
+        if norm_group in testonly_set:
             is_testonly = True
-        elif group in non_testonly_groups:
+        elif norm_group in non_testonly_set:
             is_testonly = False
-        elif kind_wildcard and kind_wildcard in testonly_groups:
+        elif kind_wildcard and kind_wildcard in testonly_set:
             is_testonly = True
-        elif kind_wildcard and kind_wildcard in non_testonly_groups:
+        elif kind_wildcard and kind_wildcard in non_testonly_set:
             is_testonly = False
         else:
             is_testonly = wildcard_testonly
@@ -215,16 +227,15 @@ def _compute_requested_dependency_groups(
             prefix = kind + ":"
             targets = [g for g in available_set if g.startswith(prefix)]
         else:
-            targets = [group]
-
-        for target in targets:
-            if target not in available_set:
+            targets = canonical_to_available.get(norm_group, [])
+            if not targets:
                 if allow_missing:
                     continue
                 if project_name:
-                    fail("Project '{}' does not have group '{}'.".format(project_name, target))
-                fail("Dependency group '{}' not found.".format(target))
+                    fail("Project '{}' does not have group '{}'.".format(project_name, group))
+                fail("Dependency group '{}' not found.".format(group))
 
+        for target in targets:
             requested[target] = is_testonly
 
     return requested
@@ -262,9 +273,10 @@ def validate_multi_project_groups(dependency_groups, groups_seen, target_project
         groups_seen: Dict or iterable of group keys declared across target projects.
         target_projects: Iterable of project names for the error message.
     """
+    canonical_seen = {canonicalize_group_key(g): True for g in groups_seen}
     for group in dependency_groups:
         _, sep, name = group.partition(":")
-        if sep and name != "*" and group not in groups_seen:
+        if sep and name != "*" and canonicalize_group_key(group) not in canonical_seen:
             fail("None of the projects {} has group '{}'.".format(sorted(target_projects), group))
 
 def collect_pep621_requirements(project_dict, requested_groups_dict, dev_deps = None):

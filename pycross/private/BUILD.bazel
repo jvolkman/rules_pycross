@@ -412,6 +412,7 @@ bzl_library(
     srcs = ["lock_common.bzl"],
     deps = [
         ":lock_contract",
+        ":util",
         "@bazel_skylib//lib:paths",
         "@toml.bzl//toml:toml",
     ],
@@ -529,6 +530,7 @@ bzl_library(
     deps = [
         ":lock_common",
         ":translator_util",
+        ":util",
     ],
 )
 

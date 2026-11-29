@@ -227,6 +227,7 @@ def _compute_sdist_build_config(attr, metadata, backend_to_rule = None, backend_
 
     backend = metadata.get("build_backend", "")
     requires = metadata.get("build_requires", [])
+    build_requires_default = metadata.get("build_requires_default", False)
 
     site_paths = metadata.get("site_paths", [])
     bin_paths = metadata.get("bin_paths", [])
@@ -260,7 +261,11 @@ def _compute_sdist_build_config(attr, metadata, backend_to_rule = None, backend_
         # validation because it uses calendar versions (e.g. >=2022.1) that are
         # incompatible with numpy's own version scheme.
         if not parsed_req.marker:
-            required_build_packages[req_name] = True
+            # When pyproject.toml omitted [build-system].requires, wheel is added
+            # to default build_requires only for older setuptools (<70.1); do not
+            # require it unconditionally when setuptools>=70.1 bundles bdist_wheel.
+            if not (build_requires_default and req_name == "wheel"):
+                required_build_packages[req_name] = True
             if not is_oldest_numpy and parsed_req.specifier and parsed_req.specifier.specs:
                 versioned_build_requires.append(req)
 
@@ -288,8 +293,8 @@ def _compute_sdist_build_config(attr, metadata, backend_to_rule = None, backend_
         if pkg_name in known_packages_set:
             tool_deps[pkg_name] = "@{}//{}:pkg".format(attr.thin_repo, underscore_name(pkg_name))
 
-    # For pep517_build, pass the required package names for validation.
-    if backend_macro == "pep517_build":
+    # For pep517_build and setuptools_build, pass the required package names for validation.
+    if backend_macro in ("pep517_build", "setuptools_build"):
         macro_attrs["required_build_packages"] = str(sorted(required_build_packages.keys()))
 
     # Apply override backend configs: only use the entry matching the resolved backend.

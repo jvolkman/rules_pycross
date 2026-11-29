@@ -14,6 +14,7 @@ load(
 )
 load(
     ":util.bzl",
+    "canonicalize_group_key",
     "parse_package_key",
     "record_resolution_marker",
     "resolution_marker_constraint_name",
@@ -40,20 +41,6 @@ def _uv_conflict_token(item):
     if kind == "project":
         return "project-{}-{}".format(len(pkg), pkg)
     fail("Unknown conflict item kind: {}".format(kind))
-
-def canonicalize_group_key(key):
-    """Normalize the name in a requested group key (`optional:<name>`, `group:<name>`).
-
-    Args:
-        key: Group key string such as `"default"`, `"optional:My_Extra"`, or `"group:Dev"`.
-
-    Returns:
-        Group key string with the suffix canonicalized per PEP 503.
-    """
-    kind, sep, name = key.partition(":")
-    if not sep:
-        return key
-    return "{}:{}".format(kind, canonicalize_name(name))
 
 def _is_item_requested(item, requested_keys):
     """Whether a repo requests a conflict item of one of its projects."""

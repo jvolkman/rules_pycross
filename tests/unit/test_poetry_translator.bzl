@@ -923,6 +923,100 @@ def _test_poetry_versionless_non_local_fails(name):
         impl = _test_poetry_versionless_non_local_fails_impl,
     )
 
+# buildifier: disable=unused-variable
+def _test_poetry_omitted_extra_fallback_impl(env, target):
+    """Dependencies requesting an extra omitted from poetry.lock fall back to the base package."""
+    project = {"project": {"name": "my-app", "dependencies": ["pytest-cov"]}}
+    lock = {
+        "metadata": {"lock-version": "2.1"},
+        "package": [
+            _pkg(
+                "pytest-cov",
+                "7.1.0",
+                deps = {"coverage": {"version": ">=7.10.6", "extras": ["toml", "other"]}},
+                files = [_whl("pytest_cov-7.1.0-py3-none-any.whl", "1")],
+            ),
+            # Empty/marker-pruned extra on Py >= 3.11: Poetry omits [package.extras].
+            _pkg("coverage", "7.17.0", files = [_whl("coverage-7.17.0-py3-none-any.whl", "2")]),
+        ],
+    }
+    res = translate_poetry(project, lock, _lock_model())
+    deps = res["packages"]["pytest-cov@7.1.0"]["dependencies"]
+    env.expect.that_collection([(d["name"], d["version"]) for d in deps]).contains_exactly([
+        ("coverage", "7.17.0"),
+    ])
+
+    # Forked package where the older branch declares the extra and the newer branch omits it.
+    fork_lock = {
+        "metadata": {"lock-version": "2.1"},
+        "package": [
+            _pkg(
+                "pytest-cov",
+                "7.1.0",
+                deps = {"coverage": {"version": ">=6.0", "extras": ["toml"]}},
+                files = [_whl("pytest_cov-7.1.0-py3-none-any.whl", "1")],
+            ),
+            _pkg(
+                "coverage",
+                "6.5.0",
+                markers = 'python_version < "3.11"',
+                extras = {"toml": ["tomli"]},
+                deps = {"tomli": {"version": "*", "optional": True}},
+                files = [_whl("coverage-6.5.0-py3-none-any.whl", "2")],
+            ),
+            _pkg(
+                "coverage",
+                "7.17.0",
+                markers = 'python_version >= "3.11"',
+                files = [_whl("coverage-7.17.0-py3-none-any.whl", "3")],
+            ),
+            _pkg("tomli", "2.0.1", files = [_whl("tomli-2.0.1-py3-none-any.whl", "4")]),
+        ],
+    }
+    fork_res = translate_poetry(project, fork_lock, _lock_model())
+    fork_deps = fork_res["packages"]["pytest-cov@7.1.0"]["dependencies"]
+    env.expect.that_collection([(d["name"], d["version"], d["marker"]) for d in fork_deps]).contains_exactly([
+        ("coverage", "7.17.0", 'python_version >= "3.11"'),
+        ("coverage[toml]", "6.5.0", 'python_version < "3.11"'),
+    ])
+
+def _test_poetry_omitted_extra_fallback(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_poetry_omitted_extra_fallback_impl)
+
+def _poetry_unsatisfied_extra_dep_subject_impl(_ctx):
+    project = {"project": {"name": "my-app", "dependencies": ["pytest-cov"]}}
+    lock = {
+        "metadata": {"lock-version": "2.1"},
+        "package": [
+            _pkg(
+                "pytest-cov",
+                "7.1.0",
+                deps = {"coverage": {"version": "<7.0", "extras": ["toml"]}},
+                files = [_whl("pytest_cov-7.1.0-py3-none-any.whl", "1")],
+            ),
+            _pkg("coverage", "7.17.0", files = [_whl("coverage-7.17.0-py3-none-any.whl", "2")]),
+        ],
+    }
+    translate_poetry(project, lock, _lock_model())
+    return []
+
+_poetry_unsatisfied_extra_dep_subject = rule(implementation = _poetry_unsatisfied_extra_dep_subject_impl)
+
+def _test_poetry_unsatisfied_extra_dep_error_includes_extra_impl(env, target):
+    env.expect.that_target(target).failures().contains_predicate(
+        matching.contains("name=coverage[toml], spec=<7.0"),
+    )
+
+def _test_poetry_unsatisfied_extra_dep_error_includes_extra(name):
+    util.helper_target(_poetry_unsatisfied_extra_dep_subject, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = _test_poetry_unsatisfied_extra_dep_error_includes_extra_impl,
+    )
+
 # --- Test suite ---
 
 def poetry_translator_test_suite(name):
@@ -954,5 +1048,7 @@ def poetry_translator_test_suite(name):
             _test_poetry_file_missing_hash,
             _test_poetry_versionless_directory_package,
             _test_poetry_versionless_non_local_fails,
+            _test_poetry_omitted_extra_fallback,
+            _test_poetry_unsatisfied_extra_dep_error_includes_extra,
         ],
     )

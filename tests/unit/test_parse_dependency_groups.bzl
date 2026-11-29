@@ -13,6 +13,7 @@ load("//pycross/private:translator_graph.bzl", "resolve_lock_graph")
 # buildifier: disable=bzl-visibility
 load(
     "//pycross/private:translator_project.bzl",
+    "validate_multi_project_groups",
     compute_requested_dependency_groups = "compute_requested_dependency_groups_for_testing",
 )
 
@@ -372,6 +373,44 @@ def _test_local_chain_cycle_testonly_and_dep_merge(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_local_chain_cycle_testonly_and_dep_merge_impl)
 
+# buildifier: disable=unused-variable
+def _test_group_name_pep685_normalization_impl(env, target):
+    """optional:<name> and group:<name> match across PEP 685/735 spellings, including ;testonly overrides."""
+    available = ["default", "optional:extra-proxy", "group:dev_tools"]
+
+    # Underscore request matches hyphenated available extra and preserves available key.
+    parsed = parse_dependency_group_entries(["default", "optional:extra_proxy;testonly", "group:Dev-Tools"])
+    req = compute_requested_dependency_groups(
+        parsed.dependency_groups,
+        parsed.testonly_groups,
+        parsed.non_testonly_groups,
+        parsed.wildcard_testonly,
+        available,
+    )
+    env.expect.that_dict(req).contains_exactly({
+        "default": False,
+        "optional:extra-proxy": True,
+        "group:dev_tools": False,
+    })
+
+    # Last-wins ;testonly override resolves across underscore/hyphen variants.
+    parsed_override = parse_dependency_group_entries(["optional:extra_proxy;testonly", "optional:extra-proxy"])
+    req_override = compute_requested_dependency_groups(
+        parsed_override.dependency_groups,
+        parsed_override.testonly_groups,
+        parsed_override.non_testonly_groups,
+        parsed_override.wildcard_testonly,
+        available,
+    )
+    env.expect.that_dict(req_override).contains_exactly({"optional:extra-proxy": False})
+
+    # Multi-project validation accepts PEP 685 normalized equivalents.
+    validate_multi_project_groups(["optional:extra_proxy", "group:Dev-Tools"], available, ["proj-a", "proj-b"])
+
+def _test_group_name_pep685_normalization(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_group_name_pep685_normalization_impl)
+
 def parse_dependency_groups_test_suite(name):
     test_suite(
         name = name,
@@ -386,6 +425,7 @@ def parse_dependency_groups_test_suite(name):
             _test_parse_double_wildcard,
             _test_kind_wildcard_testonly_after_star,
             _test_local_chain_cycle_testonly_and_dep_merge,
+            _test_group_name_pep685_normalization,
             _test_unprefixed_typo_fails,
             _test_unknown_kind_wildcard_fails,
             _test_missing_group_fails,

@@ -401,7 +401,7 @@ def discover_pdm_all_members(mctx, lock_file_label, toml_cache = None):
             path = path,
         ))
 
-    return members
+    return members or [struct(name = "root", path = "")]
 
 def repo_create_pdm_model(rctx, extra_project_files, lock_file, lock_model, toml_cache = None, workspace_cache = None):
     """Run the PDM translator in pure Starlark."""

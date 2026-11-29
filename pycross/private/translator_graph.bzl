@@ -194,11 +194,15 @@ def _resolve_candidates(
         cand_extras_by_key = None,
         break_on_first = True,
         dep_source_id = ""):
-    """Return matching `(candidate, combined_marker)` pairs from `candidates`.
+    """Return matching `(candidate, combined_marker, matched_extra)` triples from `candidates`.
 
     For resolution-marker forked packages (multiple marked versions or sources
     without an unambiguous exact `===` pin), emits every matching candidate
     gated by its package-level marker instead of stopping at the newest version.
+    When `req_extra` is non-empty and a matching candidate omits it (for
+    example, Poetry omitting empty/marker-pruned extras), falls back to the
+    base package (`matched_extra = ""`) when no non-forked candidate declares
+    `req_extra` (or per-branch for forked packages).
     """
     if not candidates:
         return []
@@ -225,21 +229,27 @@ def _resolve_candidates(
     is_forked = len(marked_candidates) > 1 and (not is_exact_pin or matching_version_count > 1)
 
     matches = []
+    fallback_matches = []
     for cand in candidates:
-        if req_extra:
-            cand_key = format_package_key(cand["name"], cand["version"], tag = cand.get("tag", ""))
-            if req_extra not in cand_extras_by_key.get(cand_key, {}):
-                continue
         if not _parsed_specifier_contains_version(parsed_spec, cand["version"]):
             continue
         edge_marker = dep_marker
         if is_forked:
             cand_marker = _cand_fork_marker(cand, fork_constraints, resolution_marker_exprs)
             edge_marker = combine_markers(dep_marker, cand_marker)
-        matches.append((cand, edge_marker))
-        if break_on_first and not is_forked:
-            break
-    return matches
+        has_extra = True
+        if req_extra:
+            cand_key = format_package_key(cand["name"], cand["version"], tag = cand.get("tag", ""))
+            has_extra = req_extra in cand_extras_by_key.get(cand_key, {})
+        if has_extra:
+            matches.append((cand, edge_marker, req_extra))
+            if break_on_first and not is_forked:
+                break
+        elif is_forked:
+            matches.append((cand, edge_marker, ""))
+        elif not fallback_matches or not break_on_first:
+            fallback_matches.append((cand, edge_marker, ""))
+    return matches or fallback_matches
 
 def _resolve_with_extra_fallback(
         packages_by_name,
@@ -415,8 +425,8 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
                     break_on_first = bool(dep_specifier),
                     dep_source_id = dep_source_id,
                 )
-                display_name = format_package_key(eff_dep_name, extra = norm_req_extra)
-                for cand, edge_marker in matches:
+                for cand, edge_marker, matched_extra in matches:
+                    display_name = format_package_key(eff_dep_name, extra = matched_extra)
                     entry = {
                         "name": display_name,
                         "version": cand["version"],
@@ -426,7 +436,8 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
                         entry["key"] = format_package_key(display_name, cand["version"], tag = cand["tag"])
                     pkg_resolved.append(entry)
                 if not matches and strict_dependencies:
-                    fail("Found no packages to satisfy dependency (name={}, spec={})".format(dep_name, dep_specifier))
+                    req_display = format_package_key(dep_name, extra = norm_req_extra)
+                    fail("Found no packages to satisfy dependency (name={}, spec={})".format(req_display, dep_specifier))
 
         resolved_deps[pkg_key] = pkg_resolved
 
@@ -438,13 +449,24 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
 
         pkg_key = format_package_key(pkg["name"], pkg["version"], tag = pkg.get("tag", ""))
         deps = resolved_deps.get(pkg_key, [])
-        deps_without_self = []
+        filtered_deps = []
+        seen_deps = {}
         for d in deps:
             d_key = d.get("key") or format_package_key(d["name"], d["version"])
             if d_key == pkg_key or base_package_key(d_key) == pkg_key:
                 continue
-            deps_without_self.append(d)
-        deps_sorted = sorted(deps_without_self, key = lambda d: (d["name"], d["version"], d.get("key", ""), d.get("marker", "")))
+
+            # Local workspace members are first-party Bazel targets, not emitted into
+            # lock_packages; drop incoming edges from third-party packages to them so
+            # lock_resolver does not fail on missing workspace-member packages.
+            if _local_pkg_key(distinct_packages, d["name"], d_key) != None:
+                continue
+            dep_dedup_key = (d["name"], d["version"], d.get("key", ""), d.get("marker", ""))
+            if dep_dedup_key in seen_deps:
+                continue
+            seen_deps[dep_dedup_key] = True
+            filtered_deps.append(d)
+        deps_sorted = sorted(filtered_deps, key = lambda d: (d["name"], d["version"], d.get("key", ""), d.get("marker", "")))
         files_sorted = sorted(pkg["files"], key = lambda f: f["name"])
 
         raw_package = {
@@ -524,7 +546,7 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
         )
         if not matches and strict_dependencies:
             fail("Found no packages to satisfy pin (name={}, spec={})".format(pin_name, specifier))
-        for cand, edge_marker in matches:
+        for cand, edge_marker, _ in matches:
             pin_marker = edge_marker
             if fold_pin_marker != None:
                 pin_marker = fold_pin_marker(constraint, pin_marker)
@@ -651,9 +673,11 @@ def finalize_lock_graph(
             cur = queue[head]
             head += 1
             for dep in resolved_deps.get(cur, []):
+                raw_dep_key = dep.get("key") or format_package_key(dep["name"], dep["version"])
+                if _local_pkg_key(distinct_packages, dep["name"], raw_dep_key) != None:
+                    continue
                 dep_base = dep["name"].split("[")[0]
                 runtime_reachable[dep_base] = True
-                raw_dep_key = dep.get("key") or format_package_key(dep["name"], dep["version"])
                 for dep_key in (raw_dep_key, base_package_key(raw_dep_key)):
                     if dep_key in distinct_packages and dep_key not in visited:
                         visited[dep_key] = True

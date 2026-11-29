@@ -882,6 +882,7 @@ def inspect_sdist(
     result = {
         "build_backend": build_system.get("build-backend", PEP517_DEFAULT_BACKEND),
         "build_requires": build_system.get("requires", PEP517_DEFAULT_REQUIRES),
+        "build_requires_default": "requires" not in build_system,
         "site_paths": site_paths,
         "bin_paths": sorted(bin_paths),
         "data_paths": [],

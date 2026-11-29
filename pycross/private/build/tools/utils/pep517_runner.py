@@ -93,6 +93,7 @@ def run_pep517_build(ctx: BuildContext) -> str:
             raise RuntimeError(f"Build command exited with status {returncode}")
 
     from build._builder import ProjectBuilder
+    from build._exceptions import BuildBackendException
 
     ctx.wheel_dir.mkdir(parents=True, exist_ok=True)
 
@@ -109,6 +110,26 @@ def run_pep517_build(ctx: BuildContext) -> str:
         )
 
         return wheel_file
+    except BuildBackendException as exc:
+        if not wrote_failure_log:
+            ctx.temp_dir.mkdir(parents=True, exist_ok=True)
+            with open(ctx.temp_dir / "build_failed.log", "w", encoding="utf-8") as f:
+                f.write(traceback.format_exc())
+        if (
+            isinstance(exc.exception, ModuleNotFoundError)
+            or type(exc.exception).__name__ == "BackendUnavailable"
+            or "is not available" in str(exc)
+        ):
+            sdist_path = getattr(ctx, "sdist_path", None)
+            sdist_name = sdist_path.name if sdist_path is not None else ctx.sdist_dir.name
+            print(
+                f"ERROR: PEP 517 build backend for '{sdist_name}' is unavailable: {exc}\n"
+                "Make sure the required build backend package (for example, setuptools, hatchling, "
+                "or poetry-core) is included in your lockfile or configured via build_tools_repo.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from None
+        raise
     except Exception:
         if not wrote_failure_log:
             ctx.temp_dir.mkdir(parents=True, exist_ok=True)
