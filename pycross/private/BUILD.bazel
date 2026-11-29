@@ -180,6 +180,7 @@ bzl_library(
     srcs = ["wheel_library.bzl"],
     deps = [
         ":deferred_failure",
+        ":fnmatch",
         ":providers",
         ":py_providers",
         ":rules_python_bzl",
@@ -567,6 +568,11 @@ bzl_library(
 bzl_library(
     name = "dist_info",
     srcs = ["dist_info.bzl"],
+)
+
+bzl_library(
+    name = "fnmatch",
+    srcs = ["fnmatch.bzl"],
 )
 
 bzl_library(

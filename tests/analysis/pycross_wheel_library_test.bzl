@@ -26,7 +26,6 @@ load("//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
 # buildifier: disable=bzl-visibility
 load(
     "//pycross/private:wheel_library.bzl",
-    "fnmatchcase_for_testing",
     "is_excluded_path_for_testing",
     "pycross_wheel_library",
     "pycross_wheel_metadata",
@@ -1018,46 +1017,16 @@ def _test_format_proxy_label_strips_actual_prefix_impl(env, target):
     nested = format_proxy_label_for_testing(Label("//foo/__actual/bar:pkg"))
     env.expect.that_str(nested).equals(str(Label("//foo/__actual/bar:pkg")))
 
-def _test_fnmatchcase_and_is_excluded_path(name):
+def _test_is_excluded_path(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(
         name = name,
         target = name + "_subject",
-        impl = _test_fnmatchcase_and_is_excluded_path_impl,
+        impl = _test_is_excluded_path_impl,
     )
 
 # buildifier: disable=unused-variable
-def _test_fnmatchcase_and_is_excluded_path_impl(env, target):
-    fnmatch_cases = [
-        ("soundfile.py", "soundfile.py", True),
-        ("SoundFile.py", "soundfile.py", False),
-        ("test_foo.py", "test_*.py", True),
-        ("a/b/c.py", "a/*.py", True),
-        ("foo", "f?o", True),
-        ("fooo", "f?o", False),
-        ("a", "[abc]", True),
-        ("d", "[abc]", False),
-        ("d", "[!abc]", True),
-        ("a", "[!abc]", False),
-        ("]", "[]a]", True),
-        ("a", "[]a]", True),
-        ("b", "[]a]", False),
-        ("]", "[!]]", False),
-        ("a", "[!]]", True),
-        ("-", "[-a]", True),
-        ("-", "[a-]", True),
-        ("m", "[a-z]", True),
-        ("A", "[a-z]", False),
-        ("m", "[z-a]", False),
-        ("-", "[z-a]", False),
-        ("[a", "[a", True),
-        ("[]", "[]", True),
-        ("[!]", "[!]", True),
-        ("-", "[a-b-c]", True),
-    ]
-    for s, pat, expected in fnmatch_cases:
-        env.expect.that_bool(fnmatchcase_for_testing(s, pat)).equals(expected)
-
+def _test_is_excluded_path_impl(env, target):
     excluded_cases = [
         ("soundfile.py", ["soundfile.py"], True),
         ("soundfile.py", ["other.py"], False),
@@ -1214,7 +1183,7 @@ def pycross_wheel_library_test_suite(name):
             _test_pycross_thin_library_proxy_forwards_providers,
             _test_pycross_thin_library_proxy_no_match_deferred,
             _test_format_proxy_label_strips_actual_prefix,
-            _test_fnmatchcase_and_is_excluded_path,
+            _test_is_excluded_path,
             _test_pycross_wheel_library_install_exclude_globs_partial,
             _test_pycross_wheel_library_install_exclude_globs_all_site_paths,
             _test_pycross_wheel_library_install_exclude_globs_data_schemes,
