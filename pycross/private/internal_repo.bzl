@@ -10,11 +10,18 @@ load("{python_defs}", _py_binary = "py_binary", _py_test = "py_test")
 
 _GLIBC = {{"@rules_python//python/config_settings:py_linux_libc": "glibc"}}
 
-def py_binary(name, config_settings = None, **kwargs):
-    # Internal tools run on the (glibc) exec host, even for musl targets.
+def py_binary(name, config_settings = None, legacy_create_init = 0, **kwargs):
+    # Internal tools run on the (glibc) exec host, even for musl targets,
+    # and disable implicit __init__.py generation (rules_python 2.2+ warns
+    # when legacy_create_init is left at -1).
     settings = dict(_GLIBC)
     settings.update(config_settings or {{}})
-    _py_binary(name = name, config_settings = settings, **kwargs)
+    _py_binary(
+        name = name,
+        config_settings = settings,
+        legacy_create_init = legacy_create_init,
+        **kwargs
+    )
 
 py_library = _py_library
 py_test = _py_test

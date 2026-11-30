@@ -256,6 +256,11 @@ All notable changes to this project will be documented in this file.
   (`BuildBackendException`), included package names in thin-repo
   `no_match_error` failures (stripping internal `__actual/` prefixes under
   transitions), and cleaned up `_variants` error messages.
+- **`rules_python` 2.2+ implicit `__init__.py` deprecation warnings.** Set
+  `legacy_create_init = 0` on `rules_pycross`'s internal `py_binary` tools (and
+  `rules_pycross_backend_maturin`'s tool binaries) so builds on
+  `rules_python >= 2.2` do not emit implicit `__init__.py` warnings while
+  staying compatible with `rules_python 1.x`.
 
 See #407 for the full list of fixes and improvements.
 

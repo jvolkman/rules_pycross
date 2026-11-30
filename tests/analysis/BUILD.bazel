@@ -1,5 +1,6 @@
 load(":cmake_build_test.bzl", "cmake_build_test_suite")
 load(":extract_cc_layer_test.bzl", "extract_cc_layer_test_suite")
+load(":internal_tools_test.bzl", "internal_tools_test_suite")
 load(":meson_build_test.bzl", "meson_build_test_suite")
 load(":pep517_build_test.bzl", "pep517_build_test_suite")
 load(":pycross_cc_pkg_config_test.bzl", "pycross_cc_pkg_config_test_suite")
@@ -34,3 +35,5 @@ wheel_transform_test_suite(name = "wheel_transform_test")
 transitions_test_suite(name = "transitions_test")
 
 repaired_wheel_test_suite(name = "repaired_wheel_test")
+
+internal_tools_test_suite(name = "internal_tools_test")
