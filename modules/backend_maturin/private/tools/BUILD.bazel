@@ -23,6 +23,7 @@ py_binary(
     name = "generate_cargo_lock",
     srcs = ["generate_cargo_lock.py"],
     imports = ["../.."],
+    legacy_create_init = 0,
     deps = [":generate_cargo_lock_lib"],
 )
 
@@ -41,6 +42,7 @@ py_binary(
     srcs = ["maturin_builder.py"],
     config_settings = _EXEC_GLIBC,
     imports = ["../.."],
+    legacy_create_init = 0,
     deps = [
         ":cargo_manifest_lib",
         ":rust_common_lib",
@@ -53,6 +55,7 @@ py_binary(
     srcs = ["setuptools_rust_builder.py"],
     config_settings = _EXEC_GLIBC,
     imports = ["../.."],
+    legacy_create_init = 0,
     deps = [
         ":cargo_manifest_lib",
         ":rust_common_lib",
