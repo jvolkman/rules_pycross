@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shlex
@@ -514,7 +515,8 @@ def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState
     layer_bin_dir.mkdir(parents=True, exist_ok=True)
     layer_lib_dir.mkdir(parents=True, exist_ok=True)
 
-    for lib_path_str in cc_config.get("static_libs", []):
+    link_libraries = cc_config.get("static_libs", [])
+    for lib_path_str in link_libraries:
         lib_path = Path(replace_placeholder(ctx.prefix, lib_path_str))
         dest = layer_lib_dir / lib_path.name
         if not os.path.lexists(dest):
@@ -663,6 +665,9 @@ def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState
     # Set library search paths and the compiler environment for build subprocesses.
     build_env_update = {
         "PYCROSS_LIBRARY_PATH": str(layer_lib_dir),
+        # Build scripts can use these ordered, unique filenames with
+        # PYCROSS_LIBRARY_PATH to link staged static and import libraries.
+        "PYCROSS_LINK_LIBRARIES": json.dumps(list(dict.fromkeys(Path(p).name for p in link_libraries))),
         "PYCROSS_INCLUDE_PATH": os.pathsep.join(str(p) for p in include_dirs),
     }
     if native_msvc:

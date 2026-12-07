@@ -483,9 +483,13 @@ class CcToolchainTest(unittest.TestCase):
         lib_foo.touch()
         lib_bar = self.temp_path / "libbar.so"
         lib_bar.touch()
+        import_library = self.temp_path / "zlib.lib"
+        import_library.touch()
 
         cc_config = {
-            "static_libs": [str(lib_foo)],
+            # Use reverse alphabetical order and repeat a library to check that
+            # exported names stay in first-seen order without duplicates.
+            "static_libs": [str(import_library), str(lib_foo), str(import_library)],
             "shared_libs": [str(lib_bar)],
             "CC": "/usr/bin/gcc",
             "CXX": "/usr/bin/g++",
@@ -499,13 +503,14 @@ class CcToolchainTest(unittest.TestCase):
 
         setup_cc_layer(ctx, cc_config)
 
-        # Assert PYCROSS_LIBRARY_PATH and PYCROSS_INCLUDE_PATH
         self.assertIn("PYCROSS_LIBRARY_PATH", ctx.build_env)
         self.assertIn("PYCROSS_INCLUDE_PATH", ctx.build_env)
         self.assertEqual(Path(ctx.build_env["PYCROSS_LIBRARY_PATH"]), self.temp_path / "cc_layer" / "lib")
+        self.assertEqual(json.loads(ctx.build_env["PYCROSS_LINK_LIBRARIES"]), ["zlib.lib", "libfoo.pic.a"])
 
-        # PIC archive gets both libfoo.pic.a and libfoo.a symlinks so -lfoo resolves.
         lib_dir = Path(ctx.build_env["PYCROSS_LIBRARY_PATH"])
+        self.assertEqual((lib_dir / "zlib.lib").resolve(), import_library.resolve())
+        # PIC archive gets both libfoo.pic.a and libfoo.a symlinks so -lfoo resolves.
         self.assertEqual((lib_dir / "libfoo.pic.a").resolve(), lib_foo.resolve())
         self.assertEqual((lib_dir / "libfoo.a").resolve(), lib_foo.resolve())
 
