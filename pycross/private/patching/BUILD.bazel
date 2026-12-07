@@ -2,6 +2,8 @@ load("@rules_pycross_internal//:python.bzl", "py_library")
 
 package(default_visibility = ["//pycross:__subpackages__"])
 
+exports_files(["delvewheel-1.13.3-writable-dlls.patch"])
+
 exports_files(
     ["pycross_patch.py"],
     visibility = ["//pycross:__subpackages__"],
