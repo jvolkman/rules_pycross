@@ -12,6 +12,7 @@ def merge_py_providers(
         direct_imports = [],
         base_runfiles = None,
         direct_venv_symlinks = [],
+        direct_backend_data = [],
         has_py2_only_sources = False,
         has_py3_only_sources = False,
         uses_shared_libraries = True):
@@ -29,6 +30,9 @@ def merge_py_providers(
         direct_imports: Strings to add as direct entries to imports.
         base_runfiles: A Runfiles object (e.g. from ctx.runfiles) to merge with dep runfiles.
         direct_venv_symlinks: VenvSymlinkEntry values to add directly.
+        direct_backend_data: Optional list of structs with `(kind, data, files)`
+            to add via `PyInfoBuilder.add_backend_data` when supported by
+            `rules_python`.
         has_py2_only_sources: Whether this target has PY2-only sources.
         has_py3_only_sources: Whether this target has PY3-only sources.
         uses_shared_libraries: Whether to set uses_shared_libraries on PyInfo.
@@ -49,6 +53,13 @@ def merge_py_providers(
     builder.imports.add(direct_imports)
     if direct_venv_symlinks:
         builder.venv_symlinks.add(direct_venv_symlinks)
+    if direct_backend_data and hasattr(builder, "add_backend_data"):
+        for entry in direct_backend_data:
+            builder.add_backend_data(
+                kind = entry.kind,
+                data = entry.data,
+                files = entry.files,
+            )
 
     if has_py2_only_sources:
         builder.set_has_py2_only_sources(True)

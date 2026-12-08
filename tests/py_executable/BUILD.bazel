@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//pycross:defs.bzl", "pycross_py_binary", "pycross_py_test", "pycross_wheel_library")
 
 # buildifier: disable=bzl-visibility
@@ -147,6 +147,15 @@ pycross_py_test(
     srcs = ["no_wheels_test.py"],
 )
 
+pycross_py_test(
+    name = "no_wheels_recreate_runtime_test",
+    srcs = ["no_wheels_test.py"],
+    config_settings = {
+        "@rules_python//python/config_settings:venvs_use_declare_symlink": "no",
+    },
+    main = "no_wheels_test.py",
+)
+
 py_library(
     name = "main_module_lib",
     srcs = [
@@ -160,4 +169,92 @@ pycross_py_test(
     name = "main_module_test",
     main_module = "tests.py_executable.main_module_pkg.entry",
     deps = [":main_module_lib"],
+)
+
+# Stock @rules_python py_binary/py_test targets exercising the full planned-venv
+# suite (including OCI `python_venv_symlinks_tar` and the pre-baked fast path)
+# via --extra_toolchains=//pycross/toolchains:executable_backend on a
+# rules_python version that supports PyExecutableBackendInfo.
+# Tagged "manual" because root MODULE.bazel pins stock rules_python@1.7.0.
+py_binary(
+    name = "helper_stock_merged_bin",
+    srcs = ["helper_pycross_bin.py"],
+    main = "helper_pycross_bin.py",
+    tags = ["manual"],
+    deps = [":mid_lib"],
+)
+
+filegroup(
+    name = "helper_stock_merged_bin_venv_tar",
+    srcs = [":helper_stock_merged_bin"],
+    output_group = "python_venv_symlinks_tar",
+    tags = ["manual"],
+)
+
+py_test(
+    name = "stock_planned_venv_test",
+    srcs = ["py_executable_test.py"],
+    args = ["--custom-cli-arg"],
+    data = [
+        ":helper_stock_bin",
+        ":helper_stock_merged_bin",
+        ":helper_stock_merged_bin_venv_tar",
+        ":transitive_stock_bin",
+    ],
+    env = {
+        "EXPECT_ARG": "--custom-cli-arg",
+        "EXPECT_OPTIMIZED": "1",
+        "HELPER_PYCROSS_BIN": "$(rootpath :helper_stock_merged_bin)",
+        "HELPER_STOCK_BIN": "$(rootpath :helper_stock_bin)",
+        "HELPER_VENV_TAR": "$(rootpath :helper_stock_merged_bin_venv_tar)",
+        "TRANSITIVE_STOCK_BIN": "$(rootpath :transitive_stock_bin)",
+    },
+    interpreter_args = ["-O"],
+    main = "py_executable_test.py",
+    tags = ["manual"],
+    deps = [":mid_lib"],
+)
+
+py_test(
+    name = "sub/stock_slash_test",
+    srcs = ["py_executable_test.py"],
+    main = "py_executable_test.py",
+    tags = ["manual"],
+    deps = [":mid_lib"],
+)
+
+py_test(
+    name = "stock_planned_venv_disk_mode_test",
+    srcs = ["py_executable_test.py"],
+    env = {
+        "PYCROSS_VENV_MOUNT": "never",
+    },
+    main = "py_executable_test.py",
+    tags = ["manual"],
+    deps = [":mid_lib"],
+)
+
+py_test(
+    name = "stock_planned_venv_recreate_runtime_test",
+    srcs = ["py_executable_test.py"],
+    config_settings = {
+        "@rules_python//python/config_settings:venvs_use_declare_symlink": "no",
+    },
+    main = "py_executable_test.py",
+    tags = ["manual"],
+    deps = [":mid_lib"],
+)
+
+py_test(
+    name = "stock_main_module_test",
+    main_module = "tests.py_executable.main_module_pkg.entry",
+    tags = ["manual"],
+    deps = [":main_module_lib"],
+)
+
+py_test(
+    name = "stock_no_wheels_test",
+    srcs = ["no_wheels_test.py"],
+    main = "no_wheels_test.py",
+    tags = ["manual"],
 )

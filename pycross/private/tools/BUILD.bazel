@@ -7,6 +7,7 @@ exports_files([
     "git_archive.py",
     "inspect_package.py",
     "venv_launcher.py",
+    "venv_plan_maker.py",
 ])
 
 py_library(
@@ -75,5 +76,11 @@ py_library(
 filegroup(
     name = "venv_launcher",
     srcs = ["venv_launcher.py"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "venv_plan_maker_script",
+    srcs = ["venv_plan_maker.py"],
     visibility = ["//visibility:public"],
 )

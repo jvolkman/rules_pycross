@@ -18,6 +18,7 @@ load(
     "PycrossPackageInfo",
     "PycrossUnsupportedWheelInfo",
 )
+load(":py_executable_common.bzl", "BACKEND_DATA_KIND")
 load(":py_providers.bzl", "PY_COMMON_ATTRS", "merge_py_providers")
 load(":util.bzl", "underscore_name")
 
@@ -391,6 +392,18 @@ def _pycross_wheel_library_impl(ctx):
         direct_imports = [] if (venvs_site_packages_enabled and venv_site_paths) else [imp],
         base_runfiles = ctx.runfiles(files = [out]),
         direct_venv_symlinks = venv_symlinks,
+        direct_backend_data = [
+            struct(
+                kind = BACKEND_DATA_KIND,
+                data = struct(
+                    manifest = venv_manifest,
+                    root = paths.dirname(imp),
+                    package = package_name,
+                    version = package_version,
+                ),
+                files = depset([out]),
+            ),
+        ],
     )
 
     providers = [

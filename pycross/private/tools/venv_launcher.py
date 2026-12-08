@@ -81,6 +81,7 @@ def _now_ms() -> float:
 def _parse_launch_info(path: str) -> tuple[dict[str, str], list[str]]:
     kv: dict[str, str] = {}
     interp_args: list[str] = []
+    runtime_symlinks: list[str] = []
     with open(path, "r", encoding="utf-8") as f:
         for raw in f:
             line = raw.rstrip("\r\n")
@@ -89,9 +90,26 @@ def _parse_launch_info(path: str) -> tuple[dict[str, str], list[str]]:
             k, v = line.split("=", 1)
             if k == "interpreter_arg":
                 interp_args.append(v)
+            elif k == "runtime_venv_symlink":
+                runtime_symlinks.append(v)
             else:
                 kv[k] = v
+    if runtime_symlinks:
+        kv["runtime_venv_symlinks"] = "\n".join(runtime_symlinks)
     return kv, interp_args
+
+
+def _parse_runtime_venv_symlinks(kv: dict[str, str]) -> list[tuple[str, str]]:
+    raw = kv.get("runtime_venv_symlinks", "")
+    if not raw:
+        return []
+    result: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        if "|" in line:
+            venv_rel, target_rel = line.split("|", 1)
+            if venv_rel and target_rel:
+                result.append((venv_rel, target_rel))
+    return result
 
 
 def _load_manifest(manifest_path: os.PathLike[str] | str) -> dict[str, str]:
@@ -822,8 +840,10 @@ def _run_unix(
     venv_root = os.path.normpath(os.path.join(rf_dir, venv_root_rel)) if rf_dir else ""
     py_exe_path = os.path.join(rf_dir, py_bin_rel) if rf_dir else (resolver.resolve(py_bin_rel) or "")
 
-    # Detect runtime-recreated venvs both from launch_info and from rules_python's
-    # `actual:<path>` stub file (covers per-target config_settings overrides).
+    # Detect runtime-recreated venvs from launch_info, rules_python's
+    # `actual:<path>` stub file, or a missing/non-executable venv interpreter
+    # (which rules_python 2.x produces under per-target
+    # `venvs_use_declare_symlink = "no"`).
     need_recreate = kv.get("recreate_venv_at_runtime") == "1"
     actual_spec = kv.get("python_binary_actual", "")
     if py_exe_path:
@@ -831,6 +851,8 @@ def _run_unix(
         if stub_actual is not None:
             need_recreate = True
             actual_spec = stub_actual
+    if venv_root and (not py_exe_path or not os.access(py_exe_path, os.X_OK)):
+        need_recreate = True
 
     override_py: str | None = None
     if need_recreate:
@@ -868,25 +890,80 @@ def _run_unix(
         _snapshot_dir_rec(venv_root, venv_root_real, "", plan.sp_rel, py_basename, saved)
     else:
         # Manifest-only Unix run (`--noenable_runfiles`): seed pyvenv.cfg,
-        # site init files, and interpreter from manifest.
+        # site init files, any non-pycross venv entries from the manifest,
+        # and interpreter from manifest.
         py_resolved = override_py or _resolve_actual_python(actual_spec, py_bin_rel, resolver)
         saved.append(_SavedEntry("pyvenv.cfg", is_symlink=False, force_overwrite=True, file_data=b""))
         _override_saved_python_symlink(saved, py_basename, py_resolved)
+        seeded_rels = {"pyvenv.cfg", f"bin/{py_basename}"}
         for fname in ("bazel.pth", "_bazel_site_init.py"):
             src_f = _find_site_init_file(resolver, venv_root_rel, plan.sp_rel, fname)
             if src_f is not None:
+                rel = f"{plan.sp_rel}/{fname}"
+                seeded_rels.add(rel)
                 with open(src_f, "rb") as f:
                     saved.append(
                         _SavedEntry(
-                            f"{plan.sp_rel}/{fname}",
+                            rel,
                             is_symlink=False,
                             force_overwrite=True,
                             file_data=f.read(),
                         )
                     )
+        if resolver.manifest:
+            prefix = venv_root_rel.rstrip("/") + "/"
+            for key, target_path in resolver.manifest.items():
+                if not key.startswith(prefix) or not target_path:
+                    continue
+                rel = key[len(prefix) :]
+                if not rel or rel in seeded_rels or rel.startswith("_materialized/"):
+                    continue
+                resolved_target = target_path
+                if os.path.islink(target_path) and not os.path.exists(target_path):
+                    raw_link = os.readlink(target_path)
+                    if not os.path.isabs(raw_link):
+                        key_dir = os.path.dirname(key)
+                        norm_rf = os.path.normpath(os.path.join(key_dir, raw_link)).replace("\\", "/")
+                        cand = resolver.resolve(norm_rf)
+                        if cand is not None:
+                            resolved_target = cand
+                seeded_rels.add(rel)
+                saved.append(
+                    _SavedEntry(
+                        rel,
+                        is_symlink=True,
+                        force_overwrite=False,
+                        link_target=resolved_target,
+                    )
+                )
+
+    for venv_rel, target_rel in _parse_runtime_venv_symlinks(kv):
+        if any(e.rel_path == venv_rel for e in saved):
+            continue
+        target_path = resolver.resolve(target_rel)
+        if target_path is not None:
+            saved.append(
+                _SavedEntry(
+                    venv_rel,
+                    is_symlink=True,
+                    force_overwrite=False,
+                    link_target=target_path,
+                )
+            )
+
+    if not any(e.rel_path == "pyvenv.cfg" for e in saved):
+        saved.append(_SavedEntry("pyvenv.cfg", is_symlink=False, force_overwrite=True, file_data=b""))
 
     if override_py:
         _override_saved_python_symlink(saved, py_basename, override_py)
+    else:
+        py_rel = f"bin/{py_basename}"
+        has_valid_py = any(
+            e.rel_path == py_rel and (e.is_symlink or not e.file_data.startswith(b"actual:")) for e in saved
+        )
+        if not has_valid_py:
+            py_resolved = _resolve_actual_python(actual_spec, py_bin_rel, resolver)
+            _override_saved_python_symlink(saved, py_basename, py_resolved)
     saved.sort(key=lambda e: e.rel_path)
 
     with open(stage2_full, "rb") as f:
@@ -1063,6 +1140,7 @@ def _populate_venv(
     roots: list[str],
     dirs: list[str],
     links: list[tuple[str, int, str]],
+    runtime_venv_symlinks: list[tuple[str, str]] | tuple[tuple[str, str], ...] = (),
 ) -> str:
     import shutil
 
@@ -1077,6 +1155,10 @@ def _populate_venv(
         if src is None:
             raise RuntimeError(f"Missing runfile for venv link: {roots[idx]}/{target_rel}")
         _link_or_copy(src, os.path.join(dest_str, *link_rel.split("/")))
+    for venv_rel, target_rel in runtime_venv_symlinks:
+        src = resolver.resolve(target_rel)
+        if src is not None:
+            _link_or_copy(src, os.path.join(dest_str, *venv_rel.split("/")))
 
     # Write PEP 405 pyvenv.cfg with `home = <actual_py_dir>` so a copied
     # python.exe (when symlinks aren't available on Windows) still locates stdlib.
@@ -1167,6 +1249,7 @@ def _run_windows(
             roots=plan.roots,
             dirs=plan.dirs,
             links=plan.links,
+            runtime_venv_symlinks=_parse_runtime_venv_symlinks(kv),
         )
         stage2_rewritten = _rewrite_stage2_bootstrap(stage2_full, tmp_dir, plan.sp_rel)
         return subprocess.call([mat_py, *interp_args, stage2_rewritten, *user_args])

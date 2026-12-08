@@ -17,11 +17,22 @@ load("@rules_python//python:py_runtime_info.bzl", "PyRuntimeInfo")
 load("@rules_python//python/api:api.bzl", "py_common")
 load(":providers.bzl", "PycrossExtractedWheelInfo", "PycrossPackageInfo")
 load(":py_executable_attrs.bzl", "py_binary_attr_schema", "py_test_attr_schema_test")
+load(
+    ":py_executable_common.bzl",
+    "AUTODETECTING_SENTINEL",
+    "BACKEND_DATA_KIND",
+    "build_launch_info_lines",
+    "build_unix_wrapper_script",
+    "encode_target_suffix",
+    "is_pycross_wheel_symlink",
+    "register_venv_plan_actions",
+    "runfiles_root_path",
+)
 load(":py_providers.bzl", "PY_COMMON_ATTRS", "merge_py_providers")
 
 _PYTHON_TOOLCHAIN_TYPE = Label("@rules_python//python:toolchain_type")
 _BOOTSTRAP_IMPL_LABEL = Label("@rules_python//python/config_settings:bootstrap_impl")
-_AUTODETECTING_SENTINEL = "/_magic_pyruntime_sentinel_do_not_use"
+_VENVS_USE_DECLARE_SYMLINK_LABEL = Label("@rules_python//python/config_settings:venvs_use_declare_symlink")
 
 _PycrossVenvManifestsInfo = provider(
     doc = "Transitive per-wheel venv manifests collected across a target's dependency graph.",
@@ -29,213 +40,6 @@ _PycrossVenvManifestsInfo = provider(
         "entries": "depset[struct]: Structs with (manifest, root, package, version).",
     },
 )
-
-def _runfiles_root_path(workspace_name, short_path):
-    """Converts a File.short_path into a runfiles-root-relative POSIX path."""
-    if short_path.startswith("../"):
-        return short_path[3:]
-    return paths.join(workspace_name, short_path)
-
-def _encode_target_suffix(name):
-    """Encodes a target name into a collision-free suffix for internal helper targets."""
-    return name.replace("_", "__").replace("/", "_s_")
-
-def _sh_quote(value):
-    """Single-quotes a string safely for POSIX sh."""
-    return "'" + value.replace("'", "'\"'\"'") + "'"
-
-def _build_unix_wrapper_script(
-        *,
-        vp,
-        venv_plan_rf,
-        recreate_venv_at_runtime,
-        launcher_py_rf,
-        launch_info_rf,
-        interpreter_args):
-    """Builds a minimal POSIX sh stage-1 wrapper around `venv_launcher.py`."""
-    quoted_interp = (
-        " " + " ".join([_sh_quote(a) for a in interpreter_args]) if interpreter_args else ""
-    )
-
-    lines = [
-        "#!/bin/sh",
-        "set -eu",
-        "",
-        'SELF="$0"',
-        'case "$SELF" in',
-        "  */*) ;;",
-        '  *) SELF="$(command -v -- "$SELF" 2>/dev/null || printf \'%s\' "$SELF")" ;;',
-        "esac",
-        "",
-        "STAGE2_RF=" + _sh_quote(vp.stage2_rf),
-        "VENV_ROOT_RF=" + _sh_quote(vp.venv_root_rf),
-        "PY_BIN_RF=" + _sh_quote(vp.python_binary_rf),
-        "VENV_PLAN_RF=" + _sh_quote(venv_plan_rf),
-        "LAUNCHER_RF=" + _sh_quote(launcher_py_rf),
-        "LAUNCH_INFO_RF=" + _sh_quote(launch_info_rf),
-        "",
-        "_manifest_lookup() {",
-        "  while IFS=' ' read -r _k _v; do",
-        '    if [ "$_k" = "$2" ]; then',
-        '      printf \'%s\\n\' "$_v"',
-        "      return 0",
-        "    fi",
-        '  done < "$1"',
-        "  return 1",
-        "}",
-        "",
-        "_find_rf_from_path() {",
-        '  _p="$1"',
-        '  if [ -f "${_p}.runfiles/${STAGE2_RF}" ]; then',
-        '    RF="${_p}.runfiles"',
-        "    return 0",
-        "  fi",
-        '  _d="$(dirname -- "$_p")"',
-        '  while [ -n "$_d" ] && [ "$_d" != "/" ] && [ "$_d" != "." ]; do',
-        '    case "$_d" in',
-        "      *.runfiles)",
-        '        if [ -f "${_d}/${STAGE2_RF}" ]; then',
-        '          RF="$_d"',
-        "          return 0",
-        "        fi",
-        "        ;;",
-        "    esac",
-        '    _parent="$(dirname -- "$_d")"',
-        '    [ "$_parent" = "$_d" ] && break',
-        '    _d="$_parent"',
-        "  done",
-        "  return 1",
-        "}",
-        "",
-        'RF=""',
-        'REAL_SELF="$SELF"',
-        'if ! _find_rf_from_path "$SELF"; then',
-        '  if [ -n "${RUNFILES_DIR:-}" ] && [ -f "${RUNFILES_DIR}/${STAGE2_RF}" ]; then',
-        '    RF="${RUNFILES_DIR}"',
-        '  elif [ -n "${TEST_SRCDIR:-}" ] && [ -f "${TEST_SRCDIR}/${STAGE2_RF}" ]; then',
-        '    RF="${TEST_SRCDIR}"',
-        "  fi",
-        "fi",
-        'if [ -z "$RF" ] && [ -L "$REAL_SELF" ]; then',
-        "  _hops=0",
-        '  while [ -L "$REAL_SELF" ] && [ "$_hops" -lt 16 ]; do',
-        '    _link="$(readlink "$REAL_SELF" 2>/dev/null || true)"',
-        '    [ -z "$_link" ] && break',
-        '    case "$_link" in',
-        '      /*) REAL_SELF="$_link" ;;',
-        '      *) REAL_SELF="$(dirname -- "$REAL_SELF")/$_link" ;;',
-        "    esac",
-        "    _hops=$((_hops + 1))",
-        "  done",
-        '  _find_rf_from_path "$REAL_SELF" || true',
-        "fi",
-        'if [ -z "$RF" ] && [ -n "${RUNFILES_MANIFEST_FILE:-}" ]; then',
-        '  case "${RUNFILES_MANIFEST_FILE}" in',
-        "    *.runfiles_manifest)",
-        '      _cand="${RUNFILES_MANIFEST_FILE%_manifest}"',
-        '      [ -f "${_cand}/${STAGE2_RF}" ] && RF="$_cand"',
-        "      ;;",
-        "    *.runfiles/MANIFEST)",
-        '      _cand="${RUNFILES_MANIFEST_FILE%/MANIFEST}"',
-        '      [ -f "${_cand}/${STAGE2_RF}" ] && RF="$_cand"',
-        "      ;;",
-        "  esac",
-        "fi",
-        'if [ -n "$RF" ]; then',
-        '  RF="$(CDPATH= cd -- "$RF" && pwd -P)"',
-        "fi",
-        "",
-        'LAUNCH_INFO="${SELF}.launch_info"',
-        'if [ ! -f "$LAUNCH_INFO" ] && [ -f "${REAL_SELF}.launch_info" ]; then',
-        '  LAUNCH_INFO="${REAL_SELF}.launch_info"',
-        'elif [ ! -f "$LAUNCH_INFO" ] && [ -n "$RF" ] && [ -f "${RF}/${LAUNCH_INFO_RF}" ]; then',
-        '  LAUNCH_INFO="${RF}/${LAUNCH_INFO_RF}"',
-        "fi",
-        "",
-    ]
-
-    if not venv_plan_rf and not recreate_venv_at_runtime:
-        lines.extend([
-            "# Fast path: zero-wheel target with ready build-time venv (no extra Python spawn).",
-            'if [ -n "$RF" ] && [ -z "${RULES_PYTHON_ADDITIONAL_INTERPRETER_ARGS:-}" ] && [ -x "${RF}/${PY_BIN_RF}" ]; then',
-            '  export RUNFILES_DIR="$RF"',
-            "  unset RUNFILES_MANIFEST_FILE || true",
-            '  export PYTHONSAFEPATH="${PYTHONSAFEPATH-1}"',
-            '  if [ -n "${PYCROSS_VENV_PLAN_DEBUG:-}${RULES_PYTHON_VENV_PLAN_DEBUG:-}${RULES_PYTHON_BOOTSTRAP_VERBOSE:-}" ]; then',
-            '    printf \'venv_launcher: direct exe=%s\\n\' "${RF}/${PY_BIN_RF}" >&2',
-            "  fi",
-            '  exec "${RF}/${PY_BIN_RF}"' + quoted_interp + ' "${RF}/${STAGE2_RF}" ${1+"$@"}',
-            "fi",
-            "",
-        ])
-    elif venv_plan_rf and not recreate_venv_at_runtime:
-        lines.extend([
-            "# Fast path: pre-baked venv (e.g. OCI python_venv_symlinks_tar; zero launcher spawn).",
-            'if [ -n "$RF" ] && [ -z "${RULES_PYTHON_ADDITIONAL_INTERPRETER_ARGS:-}" ] && [ -f "${RF}/${VENV_PLAN_RF}" ] && [ -x "${RF}/${PY_BIN_RF}" ]; then',
-            '  _plan_hash=""',
-            "  while IFS= read -r _line; do",
-            '    case "$_line" in',
-            '      "H "*) _plan_hash="${_line#H }"; break ;;',
-            "    esac",
-            '  done < "${RF}/${VENV_PLAN_RF}"',
-            '  if [ -n "$_plan_hash" ] && [ -f "${RF}/${VENV_ROOT_RF}/.venv_plan_${_plan_hash}" ]; then',
-            '    export RUNFILES_DIR="$RF"',
-            "    unset RUNFILES_MANIFEST_FILE || true",
-            '    export PYTHONSAFEPATH="${PYTHONSAFEPATH-1}"',
-            '    if [ -n "${PYCROSS_VENV_PLAN_DEBUG:-}${RULES_PYTHON_VENV_PLAN_DEBUG:-}${RULES_PYTHON_BOOTSTRAP_VERBOSE:-}" ]; then',
-            '      printf \'venv_launcher: baked hash=%s venv=%s\\n\' "$_plan_hash" "${RF}/${VENV_ROOT_RF}" >&2',
-            "    fi",
-            '    exec "${RF}/${PY_BIN_RF}"' + quoted_interp + ' "${RF}/${STAGE2_RF}" ${1+"$@"}',
-            "  fi",
-            "fi",
-            "",
-        ])
-
-    lines.extend([
-        'LAUNCHER=""',
-        'PY_EXE=""',
-        'if [ -n "$RF" ]; then',
-        '  export RUNFILES_DIR="$RF"',
-        "  unset RUNFILES_MANIFEST_FILE || true",
-        '  LAUNCHER="${RF}/${LAUNCHER_RF}"',
-    ])
-    if vp.interpreter_is_runfile:
-        lines.append('  PY_EXE="${RF}/"' + _sh_quote(vp.python_binary_actual))
-    else:
-        lines.append("  PY_EXE=" + _sh_quote(vp.python_binary_actual))
-    lines.extend([
-        "else",
-        '  MF=""',
-        '  for _cand in "${SELF}.runfiles_manifest" "${REAL_SELF}.runfiles_manifest" "${RUNFILES_MANIFEST_FILE:-}" "${SELF}.runfiles/MANIFEST"; do',
-        '    if [ -n "$_cand" ] && [ -f "$_cand" ] && _manifest_lookup "$_cand" "$STAGE2_RF" >/dev/null; then',
-        '      MF="$_cand"',
-        "      break",
-        "    fi",
-        "  done",
-        '  if [ -z "$MF" ]; then',
-        '    printf \'venv_launcher: unable to locate runfiles containing %s\\n\' "$STAGE2_RF" >&2',
-        "    exit 1",
-        "  fi",
-        '  export RUNFILES_MANIFEST_FILE="$MF"',
-        "  unset RUNFILES_DIR || true",
-        '  LAUNCHER="$(_manifest_lookup "$MF" "$LAUNCHER_RF")"',
-        '  if [ ! -f "$LAUNCH_INFO" ]; then',
-        '    LAUNCH_INFO="$(_manifest_lookup "$MF" "$LAUNCH_INFO_RF")"',
-        "  fi",
-    ])
-    if vp.interpreter_is_runfile:
-        lines.append(
-            '  PY_EXE="$(_manifest_lookup "$MF" ' + _sh_quote(vp.python_binary_actual) + ')"',
-        )
-    else:
-        lines.append("  PY_EXE=" + _sh_quote(vp.python_binary_actual))
-    lines.extend([
-        "fi",
-        "",
-        'exec "$PY_EXE" -I -S "$LAUNCHER" "$LAUNCH_INFO" ${1+"$@"}',
-        "",
-    ])
-    return "\n".join(lines)
 
 def _collect_venv_manifests_aspect_impl(target, ctx):
     # If this target is already a `_pycross_strip_wheel_imports` barrier,
@@ -277,7 +81,7 @@ def _collect_venv_manifests_aspect_impl(target, ctx):
             pkg_info = target[PycrossPackageInfo] if PycrossPackageInfo in target else None
             direct.append(struct(
                 manifest = manifest,
-                root = _runfiles_root_path(ctx.workspace_name, extracted.site_packages.short_path),
+                root = runfiles_root_path(ctx.workspace_name, extracted.site_packages.short_path),
                 package = pkg_info.package_name if pkg_info else "",
                 version = pkg_info.package_version if pkg_info else "",
             ))
@@ -292,21 +96,6 @@ _collect_venv_manifests_aspect = aspect(
     implementation = _collect_venv_manifests_aspect_impl,
     attr_aspects = ["deps", "actual"],
 )
-
-def _is_pycross_wheel_symlink(sym, wheel_roots):
-    """Returns True if a VenvSymlinkEntry points inside one of the collected pycross wheels."""
-    ltp = getattr(sym, "link_to_path", None)
-    if not ltp:
-        return False
-    if ltp in wheel_roots:
-        return True
-    parts = ltp.split("/")
-    prefix = ""
-    for i in range(len(parts) - 1):
-        prefix = parts[i] if i == 0 else prefix + "/" + parts[i]
-        if prefix in wheel_roots:
-            return True
-    return False
 
 def _pycross_strip_wheel_imports_impl(ctx):
     """Strips pycross wheel `imports` and `venv_symlinks` from `PyInfo` without a transition.
@@ -333,6 +122,23 @@ def _pycross_strip_wheel_imports_impl(ctx):
     )
     raw_py = merged.py_info
 
+    # Also merge any pycross manifest entries carried via PyInfo.backend_data
+    # (for example, when forwarded by a custom Starlark rule whose dependency
+    # attribute is not traversed by `_collect_venv_manifests_aspect`).
+    raw_backend_data = getattr(raw_py, "backend_data", None)
+    backend_manifests = []
+    if raw_backend_data != None:
+        seen_keys = {(e.root, e.manifest.path): True for e in manifest_list}
+        for entry in raw_backend_data.to_list():
+            if entry.kind == BACKEND_DATA_KIND:
+                key = (entry.data.root, entry.data.manifest.path)
+                if key not in seen_keys:
+                    seen_keys[key] = True
+                    backend_manifests.append(entry.data)
+    if backend_manifests:
+        manifests = depset(direct = backend_manifests, transitive = [manifests], order = "preorder")
+        manifest_list = manifests.to_list()
+
     if manifest_list:
         wheel_roots = {e.root: True for e in manifest_list}
         wheel_site_packages = {paths.join(e.root, "site-packages"): True for e in manifest_list}
@@ -345,7 +151,7 @@ def _pycross_strip_wheel_imports_impl(ctx):
         kept_symlinks = [
             sym
             for sym in getattr(raw_py, "venv_symlinks", depset()).to_list()
-            if not _is_pycross_wheel_symlink(sym, wheel_roots)
+            if not is_pycross_wheel_symlink(sym, wheel_roots)
         ]
 
         api = py_common.get(ctx)
@@ -364,6 +170,18 @@ def _pycross_strip_wheel_imports_impl(ctx):
         builder.imports.add(kept_imports)
         if kept_symlinks:
             builder.venv_symlinks.add(kept_symlinks)
+
+        # Preserve any non-pycross backend_data entries while dropping rules_pycross
+        # manifest entries so the inner py_binary never double-runs the executable
+        # backend hook when both pycross_py_binary and the backend toolchain are used.
+        if raw_backend_data != None and hasattr(builder, "backend_data"):
+            kept_backend_data = [
+                entry
+                for entry in raw_backend_data.to_list()
+                if entry.kind != BACKEND_DATA_KIND
+            ]
+            if kept_backend_data:
+                builder.backend_data.add(kept_backend_data)
         builder.set_has_py2_only_sources(raw_py.has_py2_only_sources)
         builder.set_has_py3_only_sources(raw_py.has_py3_only_sources)
         builder.set_uses_shared_libraries(raw_py.uses_shared_libraries)
@@ -422,10 +240,10 @@ def _resolve_venv_paths(ctx, actual, runtime, is_windows):
 
     stage2_file = getattr(exec_info, "stage2_bootstrap", None)
     if stage2_file != None:
-        stage2_rf = _runfiles_root_path(ctx.workspace_name, stage2_file.short_path)
+        stage2_rf = runfiles_root_path(ctx.workspace_name, stage2_file.short_path)
     else:
         inner_exe = actual[DefaultInfo].files_to_run.executable
-        inner_exe_rf = _runfiles_root_path(ctx.workspace_name, inner_exe.short_path)
+        inner_exe_rf = runfiles_root_path(ctx.workspace_name, inner_exe.short_path)
         inner_base = (
             inner_exe.basename[:-4] if (is_windows and inner_exe.basename.endswith(".exe")) else inner_exe.basename
         )
@@ -436,7 +254,7 @@ def _resolve_venv_paths(ctx, actual, runtime, is_windows):
 
     interpreter_is_runfile = False
     if runtime and runtime.interpreter:
-        python_binary_actual = _runfiles_root_path(
+        python_binary_actual = runfiles_root_path(
             ctx.workspace_name,
             runtime.interpreter.short_path,
         )
@@ -444,7 +262,7 @@ def _resolve_venv_paths(ctx, actual, runtime, is_windows):
     elif (
         runtime and
         runtime.interpreter_path and
-        runtime.interpreter_path != _AUTODETECTING_SENTINEL
+        runtime.interpreter_path != AUTODETECTING_SENTINEL
     ):
         python_binary_actual = runtime.interpreter_path
     else:
@@ -457,7 +275,7 @@ def _resolve_venv_paths(ctx, actual, runtime, is_windows):
 
     venv_py_file = getattr(exec_info, "venv_python_exe", None)
     if venv_py_file != None:
-        python_binary_rf = _runfiles_root_path(ctx.workspace_name, venv_py_file.short_path)
+        python_binary_rf = runfiles_root_path(ctx.workspace_name, venv_py_file.short_path)
         venv_root_rf = paths.dirname(paths.dirname(python_binary_rf))
     else:
         inner_repo = actual.label.workspace_name or ctx.workspace_name
@@ -495,8 +313,26 @@ def _pycross_py_executable_impl(ctx):
     venvs_use_declare_symlink = (
         ctx.attr._venvs_use_declare_symlink[BuildSettingInfo].value == "yes"
     )
+    exec_info = actual[PyExecutableInfo]
+    interp_symlinks = getattr(exec_info, "venv_interpreter_symlinks", None)
+    has_runtime_interp_symlinks = bool(interp_symlinks and interp_symlinks.to_list())
+    venv_interp_rf = getattr(exec_info, "venv_interpreter_runfiles", None)
+    missing_venv_interp_rf = (
+        venv_interp_rf != None and
+        not venv_interp_rf.files.to_list() and
+        not venv_interp_rf.symlinks.to_list() and
+        not venv_interp_rf.root_symlinks.to_list()
+    )
+    venv_py_file = getattr(exec_info, "venv_python_exe", None)
+    venv_py_is_stub = venv_py_file != None and not getattr(venv_py_file, "is_symlink", True)
     recreate_venv_at_runtime = (
-        is_windows or not supports_build_time_venv or not venvs_use_declare_symlink
+        is_windows or
+        not supports_build_time_venv or
+        not venvs_use_declare_symlink or
+        ctx.attr.force_recreate_venv or
+        has_runtime_interp_symlinks or
+        missing_venv_interp_rf or
+        venv_py_is_stub
     )
 
     manifest_entries = (
@@ -506,75 +342,36 @@ def _pycross_py_executable_impl(ctx):
     venv_plan = None
     venv_symlinks_tar = None
     if manifest_entries:
-        suffix = _encode_target_suffix(ctx.label.name)
+        suffix = encode_target_suffix(ctx.label.name)
         venv_plan = ctx.actions.declare_file("_pycross_plan_{}.venv_plan.txt".format(suffix))
         venv_symlinks_tar = ctx.actions.declare_file("_pycross_plan_{}.venv_symlinks.tar".format(suffix))
 
         split_mode = (
             ctx.attr.split_mode if ctx.attr.split_mode != "auto" else ctx.attr._venv_split_mode[BuildSettingInfo].value
         )
-
-        plan_args = ctx.actions.args()
-        plan_args.use_param_file("--params-file=%s", use_always = True)
-        plan_args.set_param_file_format("multiline")
-        plan_args.add("--site-packages-rel", vp.site_packages_rel)
-        plan_args.add("--bin-dir", vp.bin_dir)
-        plan_args.add("--include-dir", vp.include_dir)
-        plan_args.add("--venv-runfiles-root", vp.venv_root_rf)
-        plan_args.add("--split-mode", split_mode)
-        plan_args.add("--plan-output", venv_plan)
-
-        manifest_inputs = []
-        for entry in manifest_entries:
-            manifest_inputs.append(entry.manifest)
-            plan_args.add(
-                "--entry={}|{}|{}|{}".format(
-                    entry.root,
-                    entry.package,
-                    entry.version,
-                    entry.manifest.path,
-                ),
-            )
-
-        ctx.actions.run(
-            executable = ctx.executable._planner,
-            arguments = [plan_args],
-            inputs = depset(manifest_inputs),
-            outputs = [venv_plan],
-            mnemonic = "PycrossMakeVenvPlan",
-            progress_message = "Planning venv symlinks for %{label}",
-        )
-
-        tar_args = ctx.actions.args()
-        tar_args.add("--from-plan", venv_plan)
-        tar_args.add("--venv-runfiles-root", vp.venv_root_rf)
-        tar_args.add("--tar-output", venv_symlinks_tar)
-        ctx.actions.run(
-            executable = ctx.executable._planner,
-            arguments = [tar_args],
-            inputs = depset([venv_plan]),
-            outputs = [venv_symlinks_tar],
-            mnemonic = "PycrossMakeVenvTar",
-            progress_message = "Building venv symlinks tar for %{label}",
+        register_venv_plan_actions(
+            ctx,
+            manifest_entries = manifest_entries,
+            vp = vp,
+            split_mode = split_mode,
+            venv_plan = venv_plan,
+            venv_symlinks_tar = venv_symlinks_tar,
+            planner_executable = ctx.executable._planner,
         )
 
     venv_plan_rf = (
-        _runfiles_root_path(ctx.workspace_name, venv_plan.short_path) if venv_plan else ""
+        runfiles_root_path(ctx.workspace_name, venv_plan.short_path) if venv_plan else ""
     )
 
-    launch_lines = [
-        "workspace_name={}".format(ctx.workspace_name),
-        "target={}".format(ctx.label),
-        "stage2_bootstrap={}".format(vp.stage2_rf),
-        "python_binary={}".format(vp.python_binary_rf),
-        "python_binary_actual={}".format(vp.python_binary_actual),
-        "venv_root={}".format(vp.venv_root_rf),
-        "venv_rel_site_packages={}".format(vp.site_packages_rel),
-        "venv_plan={}".format(venv_plan_rf),
-        "recreate_venv_at_runtime={}".format("1" if recreate_venv_at_runtime else "0"),
-    ]
-    for arg in ctx.attr.interpreter_args:
-        launch_lines.append("interpreter_arg={}".format(arg))
+    app_symlinks = getattr(exec_info, "venv_app_symlinks", None)
+    launch_lines = build_launch_info_lines(
+        ctx,
+        vp = vp,
+        venv_plan_rf = venv_plan_rf,
+        recreate_venv_at_runtime = recreate_venv_at_runtime,
+        interpreter_args = ctx.attr.interpreter_args,
+        runtime_venv_symlinks = app_symlinks.to_list() if app_symlinks != None else (),
+    )
 
     extra_files = [venv_plan] if venv_plan else []
     if is_windows:
@@ -585,7 +382,7 @@ def _pycross_py_executable_impl(ctx):
         )
         ctx.actions.write(launch_info_file, "\n".join(launch_lines) + "\n")
         launcher_py = ctx.files._launcher[0]
-        launcher_py_rf = _runfiles_root_path(ctx.workspace_name, launcher_py.short_path)
+        launcher_py_rf = runfiles_root_path(ctx.workspace_name, launcher_py.short_path)
         launcher_py_win = launcher_py_rf.replace("/", "\\")
 
         bat_lines = [
@@ -656,9 +453,9 @@ def _pycross_py_executable_impl(ctx):
         )
         ctx.actions.write(launch_info_file, "\n".join(launch_lines) + "\n")
         launcher_py = ctx.files._launcher[0]
-        launcher_py_rf = _runfiles_root_path(ctx.workspace_name, launcher_py.short_path)
-        launch_info_rf = _runfiles_root_path(ctx.workspace_name, launch_info_file.short_path)
-        sh_content = _build_unix_wrapper_script(
+        launcher_py_rf = runfiles_root_path(ctx.workspace_name, launcher_py.short_path)
+        launch_info_rf = runfiles_root_path(ctx.workspace_name, launch_info_file.short_path)
+        sh_content = build_unix_wrapper_script(
             vp = vp,
             venv_plan_rf = venv_plan_rf,
             recreate_venv_at_runtime = recreate_venv_at_runtime,
@@ -745,6 +542,10 @@ _COMMON_WRAPPER_ATTRS = {
     ),
     "env_inherit": attr.string_list(
         doc = "Additional environment variable names inherited from the outer environment.",
+    ),
+    "force_recreate_venv": attr.bool(
+        default = False,
+        doc = "Internal: set when per-target config_settings disable build-time venv symlinks.",
     ),
     "interpreter_args": attr.string_list(
         doc = "Interpreter flags forwarded to Python before the stage-2 bootstrap.",
@@ -898,9 +699,14 @@ def _pycross_py_executable_macro_impl(name, visibility, *, is_test, **kwargs):
     if not inner_kwargs.get("main") and not inner_kwargs.get("main_module"):
         inner_kwargs["main"] = _infer_main(name, inner_kwargs.get("srcs", []))
 
-    inner_kwargs["config_settings"] = _merge_bootstrap_script_config(
+    merged_config_settings = _merge_bootstrap_script_config(
         inner_kwargs.get("config_settings"),
     )
+    inner_kwargs["config_settings"] = merged_config_settings
+    for k, v in merged_config_settings.items():
+        k_label = native.package_relative_label(k) if type(k) == "string" else k
+        if k_label == _VENVS_USE_DECLARE_SYMLINK_LABEL and v == "no":
+            outer_kwargs["force_recreate_venv"] = True
 
     if is_test and "stamp" not in inner_kwargs:
         inner_kwargs["stamp"] = 0
