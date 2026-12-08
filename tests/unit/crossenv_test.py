@@ -250,9 +250,6 @@ class BuildEnvTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             env_dir = root / "env"
-            sdist_dir = root / "sdist"
-            sdist_dir.mkdir()
-            (sdist_dir / "sdist_mod.py").write_text("VALUE = 'from_sdist'\n")
 
             target_vars = dict(sysconfig.get_config_vars())
             target_vars["HOST_GNU_TYPE"] = "aarch64-unknown-linux-gnu"
@@ -262,7 +259,6 @@ class BuildEnvTest(unittest.TestCase):
                 env_dir=str(env_dir),
                 target_python_exe=sys.executable,
                 sysconfig_vars=target_vars,
-                extra_pythonpaths=[str(sdist_dir)],
             )
 
             pyver = "python" + sysconfig.get_config_var("py_version_short")
@@ -279,14 +275,13 @@ class BuildEnvTest(unittest.TestCase):
 
             (site_dir / "site_mod.py").write_text("VALUE = 'from_site'\n")
             probe_code = (
-                "import json, os, subprocess, sys, sysconfig, site_mod, sdist_mod; "
+                "import json, os, subprocess, sys, sysconfig, site_mod; "
                 "nested = subprocess.check_output("
                 "[sys.executable, '-c', 'import os; print(os.environ.get(\"PYTHONPATH\", \"\"))'], text=True).strip(); "
                 "print(json.dumps({"
                 "'name': sysconfig._get_sysconfigdata_name(), "
                 "'marker': sysconfig.get_config_var('CUSTOM_MARKER'), "
                 "'site': site_mod.VALUE, "
-                "'sdist': sdist_mod.VALUE, "
                 "'pp': os.environ.get('PYTHONPATH', ''), "
                 "'nested_pp': nested"
                 "}))"
@@ -303,8 +298,7 @@ class BuildEnvTest(unittest.TestCase):
                     self.assertEqual(data["name"], "_sysconfigdata_pycross")
                     self.assertEqual(data["marker"], "updated")
                     self.assertEqual(data["site"], "from_site")
-                    self.assertEqual(data["sdist"], "from_sdist")
-                    expected_pp = os.pathsep.join([str(site_dir), str(sdist_dir)])
+                    expected_pp = str(site_dir)
                     self.assertEqual(data["pp"], expected_pp)
                     self.assertEqual(data["nested_pp"], expected_pp)
 

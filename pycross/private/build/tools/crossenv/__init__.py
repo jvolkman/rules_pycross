@@ -15,7 +15,6 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
-from typing import Sequence
 
 from pycross.private.build.tools.crossenv import utils
 
@@ -245,7 +244,6 @@ def build_env(
     env_dir: str,
     target_python_exe: str,
     sysconfig_vars: Dict[str, Any],
-    extra_pythonpaths: Sequence[str] = (),
 ) -> Path:
     pyver = "python" + sysconfig.get_config_var("py_version_short")
     env_path = Path(env_dir)
@@ -280,11 +278,6 @@ def build_env(
 
     disable_frozen_modules = sys.version_info >= (3, 11)
 
-    pythonpaths: List[str] = []
-    for path_entry in (str(site_path), *extra_pythonpaths):
-        if path_entry and path_entry not in pythonpaths:
-            pythonpaths.append(path_entry)
-
     tmpl = utils.TemplateContext()
     tmpl.update(context.__dict__)
     tmpl.update(
@@ -292,7 +285,7 @@ def build_env(
             "stdlib": stdlib,
             "dynload": dynload,
             "disable_frozen_modules": disable_frozen_modules,
-            "extra_pythonpaths": pythonpaths,
+            "site_path": str(site_path),
         }
     )
 
@@ -345,13 +338,6 @@ def main():
         "--target-python",
         help="Path to the target Python interpreter executable.",
     )
-    parser.add_argument(
-        "--extra-pythonpath",
-        action="append",
-        default=[],
-        dest="extra_pythonpaths",
-        help="Additional path to prepend to PYTHONPATH in the crossenv wrapper (after site-packages).",
-    )
 
     args = parser.parse_args()
 
@@ -362,5 +348,4 @@ def main():
         env_dir=args.env_dir,
         target_python_exe=args.target_python,
         sysconfig_vars=sysconfig_vars,
-        extra_pythonpaths=args.extra_pythonpaths,
     )
