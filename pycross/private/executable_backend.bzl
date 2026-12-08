@@ -17,6 +17,7 @@ load(
     "EXECUTABLE_BACKEND_TOOLCHAIN_TYPE",
     "HAS_EXECUTABLE_BACKEND",
     "PyExecutableBackendInfo",
+    "PyExecutableBackendResult",
 )
 load(
     ":py_executable_common.bzl",
@@ -30,64 +31,31 @@ load(
     "register_venv_plan_actions",
 )
 
-def _resolve_vp_from_exec_ctx(exec_ctx):
-    """Builds the shared `vp` path struct directly from `rules_python`'s `exec_ctx`."""
-    venv = exec_ctx.venv
-    runtime = exec_ctx.runtime
-    if exec_ctx.is_windows:
-        site_packages_rel = "Lib/site-packages"
-        bin_dir = "Scripts"
-        include_dir = "Include"
-    else:
-        site_packages_rel = venv.venv_site_packages
-        bin_dir = venv.bin_dir
-        include_dir = venv.include_dir
-
-    stage2_rf = exec_ctx.runfiles_root_path(exec_ctx.stage2_bootstrap.short_path)
-    venv_root_rf = venv.venv_root
-
-    interpreter_is_runfile = False
-    if runtime and runtime.interpreter:
-        python_binary_actual = exec_ctx.runfiles_root_path(runtime.interpreter.short_path)
-        interpreter_is_runfile = True
-    elif (
-        runtime and
-        runtime.interpreter_path and
-        runtime.interpreter_path != AUTODETECTING_SENTINEL
-    ):
-        python_binary_actual = runtime.interpreter_path
-    else:
-        python_binary_actual = exec_ctx.interpreter_path or "python3"
-        interpreter_is_runfile = (
-            not python_binary_actual.startswith("/") and
-            "/" in python_binary_actual and
-            not (len(python_binary_actual) >= 2 and python_binary_actual[1] == ":")
-        )
-
+def _resolve_vp(exec_ctx, venv):
+    """Builds the shared `vp` path struct from `rules_python`'s normalized `exec_ctx` and `venv`."""
+    python_binary_actual = exec_ctx.interpreter_path or "python3"
     if venv.interpreter != None:
         python_binary_rf = exec_ctx.runfiles_root_path(venv.interpreter.short_path)
     else:
-        py_basename = paths.basename(python_binary_actual)
-        python_binary_rf = paths.join(venv_root_rf, bin_dir, py_basename)
+        python_binary_rf = paths.join(
+            venv.root,
+            venv.bin_dir,
+            paths.basename(python_binary_actual),
+        )
 
     return struct(
-        site_packages_rel = site_packages_rel,
-        bin_dir = bin_dir,
-        include_dir = include_dir,
-        stage2_rf = stage2_rf,
-        venv_root_rf = venv_root_rf,
+        site_packages_rel = venv.site_packages_rel,
+        bin_dir = venv.bin_dir,
+        include_dir = venv.include_dir,
+        stage2_rf = exec_ctx.runfiles_root_path(venv.stage2_bootstrap.short_path),
+        venv_root_rf = venv.root,
         python_binary_rf = python_binary_rf,
         python_binary_actual = python_binary_actual,
-        interpreter_is_runfile = interpreter_is_runfile,
+        interpreter_is_runfile = exec_ctx.interpreter_is_runfile,
     )
 
-def _prepare_inputs(ctx, backend, exec_ctx):
-    _ = ctx, backend
-    if (
-        exec_ctx.build_zip_enabled or
-        exec_ctx.runtime == None or
-        not hasattr(exec_ctx.runtime, "stage2_bootstrap_template")
-    ):
+def _create_executable(*, ctx, backend, exec_ctx):
+    if exec_ctx.build_zip_enabled or exec_ctx.is_legacy_runtime:
         return None
 
     manifest_entries = [
@@ -96,33 +64,6 @@ def _prepare_inputs(ctx, backend, exec_ctx):
         if entry.kind == BACKEND_DATA_KIND
     ]
     if not manifest_entries:
-        return None
-
-    wheel_roots = {e.root: True for e in manifest_entries}
-    wheel_site_packages = {paths.join(e.root, "site-packages"): True for e in manifest_entries}
-
-    kept_imports = [
-        imp
-        for imp in exec_ctx.imports.to_list()
-        if imp not in wheel_site_packages
-    ]
-    kept_symlinks = [
-        sym
-        for sym in exec_ctx.venv_symlinks.to_list()
-        if not is_pycross_wheel_symlink(sym, wheel_roots)
-    ]
-
-    return struct(
-        imports = depset(kept_imports),
-        venv_symlinks = depset(kept_symlinks),
-        state = struct(
-            manifest_entries = manifest_entries,
-        ),
-    )
-
-def _prepare_venv(ctx, backend, exec_ctx):
-    state = exec_ctx.state
-    if state == None or exec_ctx.venv == None or exec_ctx.stage2_bootstrap == None:
         return None
 
     exec_runtime = (
@@ -139,6 +80,25 @@ def _prepare_venv(ctx, backend, exec_ctx):
             "toolchain with exec_runtime to run venv_plan_maker.py",
         )
 
+    wheel_roots = {e.root: True for e in manifest_entries}
+    wheel_site_packages = {paths.join(e.root, "site-packages"): True for e in manifest_entries}
+
+    kept_imports = [
+        imp
+        for imp in exec_ctx.imports.to_list()
+        if imp not in wheel_site_packages
+    ]
+    kept_symlinks = [
+        sym
+        for sym in exec_ctx.venv_symlinks.to_list()
+        if not is_pycross_wheel_symlink(sym, wheel_roots)
+    ]
+
+    venv = exec_ctx.create_default_venv(
+        imports = depset(kept_imports),
+        venv_symlinks = depset(kept_symlinks),
+    )
+
     if exec_runtime.interpreter != None:
         planner_executable = exec_runtime.interpreter
         planner_tools = depset([exec_runtime.interpreter], transitive = [exec_runtime.files])
@@ -146,14 +106,14 @@ def _prepare_venv(ctx, backend, exec_ctx):
         planner_executable = exec_runtime.interpreter_path
         planner_tools = depset()
 
-    vp = _resolve_vp_from_exec_ctx(exec_ctx)
+    vp = _resolve_vp(exec_ctx, venv)
     suffix = encode_target_suffix(ctx.label.name)
     venv_plan = ctx.actions.declare_file("_pycross_plan_{}.venv_plan.txt".format(suffix))
     venv_symlinks_tar = ctx.actions.declare_file("_pycross_plan_{}.venv_symlinks.tar".format(suffix))
 
     register_venv_plan_actions(
         ctx,
-        manifest_entries = state.manifest_entries,
+        manifest_entries = manifest_entries,
         vp = vp,
         split_mode = backend.data.split_mode,
         venv_plan = venv_plan,
@@ -164,35 +124,14 @@ def _prepare_venv(ctx, backend, exec_ctx):
         action_toolchain = exec_ctx.exec_tools_toolchain_type,
     )
 
-    return struct(
-        extra_runfiles = ctx.runfiles([venv_plan]),
-        output_groups = {
-            "python_venv_plan": depset([venv_plan]),
-            "python_venv_symlinks_tar": depset([venv_symlinks_tar]),
-        },
-        state = struct(
-            manifest_entries = state.manifest_entries,
-            vp = vp,
-            venv_plan = venv_plan,
-        ),
-    )
-
-def _create_executable(ctx, backend, exec_ctx):
-    state = exec_ctx.state
-    if state == None or exec_ctx.venv == None or exec_ctx.stage2_bootstrap == None:
-        return None
-
-    vp = state.vp
-    venv_plan = state.venv_plan
     venv_plan_rf = exec_ctx.runfiles_root_path(venv_plan.short_path)
     recreate_venv_at_runtime = (
         exec_ctx.is_windows or
-        exec_ctx.venv.recreate_venv_at_runtime or
-        exec_ctx.venv.interpreter == None
+        venv.recreate_at_runtime or
+        venv.interpreter == None
     )
-
     runtime_venv_symlinks = (
-        exec_ctx.venv.lib_symlinks.to_list() if exec_ctx.venv.lib_symlinks != None else ()
+        venv.lib_symlinks.to_list() if venv.lib_symlinks != None else ()
     )
     launch_lines = build_launch_info_lines(
         ctx,
@@ -211,7 +150,12 @@ def _create_executable(ctx, backend, exec_ctx):
     launcher_py = backend.data.launcher_script
     launcher_py_rf = exec_ctx.runfiles_root_path(launcher_py.short_path)
     launch_info_rf = exec_ctx.runfiles_root_path(launch_info_file.short_path)
+    venv_runfiles = ctx.runfiles([venv_plan])
     extra_runfiles = ctx.runfiles([launch_info_file, launcher_py])
+    output_groups = {
+        "python_venv_plan": depset([venv_plan]),
+        "python_venv_symlinks_tar": depset([venv_symlinks_tar]),
+    }
 
     if exec_ctx.is_windows:
         bootstrap_output = ctx.actions.declare_file(
@@ -227,11 +171,12 @@ def _create_executable(ctx, backend, exec_ctx):
             ),
             is_executable = True,
         )
-        return struct(
-            handled = True,
+        return PyExecutableBackendResult(
             bootstrap_output = bootstrap_output,
+            venv_runfiles = venv_runfiles,
             extra_runfiles = extra_runfiles,
             extra_default_outputs = [launch_info_file],
+            output_groups = output_groups,
         )
 
     sh_content = build_unix_wrapper_script(
@@ -247,10 +192,11 @@ def _create_executable(ctx, backend, exec_ctx):
         content = sh_content,
         is_executable = True,
     )
-    return struct(
-        handled = True,
+    return PyExecutableBackendResult(
+        venv_runfiles = venv_runfiles,
         extra_runfiles = extra_runfiles,
         extra_default_outputs = [launch_info_file],
+        output_groups = output_groups,
     )
 
 def _pycross_executable_backend_toolchain_impl(ctx):
@@ -265,8 +211,6 @@ def _pycross_executable_backend_toolchain_impl(ctx):
     return [
         platform_common.ToolchainInfo(
             executable_backend = PyExecutableBackendInfo(
-                prepare_inputs = _prepare_inputs,
-                prepare_venv = _prepare_venv,
                 create_executable = _create_executable,
                 data = struct(
                     launcher_script = ctx.files._launcher[0],

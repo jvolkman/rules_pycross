@@ -161,20 +161,30 @@ def _executable_backend_compat_bzl(has_executable_backend):
 load(
     "@rules_python//python:py_executable_backend_info.bzl",
     _PyExecutableBackendInfo = "PyExecutableBackendInfo",
+    _PyExecutableBackendResult = "PyExecutableBackendResult",
 )
 
 HAS_EXECUTABLE_BACKEND = True
 PyExecutableBackendInfo = _PyExecutableBackendInfo
+PyExecutableBackendResult = _PyExecutableBackendResult
 EXECUTABLE_BACKEND_TOOLCHAIN_TYPE = Label("@rules_python//python:executable_backend_toolchain_type")
 """
     return """\
 HAS_EXECUTABLE_BACKEND = False
 PyExecutableBackendInfo = None
+PyExecutableBackendResult = None
 EXECUTABLE_BACKEND_TOOLCHAIN_TYPE = None
 """
 
 def _pycross_internal_config_repo_impl(rctx):
-    has_executable_backend = bool(getattr(features, "executable_backend", False))
+    backend_symbols = getattr(features, "loadable_symbols", {}).get(
+        "//python:py_executable_backend_info.bzl",
+        (),
+    )
+    has_executable_backend = bool(
+        getattr(features, "executable_backend", False) and
+        "PyExecutableBackendResult" in backend_symbols,
+    )
     compat_deps = '["@rules_python//python:py_executable_backend_info"]' if has_executable_backend else "[]"
     rctx.file("BUILD.bazel", """\
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
