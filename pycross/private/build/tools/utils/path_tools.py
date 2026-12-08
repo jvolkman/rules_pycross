@@ -18,23 +18,36 @@ def _is_python_tool(path: Path) -> bool:
         return False
     if path.suffix == ".py":
         return True
-    if path.suffix == "":
-        try:
-            with open(path, "rb") as f:
-                header = f.read(2)
-                if header == b"#!":
-                    shebang = f.readline().decode("utf-8", "replace")
-                    return "python" in shebang
-        except OSError:
-            pass
+    try:
+        with open(path, "rb") as f:
+            header = f.read(2)
+            if header == b"#!":
+                shebang = f.readline().decode("utf-8", "replace")
+                return "python" in shebang
+    except OSError:
+        pass
     return False
 
 
+def _installed_scripts(ctx: BuildContext) -> list[dict]:
+    """Return the scripts of the wheels installed for the build."""
+    return [
+        {"name": script.name, "path": script}
+        for script_dir in ctx.script_dirs
+        for script in sorted(script_dir.glob("*"))
+        if script.is_file()
+    ]
+
+
 def setup_path_tools(ctx: BuildContext) -> None:
-    """Configure custom PATH directory with symlinked execution tools."""
+    """Configure custom PATH directory with symlinked execution tools.
+
+    PEP 517 requires the scripts of build requirements to be on PATH, so they
+    follow the explicit path tools, which take precedence on a name collision.
+    """
     ctx.tools_dir.mkdir(parents=True, exist_ok=True)
 
-    for tool in ctx.path_tools:
+    for tool in ctx.path_tools + _installed_scripts(ctx):
         name = tool["name"]
         dest_path = ctx.tools_dir / name
 

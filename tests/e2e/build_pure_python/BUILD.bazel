@@ -1,6 +1,7 @@
 # buildifier: disable=bzl-visibility
 load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library")
 load("@rules_python//python:defs.bzl", "py_test")
+load("@uv//_backend:pep517_build.bzl", "pep517_build")
 load("//shared:collect_wheels.bzl", "collect_wheels")
 
 exports_files(["misleading_pkg-0.1.0.tar.gz"])
@@ -43,4 +44,23 @@ py_test(
     name = "test_misleading_layout",
     srcs = ["test_misleading_layout.py"],
     deps = [":misleading_pkg"],
+)
+
+# The backend in this sdist builds the wheel by running `hatchling`, which it
+# finds on PATH. PEP 517 requires the scripts of build requirements to be there.
+pep517_build(
+    name = "script_backend_wheel",
+    build_deps = ["@uv//hatchling:pkg"],
+    sdist = "script_backend_pkg-0.1.0.tar.gz",
+)
+
+pycross_wheel_library(
+    name = "script_backend_pkg",
+    wheel = ":script_backend_wheel",
+)
+
+py_test(
+    name = "test_script_backend",
+    srcs = ["test_script_backend.py"],
+    deps = [":script_backend_pkg"],
 )
