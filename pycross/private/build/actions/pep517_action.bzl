@@ -62,11 +62,12 @@ def collect_py_import_paths(ctx, targets):
         struct(
             paths = list[str],   # deduplicated execroot import paths in stable order
             sources = depset,    # combined PyInfo.transitive_sources
+            script_dirs = list[str],  # execroot bin directories of installed wheels
         )
     """
     py_infos = [dep[PyInfo] for dep in targets if PyInfo in dep]
     if not py_infos:
-        return struct(paths = [], sources = depset())
+        return struct(paths = [], sources = depset(), script_dirs = [])
 
     sources = depset(transitive = [info.transitive_sources for info in py_infos])
     imports = depset(transitive = [info.imports for info in py_infos])
@@ -98,14 +99,16 @@ def collect_py_import_paths(ctx, targets):
 
     # Installed wheels (pycross_wheel_library TreeArtifacts) don't list their site-packages in
     # PyInfo.imports under venvs_site_packages, so add them from the sources as well.
+    script_dirs = []
     for src in source_list:
         if src.is_directory:
+            script_dirs.append(paths.join(src.path, "bin"))
             site_packages = paths.join(src.path, "site-packages")
             if site_packages not in seen_paths:
                 seen_paths[site_packages] = True
                 result_paths.append(site_packages)
 
-    return struct(paths = result_paths, sources = sources)
+    return struct(paths = result_paths, sources = sources, script_dirs = script_dirs)
 
 def validate_build_requires(build_requires, build_deps, sdist_name):
     """Validate PEP 508 build-system.requires against resolved build_deps versions.
@@ -329,6 +332,7 @@ def register_pep517_action(
         "exec_python": exec_python,
         "target_python": target_python,
         "python_paths": python_paths,
+        "script_dirs": py_imports.script_dirs,
         "layers": layer_jsons,
         "site_hooks": expanded_site_hooks,
         "pkg_config_files": pkg_config_paths,

@@ -31,6 +31,7 @@ class MockBuildContext:
         self.temp_dir = temp_dir
         self.exec_python = Path(sys.executable)
         self.cc_layer = None
+        self.script_dirs = []
 
 
 class CcToolchainTest(unittest.TestCase):
@@ -1022,6 +1023,66 @@ class CcToolchainTest(unittest.TestCase):
         self.assertEqual(data["args"], ["x y"])
         self.assertIsNone(data["rf"])
         self.assertIsNone(data["sysconfig"])
+
+    def _make_installed_wheel(self, name: str, scripts: dict[str, str]) -> Path:
+        wheel_dir = self.temp_path / name
+        (wheel_dir / "bin").mkdir(parents=True)
+        for script_name, content in scripts.items():
+            script = wheel_dir / "bin" / script_name
+            script.write_text(content)
+            script.chmod(0o755)
+        return wheel_dir / "bin"
+
+    def test_setup_path_tools_exposes_build_requirement_scripts(self):
+        tools_dir = self.temp_path / "tools"
+        env_dir = self.temp_path / "venv"
+        (env_dir / "bin").mkdir(parents=True)
+        (env_dir / "bin" / "python").symlink_to(sys.executable)
+
+        ctx = MockBuildContext(self.temp_path)
+        ctx.tools_dir = tools_dir
+        ctx.env_dir = env_dir
+        ctx.path_tools = []
+        ctx.script_dirs = [
+            self._make_installed_wheel(
+                "backend",
+                {
+                    "native-tool": "#!/bin/sh\necho native\n",
+                    # wheel_installer.py writes console scripts with this placeholder shebang.
+                    "console-tool3.14": "#!python\nimport json, sys; print(json.dumps(sys.argv[1:]))\n",
+                },
+            ),
+            self.temp_path / "missing" / "bin",
+        ]
+
+        setup_path_tools(ctx)
+        native = shutil.which("native-tool", path=str(tools_dir))
+        self.assertEqual(Path(native).resolve(), (self.temp_path / "backend" / "bin" / "native-tool").resolve())
+        self.assertEqual(subprocess.check_output([native], text=True), "native\n")
+        console = shutil.which("console-tool3.14", path=str(tools_dir))
+        out = subprocess.check_output([console, "a b"], text=True)
+        self.assertEqual(json.loads(out), ["a b"])
+
+    def test_setup_path_tools_prefers_explicit_tool_then_first_requirement(self):
+        tools_dir = self.temp_path / "tools"
+        explicit = self.temp_path / "explicit-tool"
+        explicit.write_text("#!/bin/sh\necho explicit\n")
+        explicit.chmod(0o755)
+
+        ctx = MockBuildContext(self.temp_path)
+        ctx.tools_dir = tools_dir
+        ctx.env_dir = self.temp_path / "venv"
+        ctx.path_tools = [{"name": "tool", "path": explicit}]
+        ctx.script_dirs = [
+            self._make_installed_wheel(
+                "first", {"tool": "#!/bin/sh\necho first\n", "other": "#!/bin/sh\necho first\n"}
+            ),
+            self._make_installed_wheel("second", {"other": "#!/bin/sh\necho second\n"}),
+        ]
+
+        setup_path_tools(ctx)
+        self.assertEqual(subprocess.check_output([str(tools_dir / "tool")], text=True), "explicit\n")
+        self.assertEqual(subprocess.check_output([str(tools_dir / "other")], text=True), "first\n")
 
     def test_load_build_context_reproducibility_env_defaults(self):
         import json
