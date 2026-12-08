@@ -4,6 +4,7 @@ PycrossExtractedWheelInfo = provider(
     doc = "Information about an extracted (installed) Python wheel.",
     fields = {
         "site_packages": "File (TreeArtifact): The wheel installation root directory containing `site-packages/` (and any `bin/`, `data/`, or `include/` directories).",
+        "venv_manifest": "File | None: Per-wheel venv layout manifest produced during installation, used by `pycross_py_binary` and `pycross_py_test` to plan merged virtual environments without reading the wheel TreeArtifact.",
     },
 )
 

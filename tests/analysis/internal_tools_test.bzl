@@ -24,11 +24,19 @@ def _test_pep517_builder_no_implicit_init_py(name):
         impl = _assert_no_implicit_init_py,
     )
 
+def _test_venv_plan_maker_no_implicit_init_py(name):
+    analysis_test(
+        name = name,
+        target = "//pycross/private/tools:venv_plan_maker",
+        impl = _assert_no_implicit_init_py,
+    )
+
 def internal_tools_test_suite(name):
     test_suite(
         name = name,
         tests = [
             _test_wheel_installer_no_implicit_init_py,
             _test_pep517_builder_no_implicit_init_py,
+            _test_venv_plan_maker_no_implicit_init_py,
         ],
     )

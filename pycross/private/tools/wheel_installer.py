@@ -29,6 +29,7 @@ from installer.utils import Scheme
 from installer.utils import construct_record_file
 from installer.utils import parse_wheel_filename
 from pycross.private.tools.inspect_package import find_installed_site_paths
+from pycross.private.tools.venv_manifest import write_venv_manifest
 from pycross_patch import apply_patch_or_exit
 
 _COMPILE_SCRIPT = """\
@@ -370,6 +371,10 @@ def main(args: Any) -> None:
         if not found:
             entry_points_output.touch()
 
+    venv_manifest_output = getattr(args, "venv_manifest_output", None)
+    if venv_manifest_output:
+        write_venv_manifest(args.directory, Path(venv_manifest_output))
+
 
 def _read_multiline_param_file(path: str) -> list[str]:
     """Read a Bazel multiline param file as UTF-8, splitting strictly on LF."""
@@ -438,6 +443,13 @@ def parse_flags(argv: list[str] | None = None) -> Any:
         type=Path,
         required=False,
         help="Path to write the entry_points.txt file for rules_python compatibility.",
+    )
+
+    parser.add_argument(
+        "--venv-manifest-output",
+        type=Path,
+        required=False,
+        help="Path to write the per-wheel venv layout manifest.",
     )
 
     parser.add_argument(

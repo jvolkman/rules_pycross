@@ -3,6 +3,11 @@
 load("//pycross/private:dist_info.bzl", _pycross_dist_info = "pycross_dist_info")
 load("//pycross/private:modules_mapping.bzl", _pycross_modules_mapping = "pycross_modules_mapping")
 load("//pycross/private:providers.bzl", _PycrossExtractedWheelInfo = "PycrossExtractedWheelInfo")
+load(
+    "//pycross/private:py_executable.bzl",
+    _pycross_py_binary = "pycross_py_binary",
+    _pycross_py_test = "pycross_py_test",
+)
 load("//pycross/private:wheel_library.bzl", _pycross_wheel_library = "pycross_wheel_library")
 load("//pycross/private:wheel_transform.bzl", _pycross_wheel_transform = "pycross_wheel_transform")
 load("//pycross/private:wheel_zipimport_library.bzl", _pycross_wheel_zipimport_library = "pycross_wheel_zipimport_library")
@@ -21,6 +26,8 @@ pycross_cc_pkg_config = _pycross_cc_pkg_config
 pycross_modules_mapping = _pycross_modules_mapping
 
 pycross_dist_info = _pycross_dist_info
+pycross_py_binary = _pycross_py_binary
+pycross_py_test = _pycross_py_test
 
 pycross_wheel_cc_import = _pycross_wheel_cc_import
 pycross_wheel_headers = _pycross_wheel_headers
