@@ -64,3 +64,20 @@ py_test(
     srcs = ["test_script_backend.py"],
     deps = [":script_backend_pkg"],
 )
+
+pep517_build(
+    name = "legacy_setup_wheel",
+    build_deps = ["@uv//setuptools:pkg"],
+    sdist = "legacy_setup_pkg-0.1.0.tar.gz",
+)
+
+pycross_wheel_library(
+    name = "legacy_setup_pkg",
+    wheel = ":legacy_setup_wheel",
+)
+
+py_test(
+    name = "test_legacy_setup",
+    srcs = ["test_legacy_setup.py"],
+    deps = [":legacy_setup_pkg"],
+)

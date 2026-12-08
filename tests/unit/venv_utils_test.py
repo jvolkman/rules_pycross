@@ -62,7 +62,7 @@ class VenvUtilsTest(unittest.TestCase):
         # Assert PYTHONPATH
         self.assertIn('os.environ["PYTHONPATH"]', content)
         self.assertIn("site-packages", content)
-        self.assertIn(repr(str(ctx.sdist_dir.absolute())), content)
+        self.assertNotIn(str(ctx.sdist_dir.absolute()), content)
 
     def test_crossenv_pythonpath_remaps_sdist_and_preserves_other_paths(self):
         ctx = MockBuildContext(self.temp_path)
@@ -121,9 +121,7 @@ class VenvUtilsTest(unittest.TestCase):
             build_crossenv_venv(ctx)
             mock_run.assert_called_once()
             args = mock_run.call_args.kwargs["args"]
-            self.assertIn("--extra-pythonpath", args)
-            idx = args.index("--extra-pythonpath")
-            self.assertEqual(args[idx + 1], str(ctx.sdist_dir.absolute()))
+            self.assertNotIn(str(ctx.sdist_dir.absolute()), args)
 
         self.assertTrue(ctx.is_crossenv)
         # build_crossenv_venv must not overwrite bin/python with inject_python_wrapper.
@@ -165,9 +163,6 @@ class VenvUtilsTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows venv layout")
     def test_build_standard_venv_on_windows(self):
         env_dir = self.temp_path / "new env"
-        sdist_dir = self.temp_path / "sdist"
-        sdist_dir.mkdir()
-        (sdist_dir / "from_sdist.py").touch()
         build_deps = self.temp_path / "build_deps"
         (build_deps / "from_build_deps").mkdir(parents=True)
         (build_deps / "from_build_deps" / "__init__.py").touch()
@@ -181,7 +176,6 @@ class VenvUtilsTest(unittest.TestCase):
             target_python=Path(sys.executable),
             prefix=self.temp_path,
             env_dir=env_dir,
-            sdist_dir=sdist_dir,
             sysconfig_vars={"installed_base": str(base_prefix), "installed_platbase": sys.base_exec_prefix},
             python_paths=[build_deps],
             site_hooks=["import os; os.environ['FROM_SITE_HOOK'] = '1'"],
@@ -196,7 +190,7 @@ class VenvUtilsTest(unittest.TestCase):
             [
                 str(venv_python_path(env_dir)),
                 "-c",
-                "import os, sys, from_sdist, from_build_deps, from_pythonpath; "
+                "import os, sys, from_build_deps, from_pythonpath; "
                 "print(sys.prefix); print(sys.base_prefix); print(os.environ['FROM_SITE_HOOK'])",
             ],
             cwd=self.temp_path,

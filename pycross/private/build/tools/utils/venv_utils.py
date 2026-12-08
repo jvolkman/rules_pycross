@@ -212,7 +212,7 @@ def build_standard_venv(ctx: BuildContext) -> None:
     if os.name == "nt":
         # Pass the same import paths to Windows build subprocesses that the
         # shell wrapper sets on POSIX.
-        python_paths = [str(site_dir), str(ctx.sdist_dir)]
+        python_paths = [str(site_dir)]
         existing_pythonpath = ctx.build_env.get("PYTHONPATH")
         if existing_pythonpath:
             python_paths.append(existing_pythonpath)
@@ -240,8 +240,6 @@ def build_crossenv_venv(ctx: BuildContext) -> None:
         str(sysconfig_json),
         "--target-python",
         str(ctx.target_python),
-        "--extra-pythonpath",
-        str(ctx.sdist_dir.absolute()),
     ]
 
     try:
@@ -286,7 +284,6 @@ def inject_python_wrapper(ctx: BuildContext) -> None:
         python_exe.unlink()
 
     site_dir = find_site_dir(ctx.env_dir)
-    sdist_paths = [str(ctx.sdist_dir.absolute())]
 
     with open(python_exe, "w") as f:
         f.write(
@@ -302,10 +299,8 @@ def inject_python_wrapper(ctx: BuildContext) -> None:
             import os, sys
 
             venv_site = {repr(str(site_dir.absolute()))}
-            sdist_paths = {repr(sdist_paths)}
-            paths_to_add = [venv_site] + sdist_paths
             existing_pp = os.environ.get("PYTHONPATH")
-            os.environ["PYTHONPATH"] = os.pathsep.join(paths_to_add) + (os.pathsep + existing_pp if existing_pp else "")
+            os.environ["PYTHONPATH"] = venv_site + (os.pathsep + existing_pp if existing_pp else "")
 
             os.execv({repr(str(real_python))}, [{repr(str(python_exe.absolute()))}] + sys.argv[1:])
             """)
