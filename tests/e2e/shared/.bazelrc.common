@@ -13,3 +13,6 @@ common --strip=always
 
 # Disable lockfiles for e2e tests
 common --lockfile_mode=off
+
+# Rewrite flaky upstream mirrors (e.g. musl.libc.org) to mirror.bazel.build
+common --downloader_config=../shared/downloader.cfg
