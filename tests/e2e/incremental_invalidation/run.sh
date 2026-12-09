@@ -29,7 +29,8 @@ fi
 ws_dir="$tmp_dir/ws"
 ob_dir="$tmp_dir/ob"
 repo_cache_dir="$tmp_dir/repo_cache"
-mkdir -p "$ws_dir" "$repo_cache_dir"
+mkdir -p "$ws_dir" "$repo_cache_dir" "$tmp_dir/shared"
+cp "$shared_dir/downloader.cfg" "$tmp_dir/shared/"
 
 cleanup() {
   if [ -d "$ob_dir" ]; then
