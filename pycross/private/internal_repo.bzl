@@ -1,5 +1,6 @@
 """Internal repo"""
 
+load("@rules_python//python:features.bzl", "features")
 load(":lock_attrs.bzl", "CONFIGURE_TOOLCHAINS_ATTRS")
 
 INTERNAL_REPO_NAME = "rules_pycross_internal"
@@ -154,19 +155,60 @@ pycross_internal_repo = repository_rule(
     },
 )
 
+def _executable_backend_compat_bzl(has_executable_backend):
+    if has_executable_backend:
+        return """\
+load(
+    "@rules_python//python:py_executable_backend_info.bzl",
+    _PyExecutableBackendInfo = "PyExecutableBackendInfo",
+    _PyExecutableBackendResult = "PyExecutableBackendResult",
+)
+
+HAS_EXECUTABLE_BACKEND = True
+PyExecutableBackendInfo = _PyExecutableBackendInfo
+PyExecutableBackendResult = _PyExecutableBackendResult
+EXECUTABLE_BACKEND_TOOLCHAIN_TYPE = Label("@rules_python//python:executable_backend_toolchain_type")
+"""
+    return """\
+HAS_EXECUTABLE_BACKEND = False
+PyExecutableBackendInfo = None
+PyExecutableBackendResult = None
+EXECUTABLE_BACKEND_TOOLCHAIN_TYPE = None
+"""
+
 def _pycross_internal_config_repo_impl(rctx):
+    backend_symbols = getattr(features, "loadable_symbols", {}).get(
+        "//python:py_executable_backend_info.bzl",
+        (),
+    )
+    has_executable_backend = bool(
+        getattr(features, "executable_backend", False) and
+        "PyExecutableBackendResult" in backend_symbols,
+    )
+    compat_deps = '["@rules_python//python:py_executable_backend_info"]' if has_executable_backend else "[]"
     rctx.file("BUILD.bazel", """\
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 
-exports_files(["defaults.bzl"])
+exports_files([
+    "defaults.bzl",
+    "executable_backend_compat.bzl",
+])
 
 bzl_library(
     name = "defaults",
     srcs = ["defaults.bzl"],
     visibility = ["//visibility:public"],
 )
-""")
+
+bzl_library(
+    name = "executable_backend_compat",
+    srcs = ["executable_backend_compat.bzl"],
+    visibility = ["//visibility:public"],
+    deps = {compat_deps},
+)
+""".format(compat_deps = compat_deps))
     rctx.file("defaults.bzl", _defaults_bzl(rctx))
+    rctx.file("executable_backend_compat.bzl", _executable_backend_compat_bzl(has_executable_backend))
     if hasattr(rctx, "repo_metadata"):
         return rctx.repo_metadata(reproducible = True)
     return None

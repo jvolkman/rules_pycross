@@ -18,12 +18,13 @@ load(
     "PycrossPackageInfo",
     "PycrossUnsupportedWheelInfo",
 )
+load(":py_executable_common.bzl", "BACKEND_DATA_KIND")
 load(":py_providers.bzl", "PY_COMMON_ATTRS", "merge_py_providers")
 load(":util.bzl", "underscore_name")
 
 _PYCROSS_TOOLCHAIN_TYPE = Label("//pycross:toolchain_type")
 
-def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expected_site_paths = []):
+def _register_wheel_install_action(ctx, out, entry_points, venv_manifest, dist_info_dir, expected_site_paths = []):
     if PycrossUnsupportedWheelInfo in ctx.attr.wheel:
         pkg_id = "{}{}".format(
             ctx.attr.package_name or ctx.label.name,
@@ -31,7 +32,7 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
         )
         register_failure_action(
             ctx,
-            outputs = [out, entry_points],
+            outputs = [out, entry_points, venv_manifest],
             message = unsupported_wheel_message(pkg_id),
             mnemonic = "PycrossUnsupportedWheel",
             progress_message = "Rejecting unsupported wheel %s" % pkg_id,
@@ -60,6 +61,7 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
         args.add("--install-exclude-glob", install_exclude_glob)
 
     args.add("--entry-points-output", entry_points)
+    args.add("--venv-manifest-output", venv_manifest)
 
     if ctx.attr.package_name:
         args.add("--expected-name", ctx.attr.package_name)
@@ -126,7 +128,7 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
 
     ctx.actions.run(
         inputs = depset(inputs, transitive = transitive_inputs),
-        outputs = [out, entry_points],
+        outputs = [out, entry_points, venv_manifest],
         executable = ctx.executable._tool,
         tools = tools,
         mnemonic = "PycrossWheelInstall",
@@ -297,6 +299,7 @@ def _build_venv_symlinks(
 def _pycross_wheel_library_impl(ctx):
     out = ctx.actions.declare_directory(ctx.attr.name)
     entry_points = ctx.actions.declare_file(ctx.attr.name + ".dist_info/entry_points.txt")
+    venv_manifest = ctx.actions.declare_file(ctx.attr.name + ".venv_manifest.txt")
     dist_info_dir = None
     if ctx.attr.package_name and ctx.attr.package_version:
         dist_info_dir = "{}-{}.dist-info".format(
@@ -348,6 +351,7 @@ def _pycross_wheel_library_impl(ctx):
         ctx,
         out,
         entry_points,
+        venv_manifest,
         dist_info_dir,
         expected_site_paths = venv_site_paths if venvs_site_packages_enabled else [],
     )
@@ -388,6 +392,18 @@ def _pycross_wheel_library_impl(ctx):
         direct_imports = [] if (venvs_site_packages_enabled and venv_site_paths) else [imp],
         base_runfiles = ctx.runfiles(files = [out]),
         direct_venv_symlinks = venv_symlinks,
+        direct_backend_data = [
+            struct(
+                kind = BACKEND_DATA_KIND,
+                data = struct(
+                    manifest = venv_manifest,
+                    root = paths.dirname(imp),
+                    package = package_name,
+                    version = package_version,
+                ),
+                files = depset([out]),
+            ),
+        ],
     )
 
     providers = [
@@ -398,6 +414,7 @@ def _pycross_wheel_library_impl(ctx):
         merged.py_info,
         PycrossExtractedWheelInfo(
             site_packages = out,
+            venv_manifest = venv_manifest,
         ),
         OutputGroupInfo(
             dist_info = depset([entry_points]),

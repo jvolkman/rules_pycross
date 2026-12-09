@@ -6,6 +6,8 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "git_archive.py",
     "inspect_package.py",
+    "venv_launcher.py",
+    "venv_plan_maker.py",
 ])
 
 py_library(
@@ -27,6 +29,12 @@ pycross_wheel_zipimport_library(
     wheel = "@pycross_internal_deps//installer:wheel",
 )
 
+py_library(
+    name = "venv_manifest",
+    srcs = ["venv_manifest.py"],
+    visibility = ["//visibility:public"],
+)
+
 py_binary(
     name = "wheel_installer",
     srcs = ["wheel_installer.py"],
@@ -35,6 +43,7 @@ py_binary(
     deps = [
         ":inspect_package",
         ":installer",
+        ":venv_manifest",
         "//pycross/private/patching",
     ],
 )
@@ -42,5 +51,36 @@ py_binary(
 py_binary(
     name = "wheel_file_op",
     srcs = ["wheel_file_op.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "venv_plan_maker_lib",
+    srcs = ["venv_plan_maker.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_binary(
+    name = "venv_plan_maker",
+    srcs = ["venv_plan_maker.py"],
+    main = "venv_plan_maker.py",
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "venv_launcher_py_lib",
+    srcs = ["venv_launcher.py"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "venv_launcher",
+    srcs = ["venv_launcher.py"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "venv_plan_maker_script",
+    srcs = ["venv_plan_maker.py"],
     visibility = ["//visibility:public"],
 )

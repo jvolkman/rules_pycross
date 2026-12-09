@@ -4,6 +4,7 @@ load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 exports_files([
     "defs.bzl",
     "backend.bzl",
+    "executable_backend.bzl",
     "toolchain.bzl",
 ])
 
@@ -20,6 +21,7 @@ bzl_library(
         "//pycross/private:dist_info",
         "//pycross/private:modules_mapping",
         "//pycross/private:providers",
+        "//pycross/private:py_executable",
         "//pycross/private:wheel_library",
         "//pycross/private:wheel_transform",
         "//pycross/private:wheel_zipimport_library",
@@ -45,6 +47,15 @@ bzl_library(
         "//pycross/private/build/actions:repair_action",
         "//pycross/private/build/actions:tool_extract",
         "//pycross/private/build/rules:common_attrs",
+    ],
+)
+
+bzl_library(
+    name = "executable_backend",
+    srcs = ["executable_backend.bzl"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pycross/private:executable_backend",
     ],
 )
 

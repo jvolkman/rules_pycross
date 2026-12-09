@@ -43,6 +43,7 @@ bzl_library(
     srcs = ["internal_repo.bzl"],
     deps = [
         ":lock_attrs",
+        "@rules_python//python:features_bzl",
     ],
 )
 
@@ -182,6 +183,7 @@ bzl_library(
         ":deferred_failure",
         ":fnmatch",
         ":providers",
+        ":py_executable_common",
         ":py_providers",
         ":rules_python_bzl",
         ":util",
@@ -249,6 +251,52 @@ bzl_library(
         ":providers",
         ":py_providers",
         "@rules_python//python:py_info_bzl",
+    ],
+)
+
+bzl_library(
+    name = "py_executable_attrs",
+    srcs = ["py_executable_attrs.bzl"],
+    deps = [
+        "@rules_python//python/api:executables_bzl",
+    ],
+)
+
+bzl_library(
+    name = "py_executable_common",
+    srcs = ["py_executable_common.bzl"],
+    deps = [
+        "@bazel_skylib//lib:paths",
+    ],
+)
+
+bzl_library(
+    name = "executable_backend",
+    srcs = ["executable_backend.bzl"],
+    deps = [
+        ":py_executable_common",
+        "@bazel_skylib//lib:paths",
+        "@bazel_skylib//rules:common_settings",
+        "@rules_pycross_internal_config//:executable_backend_compat",
+    ],
+)
+
+bzl_library(
+    name = "py_executable",
+    srcs = ["py_executable.bzl"],
+    deps = [
+        ":providers",
+        ":py_executable_attrs",
+        ":py_executable_common",
+        ":py_providers",
+        "@bazel_skylib//lib:paths",
+        "@bazel_skylib//rules:common_settings",
+        "@rules_cc//cc/common",
+        "@rules_python//python:py_binary_bzl",
+        "@rules_python//python:py_executable_info_bzl",
+        "@rules_python//python:py_info_bzl",
+        "@rules_python//python:py_runtime_info_bzl",
+        "@rules_python//python/api:api_bzl",
     ],
 )
 

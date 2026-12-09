@@ -79,6 +79,18 @@ py_test(
 )
 
 py_test(
+    name = "venv_plan_test",
+    srcs = ["venv_plan_test.py"],
+    main = "venv_plan_test.py",
+    tags = ["unit"],
+    deps = [
+        "//pycross/private/tools:venv_launcher_py_lib",
+        "//pycross/private/tools:venv_manifest",
+        "//pycross/private/tools:venv_plan_maker_lib",
+    ],
+)
+
+py_test(
     name = "wheel_file_op_test",
     srcs = ["wheel_file_op_test.py"],
     main = "wheel_file_op_test.py",

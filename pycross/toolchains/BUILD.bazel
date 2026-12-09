@@ -1,0 +1,10 @@
+load(
+    "//pycross/private:executable_backend.bzl",
+    "pycross_default_executable_backend_toolchain",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+pycross_default_executable_backend_toolchain(
+    name = "executable_backend",
+)

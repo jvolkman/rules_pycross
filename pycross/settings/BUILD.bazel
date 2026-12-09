@@ -98,3 +98,19 @@ string_flag(
         "unchecked_hash",
     ],
 )
+
+# Venv Plan Split Mode
+# Controls how pycross_py_binary and pycross_py_test split single-owner
+# site-packages directories containing shared libraries when planning the venv:
+# - "coarse" (default): keep single-owner directories as whole directory symlinks
+#   unless they contain escaping-$ORIGIN ELF RPATHs or sit beside a shared
+#   multi-wheel native namespace (e.g. nvidia/*).
+# - "all_so": split every directory containing shared libraries down to files.
+string_flag(
+    name = "venv_split_mode",
+    build_setting_default = "coarse",
+    values = [
+        "coarse",
+        "all_so",
+    ],
+)

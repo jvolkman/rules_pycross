@@ -33,7 +33,7 @@ Extracted tool executable from a wheel package target.
 <pre>
 load("@rules_pycross//pycross:backend.bzl", "PycrossExtractedWheelInfo")
 
-PycrossExtractedWheelInfo(<a href="#PycrossExtractedWheelInfo-site_packages">site_packages</a>)
+PycrossExtractedWheelInfo(<a href="#PycrossExtractedWheelInfo-site_packages">site_packages</a>, <a href="#PycrossExtractedWheelInfo-venv_manifest">venv_manifest</a>)
 </pre>
 
 Information about an extracted (installed) Python wheel.
@@ -43,6 +43,7 @@ Information about an extracted (installed) Python wheel.
 | Name  | Description |
 | :------------- | :------------- |
 | <a id="PycrossExtractedWheelInfo-site_packages"></a>site_packages |  File (TreeArtifact): The wheel installation root directory containing `site-packages/` (and any `bin/`, `data/`, or `include/` directories).    |
+| <a id="PycrossExtractedWheelInfo-venv_manifest"></a>venv_manifest |  File \| None: Per-wheel venv layout manifest produced during installation, used by `pycross_py_binary` and `pycross_py_test` to plan merged virtual environments without reading the wheel TreeArtifact.    |
 
 
 <a id="PycrossPackageInfo"></a>
