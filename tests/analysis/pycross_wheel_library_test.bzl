@@ -1,5 +1,6 @@
 """Module docstring for tests."""
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_python//python:py_info.bzl", "PyInfo")
 
 # buildifier: disable=bzl-visibility
@@ -9,10 +10,13 @@ load("@rules_testing//lib:truth.bzl", "matching")
 load("@rules_testing//lib:util.bzl", "util")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:dist_info.bzl", "pycross_dist_info")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:providers.bzl", "PycrossExtractedWheelInfo", "PycrossPackageInfo", "PycrossUnsupportedWheelInfo")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:proxy.bzl", "format_proxy_label_for_testing", "pycross_file_proxy", "pycross_library_proxy", "pycross_thin_library_proxy")
+load("//pycross/private:proxy.bzl", "format_proxy_label_for_testing", "make_library_proxy_rule", "pycross_file_proxy", "pycross_library_proxy", "pycross_thin_library_proxy")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:py_providers.bzl", "PY_COMMON_ATTRS")
@@ -33,6 +37,9 @@ load(
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:wheel_zipimport_library.bzl", "pycross_wheel_zipimport_library")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private/build:wheel_cc_import.bzl", "pycross_wheel_cc_import")
 
 def _test_pycross_wheel_library_basic(name):
     # Dummy wheel file
@@ -1166,6 +1173,164 @@ def _test_pycross_wheel_library_install_exclude_globs_data_schemes_impl(env, tar
     env.expect.that_collection(target[PycrossPackageInfo].data_paths).contains_exactly(["keep_data"])
     env.expect.that_collection(target[PycrossPackageInfo].include_paths).contains_exactly(["keep.h"])
 
+def _test_pycross_library_proxy_package_no_match_deferred(name):
+    util.helper_target(
+        pycross_library_proxy,
+        name = name + "_proxy",
+        actual = "//pycross/private:no_match_error",
+        package = "rerun-sdk@0.33.0",
+    )
+    analysis_test(
+        name = name,
+        target = name + "_proxy",
+        config_settings = {
+            str(Label("//pycross/settings:unavailable_package_mode")): "fail_at_execution",
+        },
+        impl = _test_pycross_library_proxy_package_no_match_deferred_impl,
+    )
+
+def _test_pycross_library_proxy_no_match_dist_info(name):
+    util.helper_target(
+        pycross_library_proxy,
+        name = name + "_proxy",
+        actual = "//pycross/private:no_match_error",
+        package = "rerun-sdk@0.33.0",
+    )
+    util.helper_target(
+        pycross_dist_info,
+        name = name + "_dist_info",
+        pkg = ":" + name + "_proxy",
+    )
+    analysis_test(
+        name = name,
+        target = name + "_dist_info",
+        config_settings = {
+            str(Label("//pycross/settings:unavailable_package_mode")): "fail_at_execution",
+        },
+        impl = _test_pycross_library_proxy_no_match_dist_info_impl,
+    )
+
+def _test_pycross_library_proxy_no_match_cc_import(name):
+    util.helper_target(
+        pycross_library_proxy,
+        name = name + "_proxy",
+        actual = "//pycross/private:no_match_error",
+        package = "rerun-sdk@0.33.0",
+    )
+    util.helper_target(
+        pycross_wheel_cc_import,
+        name = name + "_cc_import",
+        wheel_library = ":" + name + "_proxy",
+        includes = ["include"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_cc_import",
+        config_settings = {
+            str(Label("//pycross/settings:unavailable_package_mode")): "fail_at_execution",
+        },
+        impl = _test_pycross_library_proxy_no_match_cc_import_impl,
+    )
+
+def _test_pycross_library_proxy_package_no_match_deferred_impl(env, target):
+    env.expect.that_target(target).has_provider(PycrossUnsupportedWheelInfo)
+    env.expect.that_target(target).has_provider(PycrossExtractedWheelInfo)
+    env.expect.that_str(target[PycrossUnsupportedWheelInfo].package).equals("rerun-sdk@0.33.0")
+    out_files = target[DefaultInfo].files.to_list()
+    env.expect.that_int(len(out_files)).equals(1)
+    env.expect.that_bool(out_files[0].is_directory).equals(False)
+    env.expect.that_bool(target[PycrossExtractedWheelInfo].site_packages.is_directory).equals(True)
+    action = env.expect.that_target(target).action_generating(out_files[0].short_path)
+    action.mnemonic().equals("PycrossUnsupportedWheel")
+    action.env().contains_exactly({
+        "PYCROSS_ERROR": "No compatible wheel is available for rerun-sdk@0.33.0 in the selected target environment.",
+    })
+
+def _test_pycross_library_proxy_no_match_dist_info_impl(env, target):
+    files = target[DefaultInfo].files.to_list()
+    env.expect.that_int(len(files)).equals(1)
+    env.expect.that_bool(files[0].is_directory).equals(False)
+
+def _test_pycross_library_proxy_no_match_cc_import_impl(env, target):
+    env.expect.that_bool(target != None).equals(True)
+
+_FLAG_A = str(Label("//pycross/settings:precompile_invalidation_mode"))
+
+def _reset_invalidation_impl(_settings, _attr):
+    return {_FLAG_A: "checked_hash"}
+
+_reset_invalidation = transition(
+    implementation = _reset_invalidation_impl,
+    inputs = [],
+    outputs = [_FLAG_A],
+)
+
+_test_rule_cfg_proxy = make_library_proxy_rule(rule_cfg = _reset_invalidation, include_platform_attr = False)
+_test_actual_cfg_proxy = make_library_proxy_rule(cfg = _reset_invalidation, include_platform_attr = False)
+
+def _record_mode_impl(ctx):
+    mode = ctx.attr._mode[BuildSettingInfo].value
+    return [
+        DefaultInfo(),
+        PyInfo(transitive_sources = depset(), imports = depset([ctx.label.name + ":" + mode])),
+    ]
+
+_record_mode = rule(
+    implementation = _record_mode_impl,
+    attrs = {
+        "_mode": attr.label(default = Label("//pycross/settings:precompile_invalidation_mode")),
+    },
+    provides = [DefaultInfo, PyInfo],
+)
+
+def _test_make_library_proxy_rule_full_reset(name):
+    util.helper_target(_record_mode, name = name + "_actual")
+    util.helper_target(_record_mode, name = name + "_dep")
+    util.helper_target(
+        _test_rule_cfg_proxy,
+        name = name + "_full_reset",
+        actual = ":" + name + "_actual",
+        deps = [":" + name + "_dep"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_full_reset",
+        config_settings = {_FLAG_A: "unchecked_hash"},
+        impl = _test_make_library_proxy_rule_full_reset_impl,
+    )
+
+def _test_make_library_proxy_rule_actual_reset(name):
+    util.helper_target(_record_mode, name = name + "_actual")
+    util.helper_target(_record_mode, name = name + "_dep")
+    util.helper_target(
+        _test_actual_cfg_proxy,
+        name = name + "_actual_reset",
+        actual = ":" + name + "_actual",
+        deps = [":" + name + "_dep"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_actual_reset",
+        config_settings = {_FLAG_A: "unchecked_hash"},
+        impl = _test_make_library_proxy_rule_actual_reset_impl,
+    )
+
+def _test_make_library_proxy_rule_full_reset_impl(env, target):
+    prefix = target.label.name.removesuffix("_full_reset")
+    imports = target[PyInfo].imports.to_list()
+    env.expect.that_collection(imports).contains_exactly([
+        prefix + "_actual:checked_hash",
+        prefix + "_dep:checked_hash",
+    ])
+
+def _test_make_library_proxy_rule_actual_reset_impl(env, target):
+    prefix = target.label.name.removesuffix("_actual_reset")
+    imports = target[PyInfo].imports.to_list()
+    env.expect.that_collection(imports).contains_exactly([
+        prefix + "_actual:checked_hash",
+        prefix + "_dep:unchecked_hash",
+    ])
+
 def pycross_wheel_library_test_suite(name):
     test_suite(
         name = name,
@@ -1178,6 +1343,11 @@ def pycross_wheel_library_test_suite(name):
             _test_no_match_error_incompatible_by_default,
             _test_no_match_error_compatible_when_deferred,
             _test_pycross_library_proxy_no_match_deferred,
+            _test_pycross_library_proxy_package_no_match_deferred,
+            _test_pycross_library_proxy_no_match_dist_info,
+            _test_pycross_library_proxy_no_match_cc_import,
+            _test_make_library_proxy_rule_full_reset,
+            _test_make_library_proxy_rule_actual_reset,
             _test_pycross_file_proxy_preserves_wheel_dir_unsupported,
             _test_pycross_library_proxy_preserves_wheel_library_unsupported,
             _test_pycross_thin_library_proxy_forwards_providers,

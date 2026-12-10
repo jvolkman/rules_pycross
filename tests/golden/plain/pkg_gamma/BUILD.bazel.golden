@@ -3,9 +3,9 @@
 
 load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
+load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")
 load("@rules_pycross//pycross/private:wheel_chooser.bzl", "pycross_wheel_chooser")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
-load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -52,11 +52,19 @@ pycross_wheel_dir(
     package = "gamma@1.0.0",
 )
 
-pycross_wheel_library(
+alias(
+    name = "_install_sel",
+    actual = select({
+        ":_wheel_cs_gamma_1_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_gamma_1_0_0_linux//:install",
+        ":_wheel_cs_gamma_1_0_0_cp312_cp312_macosx_14_0_arm64_whl": "@fake_gamma_1_0_0_macos//:install",
+        "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
+    }),
+)
+
+pycross_library_proxy(
     name = "1.0.0",
-    package_name = "gamma",
-    package_version = "1.0.0",
-    wheel = ":_wheel_sel",
+    actual = ":_install_sel",
+    package = "gamma@1.0.0",
 )
 
 alias(

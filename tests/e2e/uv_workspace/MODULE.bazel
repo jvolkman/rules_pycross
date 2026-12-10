@@ -48,7 +48,7 @@ uv.repo(
 # Annotation conflict: exclude a test file from regex across the whole workspace.
 uv.package(
     name = "regex",
-    install_exclude_globs = ["test_regex.py"],
+    install_exclude_globs = ["*/test_regex.py"],
     workspace = "shared",
 )
 

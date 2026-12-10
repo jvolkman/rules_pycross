@@ -290,7 +290,8 @@ def _test_spoke_version_invariance_and_cycles_impl(env, target):
     env.expect.that_str(app_build).contains('package = "app@1.0.0",')
     env.expect.that_str(app_build).contains('"@ws__pkg_leaf//:pkg"')
     env.expect.that_str(app_build).contains('"@ws__pkg_leaf//:_reset_gate"')
-    env.expect.that_str(app_build).contains('load("@ws__state//:reset.bzl", "pycross_resettable_wheel_library")')
+    env.expect.that_str(app_build).contains('load("@ws__state//:reset.bzl", "pycross_resettable_library_proxy")')
+    env.expect.that_str(app_build).contains('actual = "@pypi_app_1_0_0_py3_none_any_whl//:install",')
 
     # Cycle member cyc-a is also byte-identical when cyc-b bumps 2.0.0 -> 2.1.0,
     # AND cyc-a emits the local evaluator for 1-hop marker `sys_platform == 'darwin'` from cyc-b -> cyc-c.
@@ -757,6 +758,133 @@ def _test_slim_member_lock_env_packages(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_slim_member_lock_env_packages_impl)
 
+# buildifier: disable=unused-variable
+def _test_shared_install_spoke_rendering_impl(env, target):
+    """Spokes route eligible wheels to @pypi_*//:install* proxies and preserve Tier 1/2 reset and fallbacks."""
+    cp = conflict_pairs([["v_cpu", "v_gpu"]])
+    pkgs = {
+        "univ@1.0.0": {
+            "wheel_candidates": [_wheel("univ-1.0.0-py3-none-any.whl", "k_u")],
+            "precompile": "enabled",
+        },
+        "nopre@1.0.0": {
+            "wheel_candidates": [
+                {"filename": "nopre-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl", "file_reference": {"label": "@@//local:nopre.whl"}},
+            ],
+            "precompile": "disabled",
+        },
+        "vdep@1.0.0": {
+            "wheel_candidates": [_wheel("vdep-1.0.0-py3-none-any.whl", "k_vd")],
+            "marker_dependencies": [{"key": "univ@1.0.0", "marker": "extra == '__variant_v_cpu'"}],
+        },
+        "vdep-sdist@1.0.0": {
+            "wheel_candidates": [
+                _wheel("vdep_sdist-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl", "k_vs1"),
+                _wheel("vdep_sdist-1.0.0-cp312-cp312-macosx_14_0_arm64.whl", "k_vs2"),
+                _wheel("vdep_sdist-1.0.0-cp312-cp312-win_amd64.whl", "k_vs3"),
+            ],
+            "sdist_file": {"key": "s_vs"},
+            "install_exclude_globs": ["tests/**"],
+            "marker_dependencies": [{"key": "univ@1.0.0", "marker": "extra == '__variant_v_cpu'"}],
+        },
+        "gated-dep-consumer@1.0.0": {
+            "wheel_candidates": [_wheel("gated_dep_consumer-1.0.0-py3-none-any.whl", "k_gdc")],
+            "marker_dependencies": [{"key": "sdist-only@1.0.0", "marker": "sys_platform == 'win32'"}],
+        },
+        "sdist-only@1.0.0": {
+            "wheel_candidates": [],
+            "sdist_file": {"key": "s_only"},
+        },
+        "patched@1.0.0": {
+            "wheel_candidates": [_wheel("patched-1.0.0-py3-none-any.whl", "k_pat")],
+            "post_install_patches": ["@@//:p.patch"],
+        },
+        "tagged@1.0.0": {
+            "wheel_candidates": [_wheel("tagged-1.0.0-py3-none-any.whl", "k_tag")],
+            "wheel_library_tags": ["local"],
+        },
+    }
+    rmap = {
+        "k_u": "@pypi_univ//:wheel",
+        "k_vd": "@pypi_vdep//:wheel",
+        "k_vs1": "@pypi_vdep_sdist_linux//:wheel",
+        "k_vs2": "@pypi_vdep_sdist_macos//:wheel",
+        "k_vs3": "@pypi_vdep_sdist_win//:wheel",
+        "s_vs": "@pypi_vdep_sdist_tar//file:vdep_sdist-1.0.0.tar.gz",
+        "k_gdc": "@pypi_gdc//:wheel",
+        "s_only": "@pypi_sdist_only_tar//file:sdist_only-1.0.0.tar.gz",
+        "k_pat": "@pypi_patched//:wheel",
+        "k_tag": "@pypi_tagged//:wheel",
+    }
+
+    # Verify wheel_target_map overrides both local_wheels file_ref["label"] and merged_repo_map.
+    wheel_target_map = {
+        ("nopre@1.0.0", "nopre-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl"): "@pypi__local_nopre_1_0_0//:wheel",
+        ("univ@1.0.0", "univ-1.0.0-py3-none-any.whl"): "@pypi_univ_w_deadbeef//:wheel",
+    }
+    sdist_map = {
+        "vdep-sdist@1.0.0": "@ws__sdist_vdep_sdist__1_0_0//:wheel",
+        "sdist-only@1.0.0": "@ws__sdist_sdist_only__1_0_0//:wheel",
+    }
+    slots = assign_fork_slots(pkgs)
+    reset_states = compute_workspace_reset_states(pkgs, rmap, cp, "ws", slots)
+    spokes = build_spoke_payloads(
+        "ws",
+        "ws__state",
+        pkgs,
+        rmap,
+        sdist_map,
+        slots,
+        has_variants = True,
+        reset_states = reset_states,
+        wheel_target_map = wheel_target_map,
+    )
+
+    # Single universal wheel with precompile="enabled" + wheel_target_map -> Tier 1 to :install_precompile.
+    univ_build = render_spoke_build(spokes["univ"].payload)
+    env.expect.that_str(univ_build).contains("pycross_resettable_library_proxy(")
+    env.expect.that_str(univ_build).contains('actual = "@pypi_univ_w_deadbeef//:install_precompile",')
+    env.expect.that_bool("_install_sel" in univ_build).equals(False)
+
+    # Local wheel mapped via wheel_target_map with precompile="disabled" and no sdist -> :install_no_precompile + package attr.
+    nopre_build = render_spoke_build(spokes["nopre"].payload)
+    env.expect.that_str(nopre_build).contains('"@pypi__local_nopre_1_0_0//:install_no_precompile"')
+    env.expect.that_str(nopre_build).contains('"@rules_pycross//pycross/private:no_match_error"')
+    env.expect.that_str(nopre_build).contains('package = "nopre@1.0.0",')
+
+    # Tier 1 gated proxy whose gate is dep-only (universal wheel) keeps fallback_reset_actual = True.
+    gdc_build = render_spoke_build(spokes["gated-dep-consumer"].payload)
+    env.expect.that_str(gdc_build).contains("pycross_resettable_library_proxy(")
+    env.expect.that_str(gdc_build).contains("fallback_reset_actual = True,")
+
+    # Variant-dependent dep (raw_status="never") with universal wheel -> Tier 2 unconditional install-only reset.
+    vdep_build = render_spoke_build(spokes["vdep"].payload)
+    env.expect.that_str(vdep_build).contains("pycross_resettable_actual_library_proxy(")
+    env.expect.that_str(vdep_build).contains("reset_gate = None,")
+    env.expect.that_str(vdep_build).contains('actual = "@pypi_vdep//:install",')
+
+    # Variant-dependent dep with 3 platform wheels + sdist fallback -> Tier 2 gated reset via pycross_wheel_matched + :_sdist_install.
+    vs_build = render_spoke_build(spokes["vdep-sdist"].payload)
+    env.expect.that_str(vs_build).contains("pycross_wheel_matched(")
+    env.expect.that_str(vs_build).contains("pycross_resettable_actual_library_proxy(")
+    env.expect.that_str(vs_build).contains('reset_gate = ":_reset_wheel",')
+    env.expect.that_str(vs_build).contains('name = "_sdist_install",')
+    env.expect.that_str(vs_build).contains("install_exclude_globs = [")
+    env.expect.that_str(vs_build).contains('"@pypi_vdep_sdist_linux//:install"')
+    env.expect.that_str(vs_build).contains('":_sdist_install"')
+
+    # post_install_patches and wheel_library_tags keep spoke-local pycross_wheel_library.
+    pat_build = render_spoke_build(spokes["patched"].payload)
+    env.expect.that_str(pat_build).contains("pycross_wheel_library(")
+    env.expect.that_str(pat_build).contains("post_install_patches = [")
+    tag_build = render_spoke_build(spokes["tagged"].payload)
+    env.expect.that_str(tag_build).contains("pycross_resettable_wheel_library(")
+    env.expect.that_str(tag_build).contains("tags = [")
+
+def _test_shared_install_spoke_rendering(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_shared_install_spoke_rendering_impl)
+
 def hub_and_spoke_test_suite(name):
     test_suite(
         name = name,
@@ -768,5 +896,6 @@ def hub_and_spoke_test_suite(name):
             _test_member_markers_and_version_free_slim,
             _test_slim_member_lock_env_packages,
             _test_review_edge_cases,
+            _test_shared_install_spoke_rendering,
         ],
     )

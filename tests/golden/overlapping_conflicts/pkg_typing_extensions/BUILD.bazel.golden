@@ -3,7 +3,7 @@
 
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
-load("@golden_overlapping_conflicts__state//:reset.bzl", "pycross_resettable_wheel_library")
+load("@golden_overlapping_conflicts__state//:reset.bzl", "pycross_resettable_library_proxy")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -19,12 +19,10 @@ pycross_wheel_dir(
     package = "typing-extensions@4.11.0",
 )
 
-pycross_resettable_wheel_library(
+pycross_resettable_library_proxy(
     name = "4.11.0",
     reset_gate = None,
-    package_name = "typing-extensions",
-    package_version = "4.11.0",
-    wheel = ":_wheel_sel_s0",
+    actual = "@fake_typing_extensions_4_11_0_whl//:install",
 )
 
 alias(
@@ -54,12 +52,10 @@ pycross_wheel_dir(
     package = "typing-extensions@4.12.2",
 )
 
-pycross_resettable_wheel_library(
+pycross_resettable_library_proxy(
     name = "4.12.2",
     reset_gate = None,
-    package_name = "typing-extensions",
-    package_version = "4.12.2",
-    wheel = ":_wheel_sel_s1",
+    actual = "@fake_typing_extensions_4_12_2_whl//:install",
 )
 
 alias(

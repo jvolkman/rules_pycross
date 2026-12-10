@@ -3,7 +3,7 @@
 
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
-load("@golden_overlapping_conflicts__state//:reset.bzl", "pycross_resettable_wheel_library")
+load("@golden_overlapping_conflicts__state//:reset.bzl", "pycross_resettable_library_proxy")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -19,12 +19,10 @@ pycross_wheel_dir(
     package = "colorama@0.4.6",
 )
 
-pycross_resettable_wheel_library(
+pycross_resettable_library_proxy(
     name = "0.4.6",
     reset_gate = None,
-    package_name = "colorama",
-    package_version = "0.4.6",
-    wheel = ":_wheel_sel",
+    actual = "@fake_colorama_0_4_6_whl//:install",
 )
 
 alias(

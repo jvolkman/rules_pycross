@@ -33,7 +33,7 @@ installs_aquery=$(bazel aquery "$@" \
   'mnemonic("PycrossWheelInstall", deps(//:test_default_a + //:test_default_dup_a))' \
   --output=text 2>/dev/null)
 installs=$(grep "^  Outputs:" <<<"$installs_aquery")
-for pkg in "__pkg_iniconfig/\(_reset_\)\?1\.1\.1" "__pkg_pytest/\(_reset_\)\?7\.4\.4" "__pkg_packaging/\(_reset_\)\?26\.3" "__pkg_pluggy/\(_reset_\)\?1\.7\.0"; do
+for pkg in "pypi_iniconfig_1_1_1_[^/]*/install" "pypi_pytest_7_4_4_[^/]*/install" "pypi_packaging_26_3_[^/]*/install" "pypi_pluggy_1_7_0_[^/]*/install"; do
   count=$(grep -c "${pkg} (TreeArtifact)" <<<"$installs" || true)
   if [[ "$count" != 1 ]]; then
     echo "Expected 1 install of ${pkg} across identical-state thin repos, got ${count}:"

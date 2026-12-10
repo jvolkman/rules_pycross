@@ -254,7 +254,7 @@ def _test_explicit_build_backend_preserves_inspection(name):
 
 # buildifier: disable=unused-variable
 def _test_wheel_file_build_metadata_paths_impl(env, target):
-    """render_wheel_file_build_for_testing must emit site_paths, bin_paths, data_paths, include_paths."""
+    """render_wheel_file_build_for_testing derives identity from filename and emits metadata, install targets, and overrides."""
     rendered = render_wheel_file_build_for_testing(
         filename = "foo-1.0.0-py3-none-any.whl",
         inspection_data = {
@@ -263,11 +263,47 @@ def _test_wheel_file_build_metadata_paths_impl(env, target):
             "data_paths": ["share"],
             "include_paths": ["foo.h"],
         },
+        install_exclude_globs = ["tests/**"],
     )
-    env.expect.that_bool('site_paths = ["foo"],' in rendered).equals(True)
-    env.expect.that_bool('bin_paths = ["foo-cli"],' in rendered).equals(True)
-    env.expect.that_bool('data_paths = ["share"],' in rendered).equals(True)
-    env.expect.that_bool('include_paths = ["foo.h"],' in rendered).equals(True)
+    env.expect.that_str(rendered).contains('wheel = "foo-1.0.0-py3-none-any.whl",')
+    env.expect.that_str(rendered).contains('site_paths = ["foo"],')
+    env.expect.that_str(rendered).contains('bin_paths = ["foo-cli"],')
+    env.expect.that_str(rendered).contains('data_paths = ["share"],')
+    env.expect.that_str(rendered).contains('include_paths = ["foo.h"],')
+    env.expect.that_str(rendered).contains('name = "install",')
+    env.expect.that_str(rendered).contains('name = "install_precompile",')
+    env.expect.that_str(rendered).contains('precompile = "enabled",')
+    env.expect.that_str(rendered).contains('name = "install_no_precompile",')
+    env.expect.that_str(rendered).contains('precompile = "disabled",')
+    env.expect.that_str(rendered).contains('package_name = "foo",')
+    env.expect.that_str(rendered).contains('package_version = "1.0.0",')
+    env.expect.that_str(rendered).contains('install_exclude_globs = ["tests/**"],')
+
+    # Canonicalizes distribution name, preserves local version segment and raw version text.
+    complex_name = render_wheel_file_build_for_testing(
+        filename = "Foo_Bar-1.0.0+cu124-1-cp312-cp312-manylinux_2_17_x86_64.whl",
+        inspection_data = {"site_paths": ["foo_bar"]},
+    )
+    env.expect.that_str(complex_name).contains('package_name = "foo-bar",')
+    env.expect.that_str(complex_name).contains('package_version = "1.0.0+cu124",')
+
+    unnormalized_ver = render_wheel_file_build_for_testing(
+        filename = "foo-01.0-py3-none-any.whl",
+        inspection_data = {"site_paths": ["foo"]},
+    )
+    env.expect.that_str(unnormalized_ver).contains('package_version = "01.0",')
+
+    # Explicit wheel_target (canonical label for local wheels) does not break filename parsing.
+    overridden = render_wheel_file_build_for_testing(
+        filename = "cowsay-6.1-py3-none-any.whl",
+        wheel_target = "@@ext+//:cowsay-6.1-py3-none-any.whl",
+        inspection_data = {"site_paths": ["cowsay"]},
+        site_paths = ["custom_cowsay"],
+    )
+    env.expect.that_str(overridden).contains('wheel = "@@ext+//:cowsay-6.1-py3-none-any.whl",')
+    env.expect.that_str(overridden).contains('package_name = "cowsay",')
+    env.expect.that_str(overridden).contains('package_version = "6.1",')
+    env.expect.that_str(overridden).contains('site_paths = ["custom_cowsay"],')
 
 def _test_wheel_file_build_metadata_paths(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

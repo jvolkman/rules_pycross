@@ -191,6 +191,31 @@ def spoke_wheel_sel_target(slot = "", extra = ""):
     base = "_wheel_sel_[{}]".format(extra) if extra else "_wheel_sel"
     return base + _slot_sfx(slot)
 
+def spoke_install_sel_target(slot = "", extra = ""):
+    """Return internal wheel-install selector alias target name (`_install_sel[_<slot>]`)."""
+    base = "_install_sel_[{}]".format(extra) if extra else "_install_sel"
+    return base + _slot_sfx(slot)
+
+def spoke_sdist_install_target(slot = "", extra = ""):
+    """Return internal spoke-local dep-free sdist wheel install target name (`_sdist_install[_<slot>]`)."""
+    base = "_sdist_install_[{}]".format(extra) if extra else "_sdist_install"
+    return base + _slot_sfx(slot)
+
+def wheel_install_target_name(precompile = ""):
+    """Return the dep-free install target name inside `pycross_wheel_file`.
+
+    Args:
+        precompile: Per-package precompile mode (`""`, `"auto"`, `"enabled"`, or `"disabled"`).
+
+    Returns:
+        Target name string (`"install"`, `"install_precompile"`, or `"install_no_precompile"`).
+    """
+    if precompile == "enabled":
+        return "install_precompile"
+    if precompile == "disabled":
+        return "install_no_precompile"
+    return "install"
+
 def spoke_sdist_target(slot = "", extra = ""):
     """Return version-free sdist alias target name (`sdist[_<slot>]`)."""
     base = "sdist_[{}]".format(extra) if extra else "sdist"

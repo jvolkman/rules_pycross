@@ -15,7 +15,7 @@ the `actual` target under a platform or flag transition.
 """
 
 load("@rules_python//python:py_info.bzl", "PyInfo")
-load(":deferred_failure.bzl", "register_failure_action")
+load(":deferred_failure.bzl", "register_failure_action", "unsupported_wheel_message")
 load(
     ":providers.bzl",
     "PycrossExtractedWheelInfo",
@@ -33,12 +33,25 @@ def _format_proxy_label(label):
 # Visible for testing
 format_proxy_label_for_testing = _format_proxy_label
 
-def _register_unsupported_proxy_failure(ctx):
+def _register_unsupported_proxy_failure(ctx, include_dir = False):
+    package = getattr(ctx.attr, "package", "")
+    name_hash = hash(ctx.label.name) & 0xffffffff
+    out = ctx.actions.declare_file("_unsupported_%x.out" % name_hash)
+    out_dir = ctx.actions.declare_directory("_unsupported_%x.dir" % name_hash) if include_dir else None
+    outputs = [out, out_dir] if out_dir else [out]
+    if package:
+        register_failure_action(
+            ctx,
+            outputs = outputs,
+            message = unsupported_wheel_message(package),
+            mnemonic = "PycrossUnsupportedWheel",
+            progress_message = "Rejecting unsupported wheel %s" % package,
+        )
+        return out, out_dir, package
     pkg_id = _format_proxy_label(ctx.label)
-    out = ctx.actions.declare_file("_unsupported_%x.out" % (hash(ctx.label.name) & 0xffffffff))
     register_failure_action(
         ctx,
-        outputs = [out],
+        outputs = outputs,
         message = (
             "Target {} is not available for the selected target environment " +
             "(no matching platform marker, artifact, or variant branch)."
@@ -46,7 +59,7 @@ def _register_unsupported_proxy_failure(ctx):
         mnemonic = "PycrossUnsupportedPackage",
         progress_message = "Rejecting unavailable target %s" % pkg_id,
     )
-    return out, pkg_id
+    return out, out_dir, pkg_id
 
 # ---- Platform transition -----------------------------------------------------
 
@@ -81,13 +94,18 @@ def _pycross_library_proxy_impl(ctx):
         ]
 
     # When actual is the generic no_match_error sentinel (empty `package`),
-    # replace it with a failure action naming this proxy's package.
+    # replace it with a failure action naming this proxy's package. Also emit
+    # PycrossExtractedWheelInfo and OutputGroupInfo(dist_info) so downstream
+    # pycross_wheel_cc_import / pycross_dist_info targets defer to execution
+    # cleanly instead of failing during analysis.
     if PycrossUnsupportedWheelInfo in actual and not actual[PycrossUnsupportedWheelInfo].package:
-        out, pkg_id = _register_unsupported_proxy_failure(ctx)
+        out, out_dir, pkg_id = _register_unsupported_proxy_failure(ctx, include_dir = True)
         return [
             DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out])),
             PyInfo(transitive_sources = depset()),
+            PycrossExtractedWheelInfo(site_packages = out_dir),
             PycrossUnsupportedWheelInfo(package = pkg_id),
+            OutputGroupInfo(dist_info = depset([out])),
         ]
 
     if deps:
@@ -123,12 +141,22 @@ def _pycross_library_proxy_impl(ctx):
 
     return providers
 
-def make_library_proxy_rule(cfg = None, platform_mandatory = False, supports_deps = True, doc = None):
+def make_library_proxy_rule(
+        cfg = None,
+        rule_cfg = None,
+        platform_mandatory = False,
+        include_platform_attr = True,
+        supports_deps = True,
+        doc = None):
     """Create a library proxy rule forwarding PyInfo and pycross providers with an optional transition.
 
     Args:
-        cfg: Optional transition to attach to the `actual` attribute.
+        cfg: Optional outgoing transition to attach to the `actual` attribute only
+            (leaving `deps` in the caller's configuration).
+        rule_cfg: Optional incoming transition to attach to the rule itself
+            (transitioning both `actual` and `deps`). Mutually exclusive with `cfg`.
         platform_mandatory: Whether the `platform` attribute is mandatory when `cfg` is set.
+        include_platform_attr: Whether to add a `platform` attribute when `cfg` is set.
         supports_deps: Whether to expose `deps` and `PY_COMMON_ATTRS` for PyInfo merging.
             When False, `actual` is mandatory and providers are forwarded directly.
         doc: Optional rule documentation string.
@@ -136,6 +164,8 @@ def make_library_proxy_rule(cfg = None, platform_mandatory = False, supports_dep
     Returns:
         A `rule` value.
     """
+    if cfg != None and rule_cfg != None:
+        fail("make_library_proxy_rule cannot set both `cfg` and `rule_cfg`")
     if cfg != None:
         actual_doc = "The primary target to forward providers from (analyzed under the transition)."
     elif supports_deps:
@@ -159,23 +189,32 @@ def make_library_proxy_rule(cfg = None, platform_mandatory = False, supports_dep
             providers = [PyInfo],
             doc = "Additional dependencies to merge into the PyInfo provider.",
         )
+        attrs["package"] = attr.string(
+            default = "",
+            doc = "Optional human-readable package identifier (e.g. 'numpy@1.26.0') used in unsupported-wheel diagnostics.",
+        )
         attrs.update(PY_COMMON_ATTRS)
-    if cfg != None:
+    if cfg != None and include_platform_attr:
         attrs["platform"] = attr.label(
             mandatory = platform_mandatory,
             doc = "The target platform to transition to.",
         )
+    if cfg != None or rule_cfg != None:
         attrs["_allowlist_function_transition"] = attr.label(
             default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist"),
         )
     default_doc = (
         "Forwards PyInfo and pycross-specific providers from a target, optionally merging additional deps." if supports_deps else "Forwards PyInfo and pycross-specific providers from a target."
     )
+    rule_kwargs = {}
+    if rule_cfg != None:
+        rule_kwargs["cfg"] = rule_cfg
     return rule(
         implementation = _pycross_library_proxy_impl,
         doc = doc or default_doc,
         attrs = attrs,
         provides = [DefaultInfo, PyInfo],
+        **rule_kwargs
     )
 
 # Non-transitioning variant with deps merging (used in lock repos).
@@ -211,7 +250,7 @@ def _pycross_file_proxy_impl(ctx):
     actual = ctx.attr.actual[0] if type(ctx.attr.actual) == "list" else ctx.attr.actual
 
     if PycrossUnsupportedWheelInfo in actual and not actual[PycrossUnsupportedWheelInfo].package:
-        out, pkg_id = _register_unsupported_proxy_failure(ctx)
+        out, _out_dir, pkg_id = _register_unsupported_proxy_failure(ctx, include_dir = False)
         return [
             DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out])),
             PycrossUnsupportedWheelInfo(package = pkg_id),
