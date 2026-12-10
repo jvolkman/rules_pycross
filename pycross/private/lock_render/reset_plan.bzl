@@ -5,9 +5,9 @@ the repos' `_variants` flags). A package whose install and whole dependency
 closure don't depend on them is installed with those settings reset
 (`pycross_reset_wheel_library`), so every repo shares one install. Packages
 that may fall back to an sdist build only reset where a wheel matches: the
-build's tools can depend on the variant. Packages with post-install patches or
-a custom build target, or with variant-gated edges stay in the caller's
-configuration, and so does everything that depends on them.
+build's tools can depend on the variant. Packages with a custom build target,
+or with variant-gated edges stay in the caller's configuration, and so does
+everything that depends on them.
 
 Cycle members' underlying `_raw` wheel libraries exclude intra-SCC edges and
 reset independently when their own install and external closure are resettable;
@@ -115,7 +115,7 @@ def compute_workspace_reset_states(packages, repo_map, conflict_pairs, workspace
         pkg = packages[key]
         resolved = _resolved_wheel_candidates(pkg, repo_map)
         extras_proxy = is_extras_proxy(key, pkg)
-        if pkg.get("post_install_patches") or pkg.get("build_target"):
+        if pkg.get("build_target"):
             return "never"
 
         base_status = None

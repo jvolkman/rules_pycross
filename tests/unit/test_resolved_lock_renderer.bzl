@@ -663,9 +663,12 @@ def _test_reset_plan_impl(env, target):
             "wheel_candidates": [_whl("above_whl", "above_gated-1.0-py3-none-any.whl")],
             "marker_dependencies": [{"key": "gated@1.0"}],
         },
+        "custom-build@1.0": {
+            "wheel_candidates": [],
+            "build_target": "//:custom_wheel",
+        },
         "patched@1.0": {
             "wheel_candidates": [_whl("patched_whl", "patched-1.0-py3-none-any.whl")],
-            "post_install_patches": ["//:p.patch"],
         },
         "no-wheel@1.0": {"sdist_file": {"key": "no_wheel_sdist"}},
         "above-no-wheel@1.0": {
@@ -687,7 +690,8 @@ def _test_reset_plan_impl(env, target):
     env.expect.that_collection(_library(sp["uses-leaf"], "pkg")).contains_exactly(["pycross_resettable_wheel_library", "None"]).in_order()
     env.expect.that_str(_library(sp["gated"], "pkg")[0]).equals("pycross_wheel_library")
     env.expect.that_str(_library(sp["above-gated"], "pkg")[0]).equals("pycross_wheel_library")
-    env.expect.that_str(_library(sp["patched"], "pkg")[0]).equals("pycross_wheel_library")
+    env.expect.that_str(_library(sp["custom-build"], "pkg")[0]).equals("pycross_wheel_library")
+    env.expect.that_collection(_library(sp["patched"], "pkg")).contains_exactly(["pycross_resettable_wheel_library", "None"]).in_order()
     env.expect.that_str(_library(sp["above-no-wheel"], "pkg")[0]).equals("pycross_wheel_library")
     env.expect.that_collection(_library(sp["cyc"], "pkg")).contains_exactly(["pycross_resettable_wheel_library", "None"]).in_order()
     env.expect.that_collection(_library(sp["above-cyc"], "pkg")).contains_exactly(["pycross_resettable_wheel_library", "None"]).in_order()

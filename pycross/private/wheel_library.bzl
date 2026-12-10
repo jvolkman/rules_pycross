@@ -58,6 +58,10 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
 
     for install_exclude_glob in ctx.attr.install_exclude_globs:
         args.add("--install-exclude-glob", install_exclude_glob)
+    for wheel_glob in sorted(ctx.attr.match_install_exclude_globs.keys()):
+        for install_exclude_glob in ctx.attr.match_install_exclude_globs[wheel_glob]:
+            args.add("--match-install-exclude-glob", wheel_glob)
+            args.add(install_exclude_glob)
 
     args.add("--entry-points-output", entry_points)
 
@@ -439,6 +443,9 @@ _WHEEL_LIBRARY_ATTRS = dict({
     "install_exclude_globs": attr.string_list(
         doc = "A list of globs for files to exclude during installation.",
     ),
+    "match_install_exclude_globs": attr.string_list_dict(
+        doc = "Optional map of wheel-filename `fnmatch` glob to install-exclude globs applied only when the installed wheel filename matches.",
+    ),
     "post_install_patches": attr.label_list(
         doc = "A list of patches to apply after installation.",
         allow_files = True,
@@ -514,18 +521,28 @@ def make_wheel_library_rule(cfg = None):
 pycross_wheel_library = make_wheel_library_rule()
 
 def _pycross_wheel_metadata_impl(ctx):
-    return [
+    upstream = ctx.attr.wheel[PycrossPackageInfo] if PycrossPackageInfo in ctx.attr.wheel else None
+    site_paths = ctx.attr.site_paths or (upstream.site_paths if upstream else [])
+    site_paths_exact = (
+        ctx.attr.site_paths_exact if ctx.attr.site_paths else (
+            getattr(upstream, "site_paths_exact", ctx.attr.site_paths_exact) if upstream else ctx.attr.site_paths_exact
+        )
+    )
+    providers = [
         DefaultInfo(files = depset(ctx.files.wheel)),
         PycrossPackageInfo(
-            package_name = "",
-            package_version = "",
-            site_paths = ctx.attr.site_paths,
-            site_paths_exact = ctx.attr.site_paths_exact,
-            bin_paths = ctx.attr.bin_paths,
-            data_paths = ctx.attr.data_paths,
-            include_paths = ctx.attr.include_paths,
+            package_name = upstream.package_name if upstream else "",
+            package_version = upstream.package_version if upstream else "",
+            site_paths = site_paths,
+            site_paths_exact = site_paths_exact,
+            bin_paths = ctx.attr.bin_paths or (upstream.bin_paths if upstream else []),
+            data_paths = ctx.attr.data_paths or (upstream.data_paths if upstream else []),
+            include_paths = ctx.attr.include_paths or (upstream.include_paths if upstream else []),
         ),
     ]
+    if PycrossUnsupportedWheelInfo in ctx.attr.wheel:
+        providers.append(ctx.attr.wheel[PycrossUnsupportedWheelInfo])
+    return providers
 
 pycross_wheel_metadata = rule(
     doc = "Wraps a wheel target to provide `PycrossPackageInfo` metadata without installing the wheel.",

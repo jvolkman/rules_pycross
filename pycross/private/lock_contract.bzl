@@ -201,6 +201,11 @@ def spoke_sdist_install_target(slot = "", extra = ""):
     base = "_sdist_install_[{}]".format(extra) if extra else "_sdist_install"
     return base + _slot_sfx(slot)
 
+def spoke_patched_sdist_wheel_target(slot = "", extra = ""):
+    """Return internal patched sdist wheel target name (`_patched_sdist_wheel[_<slot>]`)."""
+    base = "_patched_sdist_wheel_[{}]".format(extra) if extra else "_patched_sdist_wheel"
+    return base + _slot_sfx(slot)
+
 def wheel_install_target_name(precompile = ""):
     """Return the dep-free install target name inside `pycross_wheel_file`.
 
@@ -361,3 +366,7 @@ def whldir_name(pkg_key):
     parts = parse_package_key(pkg_key)
     ver_with_tag = "{}~{}".format(parts.version, parts.tag) if parts.tag else parts.version
     return "{}-{}.whldir".format(underscore_name(parts.name), ver_with_tag)
+
+def patched_whldir_name(pkg_key):
+    """Return a distinct TreeArtifact directory name for `pycross_patch_wheel` (`_patched_<whldir>`)."""
+    return "_patched_" + whldir_name(pkg_key)

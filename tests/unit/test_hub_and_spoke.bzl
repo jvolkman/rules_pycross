@@ -124,9 +124,12 @@ def _test_workspace_reset_states_parity_impl(env, target):
             "wheel_candidates": [_wheel("sdist_univ-1.0-py3-none-any.whl", "k_su")],
             "sdist_file": {"key": "s_su"},
         },
+        "custom-build@1.0": {
+            "wheel_candidates": [],
+            "build_target": "@@//custom:wheel",
+        },
         "patched@1.0": {
             "wheel_candidates": [_wheel("patched-1.0-py3-none-any.whl", "k_pat")],
-            "post_install_patches": ["@@//:p.patch"],
         },
         "variant-edge@1.0": {
             "wheel_candidates": [_wheel("variant_edge-1.0-py3-none-any.whl", "k_ve")],
@@ -134,7 +137,7 @@ def _test_workspace_reset_states_parity_impl(env, target):
         },
         "cond-never@1.0": {
             "wheel_candidates": [_wheel("cond_never-1.0-py3-none-any.whl", "k_cn")],
-            "marker_dependencies": [{"key": "patched@1.0", "marker": "sys_platform == 'win32'"}],
+            "marker_dependencies": [{"key": "custom-build@1.0", "marker": "sys_platform == 'win32'"}],
         },
         "above-gated@1.0": {
             "wheel_candidates": [_wheel("above_gated-1.0-py3-none-any.whl", "k_ag")],
@@ -160,7 +163,7 @@ def _test_workspace_reset_states_parity_impl(env, target):
             "wheel_candidates": [_wheel("mix_a-1.0-py3-none-any.whl", "k_ma")],
             "marker_dependencies": [
                 {"key": "mix-b@1.0", "marker": None},
-                {"key": "patched@1.0", "marker": None},
+                {"key": "custom-build@1.0", "marker": None},
             ],
         },
         "mix-b@1.0": {
@@ -188,7 +191,8 @@ def _test_workspace_reset_states_parity_impl(env, target):
         "pure@1.0": "always",
         "sdist-capable@1.0": "gated",
         "sdist-univ@1.0": "always",
-        "patched@1.0": "never",
+        "custom-build@1.0": "never",
+        "patched@1.0": "always",
         "variant-edge@1.0": "never",
         "cond-never@1.0": "gated",
         "above-gated@1.0": "gated",
@@ -794,13 +798,47 @@ def _test_shared_install_spoke_rendering_impl(env, target):
         "sdist-only@1.0.0": {
             "wheel_candidates": [],
             "sdist_file": {"key": "s_only"},
-        },
-        "patched@1.0.0": {
-            "wheel_candidates": [_wheel("patched-1.0.0-py3-none-any.whl", "k_pat")],
-            "post_install_patches": ["@@//:p.patch"],
+            "sdist_wheel_mods": {
+                "patches": [
+                    {"match": "*manylinux*", "patch": "@@//:linux.patch"},
+                    {"match": "*musllinux*", "patch": "@@//:linux.patch"},
+                ],
+                "exclude_globs": ["tests/**"],
+                "match_exclude_globs": {"*win*": ["*.pdb"]},
+            },
         },
         "tagged@1.0.0": {
-            "wheel_candidates": [_wheel("tagged-1.0.0-py3-none-any.whl", "k_tag")],
+            "wheel_candidates": [
+                {
+                    "filename": "tagged-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl",
+                    "file_reference": {"key": "k_tag_linux"},
+                    "wheel_mods": {
+                        "install_exclude_globs": ["*.bak", "*.sym"],
+                        "site_paths": ["tagged_linux"],
+                    },
+                },
+                {
+                    "filename": "tagged-1.0.0-cp312-cp312-macosx_14_0_arm64.whl",
+                    "file_reference": {"key": "k_tag_macos"},
+                    "wheel_mods": {
+                        "install_exclude_globs": ["*.bak"],
+                    },
+                },
+            ],
+            "sdist_file": {"key": "s_tag"},
+            "sdist_wheel_mods": {"exclude_globs": ["*.bak"]},
+            "site_paths": ["tagged_default"],
+            "wheel_library_tags": ["local"],
+        },
+        "tagged-univ@1.0.0": {
+            "wheel_candidates": [
+                {
+                    "filename": "tagged_univ-1.0.0-py3-none-any.whl",
+                    "file_reference": {"key": "k_tag_univ"},
+                    "wheel_mods": {"install_exclude_globs": ["top_pkg/**"]},
+                },
+            ],
+            "sdist_file": {"key": "s_tag_univ"},
             "wheel_library_tags": ["local"],
         },
     }
@@ -813,8 +851,11 @@ def _test_shared_install_spoke_rendering_impl(env, target):
         "s_vs": "@pypi_vdep_sdist_tar//file:vdep_sdist-1.0.0.tar.gz",
         "k_gdc": "@pypi_gdc//:wheel",
         "s_only": "@pypi_sdist_only_tar//file:sdist_only-1.0.0.tar.gz",
-        "k_pat": "@pypi_patched//:wheel",
-        "k_tag": "@pypi_tagged//:wheel",
+        "k_tag_linux": "@pypi_tagged_linux//:wheel",
+        "k_tag_macos": "@pypi_tagged_macos//:wheel",
+        "s_tag": "@pypi_tagged_tar//file:tagged-1.0.0.tar.gz",
+        "k_tag_univ": "@pypi_tagged_univ//:wheel",
+        "s_tag_univ": "@pypi_tagged_univ_tar//file:tagged_univ-1.0.0.tar.gz",
     }
 
     # Verify wheel_target_map overrides both local_wheels file_ref["label"] and merged_repo_map.
@@ -825,6 +866,8 @@ def _test_shared_install_spoke_rendering_impl(env, target):
     sdist_map = {
         "vdep-sdist@1.0.0": "@ws__sdist_vdep_sdist__1_0_0//:wheel",
         "sdist-only@1.0.0": "@ws__sdist_sdist_only__1_0_0//:wheel",
+        "tagged@1.0.0": "@ws__sdist_tagged__1_0_0//:wheel",
+        "tagged-univ@1.0.0": "@ws__sdist_tagged_univ__1_0_0//:wheel",
     }
     slots = assign_fork_slots(pkgs)
     reset_states = compute_workspace_reset_states(pkgs, rmap, cp, "ws", slots)
@@ -873,13 +916,35 @@ def _test_shared_install_spoke_rendering_impl(env, target):
     env.expect.that_str(vs_build).contains('"@pypi_vdep_sdist_linux//:install"')
     env.expect.that_str(vs_build).contains('":_sdist_install"')
 
-    # post_install_patches and wheel_library_tags keep spoke-local pycross_wheel_library.
-    pat_build = render_spoke_build(spokes["patched"].payload)
-    env.expect.that_str(pat_build).contains("pycross_wheel_library(")
-    env.expect.that_str(pat_build).contains("post_install_patches = [")
+    # sdist_wheel_mods with patches emits pycross_patch_wheel (deduping repeated patch labels via patch_indices)
+    # and wires both _wheel_sel and spoke-local pycross_wheel_library (with match_install_exclude_globs) to it.
+    sdist_build = render_spoke_build(spokes["sdist-only"].payload)
+    env.expect.that_str(sdist_build).contains('load("@rules_pycross//pycross/private:patch_wheel.bzl", "pycross_patch_wheel")')
+    env.expect.that_str(sdist_build).contains('name = "_patched_sdist_wheel",')
+    env.expect.that_str(sdist_build).contains('whldir_name = "_patched_sdist_only-1.0.0.whldir",')
+    env.expect.that_str(sdist_build).contains("patch_indices = [0,0],")
+    env.expect.that_str(sdist_build).contains('actual = ":_patched_sdist_wheel",')
+    env.expect.that_str(sdist_build).contains("match_install_exclude_globs = {")
+    env.expect.that_str(sdist_build).contains('"*win*": ["*.pdb"],')
+
+    # wheel_library_tags keeps spoke-local pycross_wheel_library:
+    # - promotes excludes common to all branches ("*.bak") to install_exclude_globs,
+    # - keeps branch-specific excludes ("*.sym") in match_install_exclude_globs,
+    # - wraps sdist fallback in pycross_wheel_metadata and omits site_paths on pycross_wheel_library
+    #   so per-wheel site_paths overrides on @pypi_*//:wheel are not clobbered.
     tag_build = render_spoke_build(spokes["tagged"].payload)
     env.expect.that_str(tag_build).contains("pycross_resettable_wheel_library(")
     env.expect.that_str(tag_build).contains("tags = [")
+    env.expect.that_str(tag_build).contains('install_exclude_globs = [\n        "*.bak",\n    ],')
+    env.expect.that_str(tag_build).contains('"tagged-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl": ["*.sym"],')
+    env.expect.that_str(tag_build).contains('name = "_sdist_wheel_meta",')
+    env.expect.that_bool("site_paths = [" in tag_build.split("pycross_resettable_wheel_library(")[1]).equals(False)
+
+    # wheel_library_tags with a universal py3-none-any wheel + unreachable sdist still promotes
+    # common wheel_mods.install_exclude_globs to install_exclude_globs (no unreachable sdist wipeout).
+    tag_univ_build = render_spoke_build(spokes["tagged-univ"].payload)
+    env.expect.that_str(tag_univ_build).contains('install_exclude_globs = [\n        "top_pkg/**",')
+    env.expect.that_bool("match_install_exclude_globs" in tag_univ_build).equals(False)
 
 def _test_shared_install_spoke_rendering(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

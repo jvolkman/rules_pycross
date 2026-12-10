@@ -106,7 +106,9 @@ def _validate_override_packages(override_configs, workspaces, resolved_locks):
                     ", ".join(sorted(known_names[pkg_name].keys())),
                 ))
 
-_WHEEL_MOD_ATTRS = (
+_ORDERED_WHEEL_MOD_ATTRS = ("patches",)
+
+_SET_WHEEL_MOD_ATTRS = (
     "install_exclude_globs",
     "site_paths",
     "bin_paths",
@@ -114,40 +116,61 @@ _WHEEL_MOD_ATTRS = (
     "include_paths",
 )
 
-def _wheel_mods_from_pkg(pkg):
-    """Extract wheel-repo-scoped customization attrs from a merged package dict, or None if none.
+_WHEEL_MOD_ATTRS = _ORDERED_WHEEL_MOD_ATTRS + _SET_WHEEL_MOD_ATTRS
 
-    Values are sorted and deduplicated so workspaces specifying identical
-    globs/paths in different orders share the same wheel repository.
+def _normalize_wheel_mods(wheel_mods):
+    """Canonicalize wheel-repo-scoped customizations for deduplication and attr passing.
+
+    Order-sensitive attributes (`patches`) preserve first-occurrence declaration order.
+    Set-like attributes (`install_exclude_globs`, `*_paths`) are sorted and deduplicated
+    so workspaces specifying identical globs/paths in different orders share one wheel repo.
     """
-    mods = {}
-    for attr_name in _WHEEL_MOD_ATTRS:
-        val = pkg.get(attr_name)
+    if not wheel_mods:
+        return None
+    normalized = {}
+    for attr_name in _ORDERED_WHEEL_MOD_ATTRS:
+        val = wheel_mods.get(attr_name)
         if val:
-            mods[attr_name] = sorted({v: True for v in val}.keys())
-    return mods if mods else None
+            normalized[attr_name] = list({v: True for v in val}.keys())
+    for attr_name in _SET_WHEEL_MOD_ATTRS:
+        val = wheel_mods.get(attr_name)
+        if val:
+            normalized[attr_name] = sorted({v: True for v in val}.keys())
+    return normalized if normalized else None
+
+def _effective_wheel_mods(pkg, cand = None):
+    """Merge package-level wheel defaults with per-candidate `wheel_mods` from `<fmt>.wheel`."""
+    cand_mods = cand.get("wheel_mods") if cand else None
+    mods = {}
+    if cand_mods and cand_mods.get("patches"):
+        mods["patches"] = cand_mods["patches"]
+
+    excludes = list(pkg.get("install_exclude_globs") or [])
+    if cand_mods and cand_mods.get("install_exclude_globs"):
+        excludes.extend(cand_mods["install_exclude_globs"])
+    if excludes:
+        mods["install_exclude_globs"] = excludes
+
+    for attr_name in ("site_paths", "bin_paths", "data_paths", "include_paths"):
+        val = (cand_mods.get(attr_name) if cand_mods else None) or pkg.get(attr_name)
+        if val:
+            mods[attr_name] = val
+
+    return _normalize_wheel_mods(mods)
 
 def _wheel_mods_key(wheel_mods):
     """Return a hashable tuple key for `wheel_mods`, or None when empty."""
-    if not wheel_mods:
+    norm = _normalize_wheel_mods(wheel_mods)
+    if not norm:
         return None
-    parts = []
-    for attr_name in _WHEEL_MOD_ATTRS:
-        val = wheel_mods.get(attr_name)
-        if val:
-            parts.append((attr_name, tuple(sorted({v: True for v in val}.keys()))))
-    return tuple(parts) if parts else None
+    return tuple([(attr_name, tuple(norm[attr_name])) for attr_name in _WHEEL_MOD_ATTRS if attr_name in norm])
 
 def _wheel_mods_suffix(wheel_mods):
     """Return `_w_<hash8>` when `wheel_mods` is non-empty, else empty string."""
-    if not _wheel_mods_key(wheel_mods):
+    norm = _normalize_wheel_mods(wheel_mods)
+    if not norm:
         return ""
-    canonical = {
-        attr_name: sorted({v: True for v in wheel_mods[attr_name]}.keys())
-        for attr_name in _WHEEL_MOD_ATTRS
-        if wheel_mods.get(attr_name)
-    }
-    return "_w_" + hex_hash8(json.encode(canonical))
+    return "_w_" + hex_hash8(json.encode(norm))
 
 def _remote_file_dedup_key(key, file, index_tuple, wheel_mods = None):
     """Return the cross-workspace deduplication key for a remote file.
@@ -558,8 +581,8 @@ def create_repos(
         # candidates (both remote wheels and local_wheels), folding wheel-scoped
         # customizations into the dedup key.
         for pkg_key, pkg in sorted(merged_packages.items()):
-            wheel_mods = _wheel_mods_from_pkg(pkg)
             for cand in pkg.get("wheel_candidates", []):
+                wheel_mods = _effective_wheel_mods(pkg, cand)
                 filename = cand["filename"]
                 file_ref = cand.get("file_reference", {})
                 if "label" in file_ref:
@@ -797,6 +820,7 @@ validate_override_packages_for_testing = _validate_override_packages
 normalize_override_name_for_testing = _normalize_override_name
 remote_file_dedup_key_and_repo_name_for_testing = _remote_file_dedup_key_and_repo_name
 local_wheel_dedup_key_and_repo_name_for_testing = _local_wheel_dedup_key_and_repo_name
+effective_wheel_mods_for_testing = _effective_wheel_mods
 known_packages_from_lock_for_testing = _known_packages_from_lock
 extra_build_tool_names_for_testing = _extra_build_tool_names
 filter_package_repo_overrides_for_testing = _filter_package_repo_overrides

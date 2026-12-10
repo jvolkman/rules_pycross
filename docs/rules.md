@@ -181,8 +181,9 @@ Use one target per library, as with `cc_import`, and connect them with
 load("@rules_pycross//pycross:defs.bzl", "pycross_wheel_library")
 
 pycross_wheel_library(<a href="#pycross_wheel_library-name">name</a>, <a href="#pycross_wheel_library-deps">deps</a>, <a href="#pycross_wheel_library-bin_paths">bin_paths</a>, <a href="#pycross_wheel_library-data_paths">data_paths</a>, <a href="#pycross_wheel_library-include_paths">include_paths</a>, <a href="#pycross_wheel_library-install_exclude_globs">install_exclude_globs</a>,
-                      <a href="#pycross_wheel_library-package_name">package_name</a>, <a href="#pycross_wheel_library-package_version">package_version</a>, <a href="#pycross_wheel_library-post_install_patches">post_install_patches</a>, <a href="#pycross_wheel_library-precompile">precompile</a>,
-                      <a href="#pycross_wheel_library-precompile_invalidation_mode">precompile_invalidation_mode</a>, <a href="#pycross_wheel_library-precompile_optimize_level">precompile_optimize_level</a>, <a href="#pycross_wheel_library-site_paths">site_paths</a>, <a href="#pycross_wheel_library-wheel">wheel</a>)
+                      <a href="#pycross_wheel_library-match_install_exclude_globs">match_install_exclude_globs</a>, <a href="#pycross_wheel_library-package_name">package_name</a>, <a href="#pycross_wheel_library-package_version">package_version</a>,
+                      <a href="#pycross_wheel_library-post_install_patches">post_install_patches</a>, <a href="#pycross_wheel_library-precompile">precompile</a>, <a href="#pycross_wheel_library-precompile_invalidation_mode">precompile_invalidation_mode</a>,
+                      <a href="#pycross_wheel_library-precompile_optimize_level">precompile_optimize_level</a>, <a href="#pycross_wheel_library-site_paths">site_paths</a>, <a href="#pycross_wheel_library-wheel">wheel</a>)
 </pre>
 
 Installs a Python wheel into a TreeArtifact directory and exposes it as a `PyInfo` library.
@@ -198,6 +199,7 @@ Installs a Python wheel into a TreeArtifact directory and exposes it as a `PyInf
 | <a id="pycross_wheel_library-data_paths"></a>data_paths |  The list of data paths provided by this wheel.   | List of strings | optional |  `[]`  |
 | <a id="pycross_wheel_library-include_paths"></a>include_paths |  The list of include paths provided by this wheel.   | List of strings | optional |  `[]`  |
 | <a id="pycross_wheel_library-install_exclude_globs"></a>install_exclude_globs |  A list of globs for files to exclude during installation.   | List of strings | optional |  `[]`  |
+| <a id="pycross_wheel_library-match_install_exclude_globs"></a>match_install_exclude_globs |  Optional map of wheel-filename `fnmatch` glob to install-exclude globs applied only when the installed wheel filename matches.   | <a href="https://bazel.build/rules/lib/dict">Dictionary: String -> List of strings</a> | optional |  `{}`  |
 | <a id="pycross_wheel_library-package_name"></a>package_name |  The name of the package. Used for providing PycrossPackageInfo.   | String | optional |  `""`  |
 | <a id="pycross_wheel_library-package_version"></a>package_version |  The version of the package. Used for providing PycrossPackageInfo.   | String | optional |  `""`  |
 | <a id="pycross_wheel_library-post_install_patches"></a>post_install_patches |  A list of patches to apply after installation.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |

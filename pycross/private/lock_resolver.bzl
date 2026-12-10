@@ -1,11 +1,14 @@
 """Starlark implementation of the raw lock resolver."""
 
 load("@pypackaging.bzl", "pypackaging")
+load(":fnmatch.bzl", "compile_glob", "match_compiled_glob")
 load(
     ":util.bzl",
     "base_package_key",
     "canonicalize_package_key",
     "format_package_key",
+    "has_build_fallback",
+    "is_universal_py3_wheel",
     "parse_package_key",
 )
 load(":variant_util.bzl", "variant_item_qname")
@@ -25,7 +28,6 @@ PASSTHROUGH_PACKAGE_ATTRS = {
     "build_mode": ("auto", "plain"),
     "build_tools_repo": (None, "plain"),
     "install_exclude_globs": ([], "dedup"),
-    "post_install_patches": ([], "label_list"),
     "pre_build_patches": ([], "label_list"),
     "site_hooks": ([], "plain"),
     "site_paths": ([], "plain"),
@@ -35,6 +37,15 @@ PASSTHROUGH_PACKAGE_ATTRS = {
     "wheel_library_tags": ([], "plain"),
     "precompile": ("", "plain"),
 }
+
+_WHEEL_PATH_ATTRS = ("site_paths", "bin_paths", "data_paths", "include_paths")
+
+def _append_unique(dst, items):
+    seen = {v: True for v in dst}
+    for item in items:
+        if item not in seen:
+            seen[item] = True
+            dst.append(item)
 
 def _default_value(default):
     return list(default) if type(default) == "list" else default
@@ -680,8 +691,160 @@ def _parse_local_wheels(local_wheels):
         local_wheels_by_pkg[pkg_key][filename] = label
     return local_wheels_by_pkg
 
-def _prepare_workspace_base(lock_model_packages, local_wheels_by_pkg, annotations_data):
-    """Resolve base packages, remote files, annotations, and cycles once per workspace.
+def _apply_wheel_rules(packages_by_key, pkg_index, wheel_rules, wheel_rule_matches = None):
+    """Apply `<fmt>.wheel` rules (and desugared `post_install_patches`) to resolved packages."""
+    for rule in wheel_rules or []:
+        pkg_spec = rule["package"]
+        if parse_package_key(pkg_spec).extra:
+            fail("wheel '{}' cannot specify an extra; target the base package instead".format(pkg_spec))
+
+        source = rule.get("source", "")
+        match_glob = rule.get("match", "*")
+        if not match_glob:
+            fail("wheel '{}': 'match' must be non-empty".format(pkg_spec))
+
+        rule_desc = rule.get("origin") or 'wheel "{}"'.format(pkg_spec)
+        rule_id = rule.get("id", "")
+        allow_missing = rule.get("allow_missing_package", False)
+        allow_zero = rule.get("allow_zero_match", False)
+        patches = rule.get("patches") or []
+        exclude_globs = rule.get("exclude_globs") or []
+        path_overrides = {attr: list(rule[attr]) for attr in _WHEEL_PATH_ATTRS if rule.get(attr)}
+
+        if allow_missing:
+            _, options = _lookup_pkg_keys(pkg_index, pkg_spec)
+            if not options:
+                continue
+            if source and source != "*":
+                options = [k for k in options if pkg_index.source_by_key.get(k, "") == source]
+                if not options:
+                    continue
+
+        resolved_pkg_keys = _resolve_matching_keys(
+            pkg_spec,
+            pkg_index,
+            rule_desc,
+            source = source,
+            allow_multiple_sources = True,
+        )
+
+        compiled_glob = compile_glob(match_glob)
+        matched_any_wheel = False
+        matched_any_sdist = False
+        available_wheels = []
+
+        for pkg_key in resolved_pkg_keys:
+            entry = packages_by_key.get(pkg_key)
+            if not entry:
+                continue
+            resolved_pkg = entry.resolved_package
+            candidates = resolved_pkg.get("wheel_candidates", [])
+            may_build_from_sdist = bool(
+                resolved_pkg.get("build_target") or
+                (
+                    resolved_pkg.get("sdist_file") and
+                    has_build_fallback(resolved_pkg) and
+                    not any([is_universal_py3_wheel(c["filename"]) for c in candidates])
+                ),
+            )
+
+            pkg_matched_wheels = 0
+            for cand in candidates:
+                fn = cand["filename"]
+                available_wheels.append(fn)
+                if not match_compiled_glob(fn, compiled_glob):
+                    continue
+                pkg_matched_wheels += 1
+                matched_any_wheel = True
+                cand_mods = cand.setdefault("wheel_mods", {})
+                if patches:
+                    _append_unique(cand_mods.setdefault("patches", []), patches)
+                if exclude_globs:
+                    _append_unique(cand_mods.setdefault("install_exclude_globs", []), exclude_globs)
+                for attr_name, val in path_overrides.items():
+                    prev = cand_mods.get(attr_name)
+                    if prev != None and prev != val:
+                        fail("Conflicting '{}' overrides for wheel '{}' of package '{}': {} vs {}".format(
+                            attr_name,
+                            fn,
+                            pkg_key,
+                            prev,
+                            val,
+                        ))
+                    cand_mods[attr_name] = list(val)
+
+            if may_build_from_sdist:
+                matched_any_sdist = True
+                if match_glob != "*" and path_overrides and pkg_matched_wheels == 0 and not allow_zero:
+                    fail(
+                        ("{} sets {} with non-wildcard match '{}' and matched no prebuilt wheels; " +
+                         "path overrides cannot be evaluated conditionally at analysis time for " +
+                         "sdist/build_target wheels (use match = '*' or package() instead)").format(
+                            rule_desc,
+                            ", ".join(sorted(path_overrides.keys())),
+                            match_glob,
+                        ),
+                    )
+                sdist_mods = resolved_pkg.setdefault("sdist_wheel_mods", {})
+                if patches:
+                    sdist_patches = sdist_mods.setdefault("patches", [])
+                    existing_pairs = {(sp["match"], sp["patch"]): True for sp in sdist_patches}
+                    for p in patches:
+                        if ("*", p) in existing_pairs or (match_glob, p) in existing_pairs:
+                            continue
+                        existing_pairs[(match_glob, p)] = True
+                        sdist_patches.append({"match": match_glob, "patch": p})
+                if exclude_globs:
+                    if match_glob == "*":
+                        _append_unique(sdist_mods.setdefault("exclude_globs", []), exclude_globs)
+                    else:
+                        _append_unique(
+                            sdist_mods.setdefault("match_exclude_globs", {}).setdefault(match_glob, []),
+                            exclude_globs,
+                        )
+                if match_glob == "*":
+                    for attr_name, val in path_overrides.items():
+                        prev = sdist_mods.get(attr_name)
+                        if prev != None and prev != val:
+                            fail("Conflicting '{}' overrides for sdist/build_target wheel of package '{}': {} vs {}".format(
+                                attr_name,
+                                pkg_key,
+                                prev,
+                                val,
+                            ))
+                        sdist_mods[attr_name] = list(val)
+                if not sdist_mods:
+                    resolved_pkg.pop("sdist_wheel_mods", None)
+
+        if wheel_rule_matches != None and rule_id:
+            stats = wheel_rule_matches.setdefault(rule_id, {
+                "matched_packages": False,
+                "matched_wheels": False,
+                "matched_sdist": False,
+                "available_wheels": [],
+            })
+            stats["matched_packages"] = True
+            if matched_any_wheel:
+                stats["matched_wheels"] = True
+            if matched_any_sdist:
+                stats["matched_sdist"] = True
+            _append_unique(stats["available_wheels"], available_wheels)
+
+        if not matched_any_wheel and not matched_any_sdist and not allow_zero:
+            avail_desc = ", ".join(sorted({w: True for w in available_wheels}.keys())) if available_wheels else "<none>"
+            fail("{} with match = '{}' matched no wheels (available wheels: {})".format(
+                rule_desc,
+                match_glob,
+                avail_desc,
+            ))
+
+def _prepare_workspace_base(
+        lock_model_packages,
+        local_wheels_by_pkg,
+        annotations_data,
+        wheel_rules = None,
+        wheel_rule_matches = None):
+    """Resolve base packages, remote files, annotations, wheel rules, and cycles once per workspace.
 
     Leaves `lock_model_packages` unmodified so it can be shared across members.
     """
@@ -726,6 +889,14 @@ def _prepare_workspace_base(lock_model_packages, local_wheels_by_pkg, annotation
         annotations,
         wildcard_only_keys,
     )
+
+    if wheel_rules:
+        _apply_wheel_rules(
+            packages_by_key,
+            pkg_index,
+            wheel_rules,
+            wheel_rule_matches = wheel_rule_matches,
+        )
 
     resolved_keys = sorted(packages_by_key.keys())
     repos = {}
@@ -938,7 +1109,9 @@ def resolve(
         annotations_data = None,
         include_transitive = False,
         transitive_testonly = False,
-        ungated_fallback = False):
+        ungated_fallback = False,
+        wheel_rules = None,
+        wheel_rule_matches = None):
     """Resolves dependencies from lock model data.
 
     Args:
@@ -950,6 +1123,8 @@ def resolve(
         ungated_fallback: Give every pin that only has uv conflict-variant branches an
             unconditional fallback (for the workspace's `<ws>__build` repo: sdist builds
             need their tools whichever variant, if any, is selected).
+        wheel_rules: Optional list of per-wheel customization rule dicts.
+        wheel_rule_matches: Optional mutable dict populated with per-rule match statistics.
 
     Returns:
         Struct of resolved lock data.
@@ -959,6 +1134,8 @@ def resolve(
         lock_model_data.get("packages", {}),
         local_wheels_by_pkg,
         annotations_data,
+        wheel_rules = wheel_rules,
+        wheel_rule_matches = wheel_rule_matches,
     )
     return _resolve_member(
         lock_model_data = lock_model_data,
@@ -972,7 +1149,9 @@ def resolve_workspace(
         member_entries,
         local_wheels = None,
         annotations_data = None,
-        shared_packages = False):
+        shared_packages = False,
+        wheel_rules = None,
+        wheel_rule_matches = None):
     """Resolve all member lock models for a workspace, hoisting base work when packages are shared.
 
     Args:
@@ -984,6 +1163,8 @@ def resolve_workspace(
         shared_packages: If True, all members share the same base packages dict
             (`lock_model_data["packages"]`), so package indexing, annotation
             collection, base resolution, and cycle detection run once.
+        wheel_rules: Optional list of per-wheel customization rule dicts.
+        wheel_rule_matches: Optional mutable dict populated with per-rule match statistics.
 
     Returns:
         Dict mapping each member's `name` to its resolved lock dict.
@@ -998,7 +1179,36 @@ def resolve_workspace(
             member_entries[0].lock_model_data.get("packages", {}),
             local_wheels_by_pkg,
             annotations_data,
+            wheel_rules = wheel_rules,
+            wheel_rule_matches = wheel_rule_matches,
         )
+
+    defer_member_wheel_validation = not shared_packages and len(member_entries) > 1 and bool(wheel_rules)
+    effective_wheel_rules = wheel_rules
+    ws_rule_matches = wheel_rule_matches
+    deferred_rules = []
+    if defer_member_wheel_validation:
+        if ws_rule_matches == None:
+            ws_rule_matches = {}
+        effective_wheel_rules = []
+        for idx, rule in enumerate(wheel_rules):
+            relaxed = dict(rule)
+            rule_id = relaxed.get("id") or "_ws_rule_{}".format(idx)
+            relaxed["id"] = rule_id
+            if not rule.get("allow_missing_package", False) or not rule.get("allow_zero_match", False):
+                deferred_rules.append(struct(
+                    id = rule_id,
+                    package = rule["package"],
+                    source = rule.get("source", ""),
+                    match = rule.get("match", "*"),
+                    origin = rule.get("origin") or 'wheel "{}"'.format(rule["package"]),
+                    allow_missing_package = rule.get("allow_missing_package", False),
+                    allow_zero_match = rule.get("allow_zero_match", False),
+                    path_override_attrs = [a for a in _WHEEL_PATH_ATTRS if rule.get(a)],
+                ))
+            relaxed["allow_missing_package"] = True
+            relaxed["allow_zero_match"] = True
+            effective_wheel_rules.append(relaxed)
 
     results = {}
     for entry in member_entries:
@@ -1008,6 +1218,8 @@ def resolve_workspace(
                 entry.lock_model_data.get("packages", {}),
                 local_wheels_by_pkg,
                 annotations_data,
+                wheel_rules = effective_wheel_rules,
+                wheel_rule_matches = ws_rule_matches,
             )
         resolved = _resolve_member(
             lock_model_data = entry.lock_model_data,
@@ -1028,4 +1240,32 @@ def resolve_workspace(
         if resolved.env_packages:
             member_result["env_packages"] = resolved.env_packages
         results[entry.name] = member_result
+
+    for meta in deferred_rules:
+        stats = ws_rule_matches.get(meta.id)
+        if not stats or not stats.get("matched_packages"):
+            if not meta.allow_missing_package:
+                if meta.source and meta.source != "*":
+                    fail('{} entry "{}" with source "{}" matches no packages'.format(meta.origin, meta.package, meta.source))
+                fail('{} entry "{}" matches no packages'.format(meta.origin, meta.package))
+        elif not stats.get("matched_wheels") and not stats.get("matched_sdist"):
+            if not meta.allow_zero_match:
+                avail = sorted({w: True for w in stats.get("available_wheels", [])}.keys())
+                fail("{} with match = '{}' matched no wheels (available wheels: {})".format(
+                    meta.origin,
+                    meta.match,
+                    ", ".join(avail) if avail else "<none>",
+                ))
+        elif meta.path_override_attrs and meta.match != "*" and not stats.get("matched_wheels"):
+            if not meta.allow_zero_match:
+                fail(
+                    ("{} sets {} with non-wildcard match '{}' and matched no prebuilt wheels; " +
+                     "path overrides cannot be evaluated conditionally at analysis time for " +
+                     "sdist/build_target wheels (use match = '*' or package() instead)").format(
+                        meta.origin,
+                        ", ".join(meta.path_override_attrs),
+                        meta.match,
+                    ),
+                )
+
     return results

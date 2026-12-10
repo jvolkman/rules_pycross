@@ -1,0 +1,12 @@
+--- a/pygments/__init__.py
++++ b/pygments/__init__.py
+@@ -80,3 +80,5 @@
+     `format` in one function.
+     """
+     return format(lex(code, lexer), formatter, outfile)
++
++PYCROSS_WHEEL_PATCHED = True
+--- /dev/null
++++ b/pygments_injected.py
+@@ -0,0 +1 @@
++INJECTED_MARKER = "from_wheel_patch"

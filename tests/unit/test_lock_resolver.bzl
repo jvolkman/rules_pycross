@@ -1608,15 +1608,23 @@ def _test_pre_post_install_patches_impl(env, target):
     annotations_data = {
         "foo": {
             "pre_build_patches": ["@//:pre.patch"],
-            "post_install_patches": ["@//:post.patch"],
         },
     }
+    wheel_rules = [
+        {
+            "package": "foo",
+            "match": "*",
+            "patches": ["@//:post.patch"],
+        },
+    ]
 
-    res = resolve(lock_model_data, annotations_data = annotations_data)
+    res = resolve(lock_model_data, annotations_data = annotations_data, wheel_rules = wheel_rules)
     pkg = res.packages["foo@1.0"]
 
     env.expect.that_collection(pkg["pre_build_patches"]).contains_exactly(["@//:pre.patch"])
-    env.expect.that_collection(pkg["post_install_patches"]).contains_exactly(["@//:post.patch"])
+    env.expect.that_collection(pkg["sdist_wheel_mods"]["patches"]).contains_exactly([
+        {"match": "*", "patch": "@//:post.patch"},
+    ])
 
 def _test_pre_post_install_patches(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2871,10 +2879,289 @@ def _test_resolve_unhashed_files(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_resolve_unhashed_files_impl)
 
+# buildifier: disable=unused-variable
+def _test_wheel_rules_matching_and_composition_impl(env, target):
+    """wheel_rules compose in declaration order, scope by fnmatch glob, and attach to sdist fallbacks."""
+    lock_model_data = {
+        "packages": {
+            "native-pkg@1.0": _make_pkg("native-pkg", "1.0", [
+                _make_file("native_pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"),
+                _make_file("native_pkg-1.0-cp312-cp312-macosx_14_0_arm64.whl"),
+                _make_file("native_pkg-1.0.tar.gz"),
+            ]),
+            "local-pkg@2.0": _make_pkg("local-pkg", "2.0", []),
+        },
+        "pins": {"native-pkg": "native-pkg@1.0", "local-pkg": "local-pkg@2.0"},
+    }
+    matches = {}
+    res = resolve(
+        lock_model_data,
+        local_wheels = {"local_pkg-2.0-py3-none-any.whl": "@@//wheels:local_pkg-2.0-py3-none-any.whl"},
+        wheel_rules = [
+            {"id": "r0", "package": "native-pkg", "match": "*", "patches": ["@@//p:common.patch"], "exclude_globs": ["tests/**"]},
+            {"id": "r1", "package": "native-pkg", "match": "*manylinux*", "patches": ["@@//p:common.patch", "@@//p:linux.patch"], "exclude_globs": ["*.so.debug"], "site_paths": ["native_pkg", "_linux.so"]},
+            {"id": "r2", "package": "native-pkg", "match": "*win_amd64*", "patches": ["@@//p:win.patch"], "exclude_globs": ["*.pdb"]},
+            {"id": "r3", "package": "local-pkg", "match": "*py3-none-any*", "patches": ["@@//p:local.patch"]},
+            {"id": "r4", "package": "absent-pkg", "match": "*", "patches": ["@@//p:x.patch"], "allow_missing_package": True, "allow_zero_match": True},
+        ],
+        wheel_rule_matches = matches,
+    )
+
+    cands = {c["filename"]: c for c in res.packages["native-pkg@1.0"]["wheel_candidates"]}
+    linux_mods = cands["native_pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"]["wheel_mods"]
+    macos_mods = cands["native_pkg-1.0-cp312-cp312-macosx_14_0_arm64.whl"]["wheel_mods"]
+    env.expect.that_collection(linux_mods["patches"]).contains_exactly(["@@//p:common.patch", "@@//p:linux.patch"]).in_order()
+    env.expect.that_collection(linux_mods["install_exclude_globs"]).contains_exactly(["tests/**", "*.so.debug"]).in_order()
+    env.expect.that_collection(linux_mods["site_paths"]).contains_exactly(["native_pkg", "_linux.so"]).in_order()
+    env.expect.that_collection(macos_mods["patches"]).contains_exactly(["@@//p:common.patch"]).in_order()
+    env.expect.that_bool("site_paths" not in macos_mods).equals(True)
+
+    # Sdist fallback receives common + platform patches (deduping redundant common.patch) and match_exclude_globs,
+    # without inheriting Linux-only site_paths.
+    sdist_mods = res.packages["native-pkg@1.0"]["sdist_wheel_mods"]
+    env.expect.that_collection(sdist_mods["patches"]).contains_exactly([
+        {"match": "*", "patch": "@@//p:common.patch"},
+        {"match": "*manylinux*", "patch": "@@//p:linux.patch"},
+        {"match": "*win_amd64*", "patch": "@@//p:win.patch"},
+    ]).in_order()
+    env.expect.that_collection(sdist_mods["exclude_globs"]).contains_exactly(["tests/**"])
+    env.expect.that_dict(sdist_mods["match_exclude_globs"]).contains_exactly({
+        "*manylinux*": ["*.so.debug"],
+        "*win_amd64*": ["*.pdb"],
+    })
+    env.expect.that_bool("site_paths" not in sdist_mods).equals(True)
+
+    # Local wheel candidate also receives wheel_mods.
+    local_cands = res.packages["local-pkg@2.0"]["wheel_candidates"]
+    env.expect.that_collection(local_cands[0]["wheel_mods"]["patches"]).contains_exactly(["@@//p:local.patch"])
+
+    # Wildcard stats record matched rules and leave absent packages unrecorded.
+    env.expect.that_bool(matches["r2"]["matched_wheels"]).equals(False)
+    env.expect.that_bool(matches["r2"]["matched_sdist"]).equals(True)
+    env.expect.that_bool("r4" not in matches).equals(True)
+
+def _test_wheel_rules_matching_and_composition(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_wheel_rules_matching_and_composition_impl)
+
+# buildifier: disable=unused-variable
+def _test_wheel_rules_multi_member_unshared_and_source_filtering_impl(env, target):
+    """Multi-member unshared workspaces validate wheel_rules across members and filter wildcard sources."""
+    member_a = struct(
+        name = "repo_a",
+        lock_model_data = {
+            "packages": {
+                "common@1.0": _make_pkg("common", "1.0", [_make_file("common-1.0-py3-none-any.whl")]),
+            },
+            "pins": {"common": "common@1.0"},
+        },
+    )
+    member_b = struct(
+        name = "repo_b",
+        lock_model_data = {
+            "packages": {
+                "common@1.0": _make_pkg("common", "1.0", [_make_file("common-1.0-py3-none-any.whl")]),
+                "dev-only@2.0": _make_pkg("dev-only", "2.0", [_make_file("dev_only-2.0-py3-none-any.whl")]),
+            },
+            "pins": {"common": "common@1.0", "dev-only": "dev-only@2.0"},
+        },
+    )
+    ws_res = resolve_workspace(
+        [member_a, member_b],
+        shared_packages = False,
+        wheel_rules = [
+            {"package": "dev-only", "match": "*", "patches": ["@@//p:dev.patch"]},
+        ],
+    )
+    env.expect.that_collection(
+        ws_res["repo_b"]["packages"]["dev-only@2.0"]["wheel_candidates"][0]["wheel_mods"]["patches"],
+    ).contains_exactly(["@@//p:dev.patch"])
+
+    # workspace="*" rule with explicit source skips a workspace whose package has a different source.
+    ws_cpu = {
+        "packages": {
+            "torch@2.6.0": {
+                "name": "torch",
+                "version": "2.6.0",
+                "source": "https://download.pytorch.org/whl/cpu",
+                "dependencies": [],
+                "files": [_make_file("torch-2.6.0-cp312-cp312-manylinux.whl")],
+            },
+        },
+        "pins": {"torch": "torch@2.6.0"},
+    }
+    ws_gpu = {
+        "packages": {
+            "torch@2.6.0": {
+                "name": "torch",
+                "version": "2.6.0",
+                "source": "https://download.pytorch.org/whl/cu124",
+                "dependencies": [],
+                "files": [_make_file("torch-2.6.0-cp312-cp312-manylinux.whl")],
+            },
+        },
+        "pins": {"torch": "torch@2.6.0"},
+    }
+    wc_matches = {}
+    wc_rule = {
+        "id": "w_cu124",
+        "package": "torch",
+        "source": "https://download.pytorch.org/whl/cu124",
+        "match": "*",
+        "patches": ["@@//p:cu124.patch"],
+        "allow_missing_package": True,
+        "allow_zero_match": True,
+    }
+    res_cpu = resolve(ws_cpu, wheel_rules = [wc_rule], wheel_rule_matches = wc_matches)
+    res_gpu = resolve(ws_gpu, wheel_rules = [wc_rule], wheel_rule_matches = wc_matches)
+    env.expect.that_bool("wheel_mods" not in res_cpu.packages["torch@2.6.0"]["wheel_candidates"][0]).equals(True)
+    env.expect.that_collection(
+        res_gpu.packages["torch@2.6.0"]["wheel_candidates"][0]["wheel_mods"]["patches"],
+    ).contains_exactly(["@@//p:cu124.patch"])
+    env.expect.that_bool(wc_matches["w_cu124"]["matched_wheels"]).equals(True)
+
+def _test_wheel_rules_multi_member_unshared_and_source_filtering(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_wheel_rules_multi_member_unshared_and_source_filtering_impl)
+
+def _make_wheel_rule_fail_subject(case):
+    def _impl(_ctx):
+        if case == "zero_match_universal":
+            # Pure-Python package with universal wheel + sdist never falls back to sdist, so a bad glob fails.
+            resolve(
+                {
+                    "packages": {
+                        "six@1.17.0": _make_pkg("six", "1.17.0", [
+                            _make_file("six-1.17.0-py3-none-any.whl"),
+                            _make_file("six-1.17.0.tar.gz"),
+                        ]),
+                    },
+                    "pins": {"six": "six@1.17.0"},
+                },
+                wheel_rules = [{"package": "six", "match": "*manylinux*", "patches": ["@@//p:a.patch"]}],
+            )
+        elif case == "zero_match_build_never":
+            resolve(
+                {
+                    "packages": {
+                        "pkg@1.0": _make_pkg("pkg", "1.0", [
+                            _make_file("pkg-1.0-cp312-cp312-manylinux.whl"),
+                            _make_file("pkg-1.0.tar.gz"),
+                        ]),
+                    },
+                    "pins": {"pkg": "pkg@1.0"},
+                },
+                annotations_data = {"pkg": {"build_mode": "never"}},
+                wheel_rules = [{"package": "pkg", "match": "*win_amd64*", "patches": ["@@//p:a.patch"]}],
+            )
+        elif case == "conflicting_site_paths":
+            resolve(
+                {
+                    "packages": {
+                        "pkg@1.0": _make_pkg("pkg", "1.0", [_make_file("pkg-1.0-py3-none-any.whl")]),
+                    },
+                    "pins": {"pkg": "pkg@1.0"},
+                },
+                wheel_rules = [
+                    {"package": "pkg", "match": "*", "site_paths": ["a"]},
+                    {"package": "pkg", "match": "*py3*", "site_paths": ["b"]},
+                ],
+            )
+        elif case == "sdist_non_wildcard_site_paths":
+            resolve(
+                {
+                    "packages": {
+                        "pkg@1.0": _make_pkg("pkg", "1.0", [_make_file("pkg-1.0.tar.gz")]),
+                    },
+                    "pins": {"pkg": "pkg@1.0"},
+                },
+                wheel_rules = [{"package": "pkg", "match": "*manylinux*", "site_paths": ["pkg"]}],
+            )
+        elif case == "unshared_members_missing_pkg":
+            resolve_workspace(
+                [
+                    struct(name = "m1", lock_model_data = {"packages": {"a@1.0": _make_pkg("a", "1.0", [_make_file("a-1.0-py3-none-any.whl")])}, "pins": {"a": "a@1.0"}}),
+                    struct(name = "m2", lock_model_data = {"packages": {"b@1.0": _make_pkg("b", "1.0", [_make_file("b-1.0-py3-none-any.whl")])}, "pins": {"b": "b@1.0"}}),
+                ],
+                shared_packages = False,
+                wheel_rules = [{"package": "missing", "match": "*", "patches": ["@@//p:a.patch"]}],
+            )
+        return []
+
+    return rule(implementation = _impl)
+
+_fail_zero_match_universal = _make_wheel_rule_fail_subject("zero_match_universal")
+_fail_zero_match_build_never = _make_wheel_rule_fail_subject("zero_match_build_never")
+_fail_conflicting_site_paths = _make_wheel_rule_fail_subject("conflicting_site_paths")
+_fail_sdist_non_wildcard_site_paths = _make_wheel_rule_fail_subject("sdist_non_wildcard_site_paths")
+_fail_unshared_members_missing_pkg = _make_wheel_rule_fail_subject("unshared_members_missing_pkg")
+
+def _test_wheel_rule_zero_match_universal_fails(name):
+    util.helper_target(_fail_zero_match_universal, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("matched no wheels"),
+        ),
+    )
+
+def _test_wheel_rule_zero_match_build_never_fails(name):
+    util.helper_target(_fail_zero_match_build_never, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("matched no wheels"),
+        ),
+    )
+
+def _test_wheel_rule_conflicting_paths_fails(name):
+    util.helper_target(_fail_conflicting_site_paths, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("Conflicting 'site_paths' overrides"),
+        ),
+    )
+
+def _test_wheel_rule_sdist_non_wildcard_paths_fails(name):
+    util.helper_target(_fail_sdist_non_wildcard_site_paths, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("cannot be evaluated conditionally at analysis time"),
+        ),
+    )
+
+def _test_wheel_rule_unshared_members_missing_pkg_fails(name):
+    util.helper_target(_fail_unshared_members_missing_pkg, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("matches no packages"),
+        ),
+    )
+
 def lock_resolver_test_suite(name):
     test_suite(
         name = name,
         tests = [
+            _test_wheel_rules_matching_and_composition,
+            _test_wheel_rules_multi_member_unshared_and_source_filtering,
+            _test_wheel_rule_zero_match_universal_fails,
+            _test_wheel_rule_zero_match_build_never_fails,
+            _test_wheel_rule_conflicting_paths_fails,
+            _test_wheel_rule_sdist_non_wildcard_paths_fails,
+            _test_wheel_rule_unshared_members_missing_pkg_fails,
             _test_basic_resolution,
             _test_lock_resolver_edge_cases,
             _test_ignore_dependencies_bogus_version_fails,

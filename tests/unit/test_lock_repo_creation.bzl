@@ -23,6 +23,7 @@ load(
 # buildifier: disable=bzl-visibility
 load(
     "//pycross/private:lock_repo_creation.bzl",
+    "effective_wheel_mods_for_testing",
     "extra_build_tool_names_for_testing",
     "fallback_hook_packages_info_for_testing",
     "filter_package_repo_overrides_for_testing",
@@ -132,6 +133,36 @@ def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
     env.expect.that_bool(lr_a != lr_b).equals(True)
     env.expect.that_bool(lk_a != lk_mod).equals(True)
     env.expect.that_bool(lr_a != lr_mod).equals(True)
+
+    # Patch ordering is significant in dedup keys and repo names (unlike set-like globs/paths).
+    kp_ab, rp_ab = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"patches": ["@@//p:a.patch", "@@//p:b.patch"]})
+    kp_ab_dup, rp_ab_dup = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"patches": ["@@//p:a.patch", "@@//p:b.patch", "@@//p:a.patch"]})
+    kp_ba, rp_ba = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"patches": ["@@//p:b.patch", "@@//p:a.patch"]})
+    env.expect.that_bool(kp_ab == kp_ab_dup).equals(True)
+    env.expect.that_str(rp_ab).equals(rp_ab_dup)
+    env.expect.that_bool(kp_ab != kp_ba).equals(True)
+    env.expect.that_bool(rp_ab != rp_ba).equals(True)
+    env.expect.that_str(rp_ab).contains("_w_")
+
+    # _effective_wheel_mods unions package + candidate excludes, preserves patch order, and lets candidate paths override package defaults.
+    eff = effective_wheel_mods_for_testing(
+        {
+            "install_exclude_globs": ["tests/**"],
+            "site_paths": ["pkg"],
+            "bin_paths": ["cli"],
+        },
+        {
+            "wheel_mods": {
+                "patches": ["@@//p:z.patch", "@@//p:a.patch"],
+                "install_exclude_globs": ["*.pdb"],
+                "site_paths": ["pkg", "_extra.so"],
+            },
+        },
+    )
+    env.expect.that_collection(eff["patches"]).contains_exactly(["@@//p:z.patch", "@@//p:a.patch"]).in_order()
+    env.expect.that_collection(eff["install_exclude_globs"]).contains_exactly(["*.pdb", "tests/**"]).in_order()
+    env.expect.that_collection(eff["site_paths"]).contains_exactly(["_extra.so", "pkg"]).in_order()
+    env.expect.that_collection(eff["bin_paths"]).contains_exactly(["cli"])
 
 def _test_remote_file_dedup_key_and_repo_name(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -351,7 +382,7 @@ def _test_spoke_payload_passthrough_and_isolation_impl(env, target):
             "build_target": "@@//custom:full",
             "build_mode": "never",
             "install_exclude_globs": ["tests/**"],
-            "post_install_patches": ["@@//patches:post.patch"],
+            "sdist_wheel_mods": {"patches": [{"match": "*", "patch": "@@//patches:post.patch"}]},
             "site_paths": ["full_pkg"],
             "bin_paths": ["full-cli"],
             "data_paths": ["share"],
@@ -378,7 +409,9 @@ def _test_spoke_payload_passthrough_and_isolation_impl(env, target):
     full_entry = spokes_v1["full-pkg"].payload["entries"][0]
     env.expect.that_str(full_entry["sdist_build_target"]).equals("@@//custom:full")
     env.expect.that_str(full_entry["precompile"]).equals("enabled")
-    env.expect.that_collection(full_entry["post_install_patches"]).contains_exactly(["@@//patches:post.patch"])
+    env.expect.that_collection(full_entry["sdist_wheel_mods"]["patches"]).contains_exactly([
+        {"match": "*", "patch": "@@//patches:post.patch"},
+    ])
 
     # Drift guard: every PASSTHROUGH_PACKAGE_ATTRS key is either sdist-only, consumed by build_spoke_payloads
     # (`build_target`/`build_mode`), or forwarded directly into the spoke entry.

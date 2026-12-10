@@ -13,6 +13,9 @@ load("@rules_testing//lib:util.bzl", "util")
 load("//pycross/private:dist_info.bzl", "pycross_dist_info")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:patch_wheel.bzl", "pycross_patch_wheel")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:providers.bzl", "PycrossExtractedWheelInfo", "PycrossPackageInfo", "PycrossUnsupportedWheelInfo")
 
 # buildifier: disable=bzl-visibility
@@ -1331,10 +1334,116 @@ def _test_make_library_proxy_rule_actual_reset_impl(env, target):
         prefix + "_dep:unchecked_hash",
     ])
 
+def _test_pycross_patch_wheel_basic(name):
+    util.helper_target(
+        native.filegroup,
+        name = name + "_wheel_src",
+        srcs = ["test-1.0-py3-none-any.whl"],
+    )
+    util.helper_target(
+        pycross_wheel_metadata,
+        name = name + "_wheel_meta",
+        wheel = name + "_wheel_src",
+        site_paths = ["orig_pkg"],
+        bin_paths = ["orig-cli"],
+    )
+    util.helper_target(
+        native.filegroup,
+        name = name + "_p1",
+        srcs = ["BUILD.bazel"],
+    )
+    util.helper_target(
+        pycross_patch_wheel,
+        name = name + "_subject",
+        wheel = name + "_wheel_meta",
+        whldir_name = "_patched_test-1.0.whldir",
+        match_patterns = ["*manylinux*", "*musllinux*"],
+        patches = [name + "_p1"],
+        patch_indices = [0, 0],
+        site_paths = ["overridden_pkg"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_pycross_patch_wheel_basic_impl,
+    )
+
+def _test_pycross_patch_wheel_basic_impl(env, target):
+    out_dir = target[DefaultInfo].files.to_list()[0]
+    env.expect.that_bool(out_dir.is_directory).equals(True)
+    env.expect.that_str(out_dir.basename).equals("_patched_test-1.0.whldir")
+    action = env.expect.that_target(target).action_generating(out_dir.short_path)
+    action.mnemonic().equals("PycrossPatchWheel")
+    action.argv().contains_at_least(["--match-patch", "*manylinux*"])
+    action.argv().contains_at_least(["--match-patch", "*musllinux*"])
+    env.expect.that_target(target).has_provider(PycrossPackageInfo)
+    env.expect.that_collection(target[PycrossPackageInfo].site_paths).contains_exactly(["overridden_pkg"])
+    env.expect.that_bool(target[PycrossPackageInfo].site_paths_exact).equals(True)
+    env.expect.that_collection(target[PycrossPackageInfo].bin_paths).contains_exactly(["orig-cli"])
+
+def _test_pycross_patch_wheel_unsupported_passthrough(name):
+    util.helper_target(
+        native.filegroup,
+        name = name + "_p1",
+        srcs = ["BUILD.bazel"],
+    )
+    util.helper_target(
+        pycross_patch_wheel,
+        name = name + "_subject",
+        wheel = "//pycross/private:no_match_error",
+        whldir_name = "_patched_unsupported.whldir",
+        match_patterns = ["*"],
+        patches = [name + "_p1"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        config_settings = {
+            str(Label("//pycross/settings:unavailable_package_mode")): "fail_at_execution",
+        },
+        impl = _test_pycross_patch_wheel_unsupported_passthrough_impl,
+    )
+
+def _test_pycross_patch_wheel_unsupported_passthrough_impl(env, target):
+    env.expect.that_target(target).has_provider(PycrossUnsupportedWheelInfo)
+    env.expect.that_int(len([a for a in target.actions if a.mnemonic == "PycrossPatchWheel"])).equals(0)
+
+def _test_pycross_wheel_library_match_install_exclude_globs(name):
+    util.helper_target(
+        native.filegroup,
+        name = name + "_wheel",
+        srcs = ["test-1.0-py3-none-any.whl"],
+    )
+    util.helper_target(
+        pycross_wheel_library,
+        name = name + "_subject",
+        wheel = name + "_wheel",
+        package_name = "test",
+        package_version = "1.0",
+        match_install_exclude_globs = {
+            "*manylinux*": ["*.so.debug"],
+            "*win*": ["*.pdb"],
+        },
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_pycross_wheel_library_match_install_exclude_globs_impl,
+    )
+
+def _test_pycross_wheel_library_match_install_exclude_globs_impl(env, target):
+    out = target[PycrossExtractedWheelInfo].site_packages
+    action = env.expect.that_target(target).action_generating(out.short_path)
+    action.argv().contains_at_least(["--match-install-exclude-glob", "*manylinux*", "*.so.debug"])
+    action.argv().contains_at_least(["--match-install-exclude-glob", "*win*", "*.pdb"])
+
 def pycross_wheel_library_test_suite(name):
     test_suite(
         name = name,
         tests = [
+            _test_pycross_patch_wheel_basic,
+            _test_pycross_patch_wheel_unsupported_passthrough,
+            _test_pycross_wheel_library_match_install_exclude_globs,
             _test_pycross_wheel_library_basic,
             _test_pycross_wheel_library_no_package_name,
             _test_pycross_wheel_library_no_match_deferred,

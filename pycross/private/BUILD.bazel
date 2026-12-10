@@ -403,6 +403,7 @@ bzl_library(
     name = "lock_resolver",
     srcs = ["lock_resolver.bzl"],
     deps = [
+        ":fnmatch",
         ":util",
         ":variant_util",
         "@pypackaging.bzl//:pypackaging",
@@ -506,6 +507,14 @@ bzl_library(
     srcs = ["wheel_dir.bzl"],
     deps = [
         ":deferred_failure",
+        ":providers",
+    ],
+)
+
+bzl_library(
+    name = "patch_wheel",
+    srcs = ["patch_wheel.bzl"],
+    deps = [
         ":providers",
     ],
 )

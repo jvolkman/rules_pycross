@@ -69,6 +69,18 @@ py_test(
 )
 
 py_test(
+    name = "patch_wheel_test",
+    srcs = ["patch_wheel_test.py"],
+    main = "patch_wheel_test.py",
+    tags = ["unit"],
+    deps = [
+        "//pycross/private/tools:inspect_package",
+        "//pycross/private/tools:installer",
+        "//pycross/private/tools:patch_wheel_lib",
+    ],
+)
+
+py_test(
     name = "wheel_installer_test",
     srcs = ["wheel_installer_test.py"],
     main = "wheel_installer_test.py",
