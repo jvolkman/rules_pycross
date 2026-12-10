@@ -70,9 +70,12 @@ def _pycross_wheel_file_impl(rctx):
             rctx.watch(rctx.attr.wheel_file)
 
         # Reference the local wheel directly by canonical label in BUILD.bazel
-        # instead of creating an absolute host-path symlink, keeping this repo
-        # portable across --repo_contents_cache output bases and Windows.
-        inspect_wheel_arg = str(rctx.path(rctx.attr.wheel_file))
+        # when unpatched instead of creating an absolute host-path symlink,
+        # keeping this repo portable across --repo_contents_cache output bases
+        # and Windows. When patches are set, patch_wheel.py writes the patched
+        # wheel to `rctx.attr.filename` inside this repo so the source file is
+        # never mutated.
+        src_wheel_arg = str(rctx.path(rctx.attr.wheel_file))
         wheel_target = str(rctx.attr.wheel_file)
         is_reproducible = True
     else:
@@ -108,9 +111,31 @@ def _pycross_wheel_file_impl(rctx):
                 download_info,
                 verified_by_index = bool(download_sha256),
             )
-        inspect_wheel_arg = rctx.attr.filename
+        src_wheel_arg = rctx.attr.filename
         wheel_target = rctx.attr.filename
         is_reproducible = bool(rctx.attr.sha256)
+
+    if rctx.attr.patches:
+        patch_args = [
+            "--wheel",
+            src_wheel_arg,
+            "--output",
+            rctx.attr.filename,
+        ]
+        for patch_label in rctx.attr.patches:
+            if hasattr(rctx, "watch"):
+                rctx.watch(patch_label)
+            patch_args.extend(["--patch", str(rctx.path(patch_label))])
+        exec_internal_tool(
+            rctx,
+            rctx.attr._patch_wheel_tool,
+            patch_args,
+            include_patch_module = True,
+        )
+        inspect_wheel_arg = rctx.attr.filename
+        wheel_target = rctx.attr.filename
+    else:
+        inspect_wheel_arg = src_wheel_arg
 
     # Inspect the wheel for site_paths, bin_paths, data_paths, and include_paths
     exec_internal_tool(
@@ -156,12 +181,14 @@ pycross_wheel_file = repository_rule(
         "filename": attr.string(mandatory = True, doc = "The wheel filename."),
         "package_name": attr.string(doc = "Package name (required for index lookup)."),
         "indexes": attr.string_list(default = [DEFAULT_INDEX], doc = "Simple Repository API index URLs, tried in order."),
+        "patches": attr.label_list(allow_files = True, doc = "Optional unified diff patches applied to the wheel archive before inspection."),
         "install_exclude_globs": attr.string_list(doc = "Optional globs of files to exclude during wheel installation."),
         "site_paths": attr.string_list(doc = "Optional override for auto-detected site-packages paths."),
         "bin_paths": attr.string_list(doc = "Optional override for auto-detected bin paths."),
         "data_paths": attr.string_list(doc = "Optional override for auto-detected data paths."),
         "include_paths": attr.string_list(doc = "Optional override for auto-detected include paths."),
         "_inspect_tool": attr.label(default = "//pycross/private/tools:inspect_package.py"),
+        "_patch_wheel_tool": attr.label(default = "//pycross/private/tools:patch_wheel.py"),
     },
 )
 

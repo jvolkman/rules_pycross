@@ -1,0 +1,49 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+package(default_visibility = ["//visibility:public"])
+
+py_test(
+    name = "test_ws_a",
+    srcs = ["test_patched.py"],
+    data = [
+        "@ws_a//cowsay:wheel",
+        "@ws_a//pygments:wheel",
+    ],
+    env = {
+        "COWSAY_WHEEL_DIR": "$(rootpath @ws_a//cowsay:wheel)",
+        "PYGMENTS_WHEEL_DIR": "$(rootpath @ws_a//pygments:wheel)",
+    },
+    main = "test_patched.py",
+    deps = [
+        "@ws_a//cowsay:pkg",
+        "@ws_a//pygments:pkg",
+    ],
+)
+
+py_test(
+    name = "test_ws_b",
+    srcs = ["test_patched.py"],
+    data = [
+        "@ws_b//cowsay:wheel",
+        "@ws_b//pygments:wheel",
+    ],
+    env = {
+        "COWSAY_WHEEL_DIR": "$(rootpath @ws_b//cowsay:wheel)",
+        "PYGMENTS_WHEEL_DIR": "$(rootpath @ws_b//pygments:wheel)",
+    },
+    main = "test_patched.py",
+    deps = [
+        "@ws_b//cowsay:pkg",
+        "@ws_b//pygments:pkg",
+    ],
+)
+
+py_test(
+    name = "test_ws_c",
+    srcs = ["test_unpatched.py"],
+    main = "test_unpatched.py",
+    deps = [
+        "@ws_c//cowsay:pkg",
+        "@ws_c//pygments:pkg",
+    ],
+)

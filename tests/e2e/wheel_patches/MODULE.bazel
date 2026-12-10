@@ -1,0 +1,65 @@
+bazel_dep(name = "rules_pycross", version = "0.0.0")
+bazel_dep(name = "rules_pycross_e2e_shared", version = "0.0.0")
+bazel_dep(name = "rules_python", version = "2.0.0")
+
+local_path_override(
+    module_name = "rules_pycross",
+    path = "../../..",
+)
+
+local_path_override(
+    module_name = "rules_pycross_e2e_shared",
+    path = "../shared",
+)
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = "3.14.2",
+)
+use_repo(python, "python_versions")
+
+uv = use_extension("@rules_pycross//pycross/extensions:uv.bzl", "uv")
+uv.workspace(
+    name = "ws_a",
+    local_wheels = ["@rules_pycross_e2e_shared//:cowsay-6.1-py3-none-any.whl"],
+    lock_file = "//:uv.lock",
+)
+uv.repo(workspace = "ws_a")
+uv.workspace(
+    name = "ws_b",
+    local_wheels = ["@rules_pycross_e2e_shared//:cowsay-6.1-py3-none-any.whl"],
+    lock_file = "//:uv.lock",
+)
+uv.repo(workspace = "ws_b")
+uv.workspace(
+    name = "ws_c",
+    local_wheels = ["@rules_pycross_e2e_shared//:cowsay-6.1-py3-none-any.whl"],
+    lock_file = "//:uv.lock",
+)
+uv.repo(workspace = "ws_c")
+
+# ws_a and ws_b apply identical effective wheel patches/excludes to pygments, so
+# they must share a single patched wheel repo and PycrossWheelInstall action.
+uv.wheel(
+    exclude_globs = ["pygments/lexers/actionscript.py"],
+    match = "*py3-none-any*",
+    package = "pygments",
+    patches = ["//patches:pygments_add_module.patch"],
+    workspace = "ws_a",
+)
+uv.wheel(
+    exclude_globs = ["pygments/lexers/actionscript.py"],
+    package = "pygments",
+    patches = ["//patches:pygments_add_module.patch"],
+    workspace = "ws_b",
+)
+
+# workspace = "*" applies across all workspaces declared by this module (and
+# exercises patching a local_wheels wheel without mutating the source file).
+uv.wheel(
+    package = "cowsay",
+    patches = ["//patches:cowsay_local.patch"],
+    workspace = "*",
+)
+use_repo(uv, "ws_a", "ws_b", "ws_c")

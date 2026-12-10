@@ -25,9 +25,11 @@ load(
     "cycle_node_key",
     "is_extras_proxy",
     "marker_match_target_name",
+    "patched_whldir_name",
     "spoke_dist_info_target",
     "spoke_hook_target",
     "spoke_install_sel_target",
+    "spoke_patched_sdist_wheel_target",
     "spoke_pkg_target",
     "spoke_raw_reset_gate_target",
     "spoke_raw_target",
@@ -76,6 +78,22 @@ def _render_str_list_attr(lines, attr_name, values):
         for val in values:
             lines.append("        {},".format(json.encode(val)))
         lines.append("    ],")
+
+def _render_str_list_dict_attr(lines, attr_name, mapping):
+    if mapping:
+        lines.append("    {} = {{".format(attr_name))
+        for key in sorted(mapping.keys()):
+            lines.append("        {}: {},".format(json.encode(key), json.encode(mapping[key])))
+        lines.append("    },")
+
+def _merge_unique(first, second):
+    merged = list(first or [])
+    seen = {v: True for v in merged}
+    for item in second or []:
+        if item not in seen:
+            seen[item] = True
+            merged.append(item)
+    return merged
 
 def _render_wheel_match_condition(lines, slot, extra, resolved_filenames, all_resolved, target_name, require_target, loads):
     cs_labels = [":" + _spoke_wheel_cs_name(slot, extra, fn) for fn in resolved_filenames]
@@ -307,8 +325,57 @@ def build_spoke_payloads(
                 entry["sdist_label"] = sdist_label
             if sdist_build_target:
                 entry["sdist_build_target"] = sdist_build_target
+                if pkg.get("sdist_wheel_mods"):
+                    entry["sdist_wheel_mods"] = pkg["sdist_wheel_mods"]
             if has_sdist_repo:
                 entry["has_sdist_repo"] = True
+            if pkg.get("wheel_library_tags"):
+                cand_exclude_sets = []
+                spoke_match_excludes = {}
+                overridden_paths = {}
+                cands = pkg.get("wheel_candidates", [])
+                for cand in cands:
+                    cmods = cand.get("wheel_mods") or {}
+                    c_ex = sorted({g: True for g in (cmods.get("install_exclude_globs") or [])}.keys())
+                    cand_exclude_sets.append(c_ex)
+                    if c_ex:
+                        spoke_match_excludes[cand["filename"]] = c_ex
+                    for path_attr in ("site_paths", "bin_paths", "data_paths", "include_paths"):
+                        if cmods.get(path_attr):
+                            overridden_paths[path_attr] = True
+
+                # Promote excludes common to all reachable wheel branches (and sdist when reachable)
+                # into unconditional install_exclude_globs so wheel_library.bzl filters site_paths
+                # and venv symlinks accurately at analysis time.
+                common_excludes = []
+                if cands:
+                    common_sets = list(cand_exclude_sets)
+                    sdist_reachable = bool(
+                        sdist_build_target and
+                        not (all_wheels_resolved and any([is_universal_py3_wheel(c["filename"]) for c in cands])),
+                    )
+                    if sdist_reachable:
+                        s_ex = (pkg.get("sdist_wheel_mods") or {}).get("exclude_globs") or []
+                        common_sets.append(sorted({g: True for g in s_ex}.keys()))
+                    common_map = {g: True for g in common_sets[0]}
+                    for s in common_sets[1:]:
+                        s_map = {g: True for g in s}
+                        common_map = {g: True for g in common_map if g in s_map}
+                    common_excludes = sorted(common_map.keys())
+                    if common_excludes:
+                        trimmed = {}
+                        for fn, globs in spoke_match_excludes.items():
+                            rem = [g for g in globs if g not in common_map]
+                            if rem:
+                                trimmed[fn] = rem
+                        spoke_match_excludes = trimmed
+
+                if common_excludes:
+                    entry["spoke_common_exclude_globs"] = common_excludes
+                if spoke_match_excludes:
+                    entry["spoke_match_exclude_globs"] = spoke_match_excludes
+                if overridden_paths:
+                    entry["wheel_overridden_path_attrs"] = sorted(overridden_paths.keys())
             if deps:
                 entry["deps"] = deps
 
@@ -338,7 +405,6 @@ def build_spoke_payloads(
                 "data_paths",
                 "include_paths",
                 "install_exclude_globs",
-                "post_install_patches",
                 "wheel_library_tags",
                 "precompile",
             ):
@@ -623,9 +689,60 @@ def render_spoke_build(payload):
         if sdist_label:
             body_lines.extend(alias(spoke_sdist_target(slot, extra), sdist_label))
 
-        # 2d. Wheel selector & availability
+        # 2d. Optional action-time wheel patching for sdist/build_target wheels + selector
         wheel_sel_name = spoke_wheel_sel_target(slot, extra)
-        sdist_target = entry.get("sdist_build_target")
+        raw_sdist_target = entry.get("sdist_build_target")
+        sdist_mods = entry.get("sdist_wheel_mods") or {}
+        wheel_overridden = {a: True for a in entry.get("wheel_overridden_path_attrs") or []}
+        sdist_target = raw_sdist_target
+        if raw_sdist_target and sdist_mods.get("patches"):
+            patched_sdist_name = spoke_patched_sdist_wheel_target(slot, extra)
+            pycross_loads.setdefault("patch_wheel.bzl", {})["pycross_patch_wheel"] = True
+            unique_patches = []
+            patch_to_idx = {}
+            match_patterns = []
+            patch_indices = []
+            for p_rule in sdist_mods["patches"]:
+                p_lbl = p_rule["patch"]
+                if p_lbl not in patch_to_idx:
+                    patch_to_idx[p_lbl] = len(unique_patches)
+                    unique_patches.append(p_lbl)
+                match_patterns.append(p_rule["match"])
+                patch_indices.append(patch_to_idx[p_lbl])
+            body_lines.extend([
+                "pycross_patch_wheel(",
+                "    name = {},".format(json.encode(patched_sdist_name)),
+                "    wheel = {},".format(json.encode(raw_sdist_target)),
+                "    whldir_name = {},".format(json.encode(patched_whldir_name(pkg_key))),
+            ])
+            _render_str_list_attr(body_lines, "match_patterns", match_patterns)
+            _render_str_list_attr(body_lines, "patches", unique_patches)
+            if patch_indices != list(range(len(unique_patches))):
+                body_lines.append("    patch_indices = {},".format(json.encode(patch_indices)))
+            for path_attr in ("site_paths", "bin_paths", "data_paths", "include_paths"):
+                val = sdist_mods.get(path_attr) or (entry.get(path_attr) if path_attr in wheel_overridden else None)
+                _render_str_list_attr(body_lines, path_attr, val)
+            body_lines.extend([")", ""])
+            sdist_target = ":" + patched_sdist_name
+        elif (
+            raw_sdist_target and
+            wheel_overridden and
+            any([sdist_mods.get(a) or entry.get(a) for a in wheel_overridden])
+        ):
+            sdist_meta_name = "_sdist_wheel_meta" + key_sfx
+            pycross_loads.setdefault("wheel_library.bzl", {})["pycross_wheel_metadata"] = True
+            eff_site = sdist_mods.get("site_paths") or entry.get("site_paths")
+            body_lines.extend([
+                "pycross_wheel_metadata(",
+                "    name = {},".format(json.encode(sdist_meta_name)),
+                "    wheel = {},".format(json.encode(raw_sdist_target)),
+                "    site_paths_exact = {},".format("True" if eff_site else "False"),
+            ])
+            for path_attr in ("site_paths", "bin_paths", "data_paths", "include_paths"):
+                _render_str_list_attr(body_lines, path_attr, sdist_mods.get(path_attr) or entry.get(path_attr))
+            body_lines.extend([")", ""])
+            sdist_target = ":" + sdist_meta_name
+
         candidates = entry.get("wheel_candidates", [])
         resolved_candidates = [c for c in candidates if c.get("target")]
         resolved_filenames = [c["filename"] for c in resolved_candidates]
@@ -705,10 +822,11 @@ def render_spoke_build(payload):
 
         use_shared_install = (
             bool(resolved_candidates) and
-            not entry.get("post_install_patches") and
             not entry.get("wheel_library_tags") and
             all([c["target"].startswith("@") and c["target"].endswith("//:wheel") for c in resolved_candidates])
         )
+        sdist_excludes = _merge_unique(entry.get("install_exclude_globs"), sdist_mods.get("exclude_globs"))
+        sdist_match_excludes = sdist_mods.get("match_exclude_globs") or {}
 
         if use_shared_install:
             install_target_name = wheel_install_target_name(entry.get("precompile", ""))
@@ -730,8 +848,10 @@ def render_spoke_build(payload):
                         "    package_version = {},".format(json.encode(entry["version"])),
                         "    wheel = {},".format(json.encode(sdist_target)),
                     ])
-                    for attr_name in ("site_paths", "bin_paths", "data_paths", "include_paths", "install_exclude_globs"):
-                        _render_str_list_attr(body_lines, attr_name, entry.get(attr_name))
+                    for attr_name in ("site_paths", "bin_paths", "data_paths", "include_paths"):
+                        _render_str_list_attr(body_lines, attr_name, sdist_mods.get(attr_name) or entry.get(attr_name))
+                    _render_str_list_attr(body_lines, "install_exclude_globs", sdist_excludes)
+                    _render_str_list_dict_attr(body_lines, "match_install_exclude_globs", sdist_match_excludes)
                     if entry.get("precompile"):
                         body_lines.append("    precompile = {},".format(json.encode(entry["precompile"])))
                     body_lines.extend([")", ""])
@@ -822,15 +942,20 @@ def render_spoke_build(payload):
                 "    wheel = {},".format(json.encode(":" + wheel_sel_name)),
             ])
             for attr_name in ("site_paths", "bin_paths", "data_paths", "include_paths"):
-                _render_str_list_attr(body_lines, attr_name, entry.get(attr_name))
+                if attr_name in wheel_overridden:
+                    continue
+                _render_str_list_attr(body_lines, attr_name, sdist_mods.get(attr_name) or entry.get(attr_name))
             if has_deps:
                 body_lines.append("    deps = {},".format(deps_var))
-            for field, attr_name in (
-                ("install_exclude_globs", "install_exclude_globs"),
-                ("post_install_patches", "post_install_patches"),
-                ("wheel_library_tags", "tags"),
-            ):
-                _render_str_list_attr(body_lines, attr_name, entry.get(field))
+            spoke_excludes = _merge_unique(sdist_excludes, entry.get("spoke_common_exclude_globs"))
+            _render_str_list_attr(body_lines, "install_exclude_globs", spoke_excludes)
+            spoke_match_excludes = {}
+            for k, v in sdist_match_excludes.items():
+                spoke_match_excludes[k] = list(v)
+            for k, v in (entry.get("spoke_match_exclude_globs") or {}).items():
+                spoke_match_excludes[k] = _merge_unique(spoke_match_excludes.get(k), v)
+            _render_str_list_dict_attr(body_lines, "match_install_exclude_globs", spoke_match_excludes)
+            _render_str_list_attr(body_lines, "tags", entry.get("wheel_library_tags"))
             if entry.get("precompile"):
                 body_lines.append("    precompile = {},".format(json.encode(entry["precompile"])))
             body_lines.extend([")", ""])

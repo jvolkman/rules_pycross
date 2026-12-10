@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Sequence
 from typing import Set
 from typing import Tuple
 from typing import Union
@@ -827,6 +828,30 @@ def effective_strip(patch_bytes: bytes, strip: int = 0) -> int:
         return strip
 
 
+def touched_paths(patch: PathLike, strip: int = 0) -> Set[str]:
+    """Return all validated root-relative paths referenced (old or new) by `patch`.
+
+    Raises:
+        PatchParseError: the patch is malformed, unsupported, or has no file changes.
+        PatchError: the patch cannot be read or contains unsafe paths.
+    """
+    patch_path = Path(patch)
+    try:
+        data = patch_path.read_bytes()
+    except OSError as e:
+        raise PatchError(str(e)) from e
+    files = _parse(data)
+    strip = _effective_strip(files, strip)
+    paths: Set[str] = set()
+    for fp in files:
+        change = _resolve(fp, strip)
+        if change.old is not None:
+            paths.add(change.old)
+        if change.new is not None:
+            paths.add(change.new)
+    return paths
+
+
 def apply_patch(root: PathLike, patch: PathLike, strip: int = 0) -> Set[str]:
     """Apply one patch file under `root` and return the root-relative paths it touched.
 
@@ -852,6 +877,158 @@ def apply_patch(root: PathLike, patch: PathLike, strip: int = 0) -> Set[str]:
     except OSError as e:
         raise PatchError(str(e)) from e
     return touched
+
+
+class _MemoryTree:
+    """In-memory virtual tree for patching archive entries without touching disk.
+
+    Provides exact case-sensitive path semantics, platform-independent POSIX
+    execute-bit tracking, and file-vs-directory collision detection against the
+    complete archive entry set while loading bytes only for touched files.
+    """
+
+    def __init__(
+        self,
+        all_files: Set[str],
+        initial_files: Dict[str, Tuple[bytes, bool]],
+        initial_empty_dirs: Optional[Set[str]] = None,
+    ) -> None:
+        self._initial_all: Set[str] = set(all_files)
+        self._initial_data: Dict[str, Tuple[bytes, bool]] = dict(initial_files)
+        self._initial_empty_dirs: Set[str] = set(initial_empty_dirs or ())
+        self._content: Dict[str, Optional[bytes]] = {}
+        self._executable: Dict[str, bool] = {}
+
+    def is_file(self, rel: str) -> bool:
+        if rel in self._content:
+            return self._content[rel] is not None
+        return rel in self._initial_all
+
+    def _is_dir(self, rel: str) -> bool:
+        if self.is_file(rel):
+            return False
+        prefix = rel + "/"
+        if any(d == rel or d.startswith(prefix) for d in self._initial_empty_dirs):
+            return True
+        if any(k.startswith(prefix) and v is not None for k, v in self._content.items()):
+            return True
+        return any(k.startswith(prefix) and self._content.get(k, True) is not None for k in self._initial_all)
+
+    def exists(self, rel: str) -> bool:
+        return self.is_file(rel) or self._is_dir(rel)
+
+    def check_file(self, rel: str) -> None:
+        if self.is_file(rel):
+            return
+        if self.exists(rel):
+            raise PatchError(f"'{rel}' is not a regular file")
+        raise PatchError(f"patch targets non-existent file '{rel}'")
+
+    def read(self, rel: str) -> bytes:
+        self.check_file(rel)
+        if rel in self._content:
+            content = self._content[rel]
+            assert content is not None
+            return content
+        if rel not in self._initial_data:
+            raise PatchError(f"'{rel}' was not preloaded for in-memory patching")
+        return self._initial_data[rel][0]
+
+    def is_executable(self, rel: str) -> bool:
+        if rel in self._executable:
+            return self._executable[rel]
+        if rel not in self._initial_data:
+            raise PatchError(f"'{rel}' was not preloaded for in-memory patching")
+        return self._initial_data[rel][1]
+
+    def write(self, rel: str, content: bytes) -> None:
+        self._content[rel] = content
+
+    def create(self, rel: str, content: bytes, executable: bool) -> None:
+        if self.exists(rel):
+            raise PatchError(f"patch creates '{rel}', which already exists")
+        for ancestor in _Tree._ancestors(rel):
+            if self.is_file(ancestor):
+                raise PatchError(f"can't create '{rel}': '{ancestor}' is a file")
+        self._content[rel] = content
+        self._executable[rel] = executable
+
+    def delete(self, rel: str) -> None:
+        self._content[rel] = None
+        self._executable.pop(rel, None)
+
+    def set_executable(self, rel: str, executable: bool) -> None:
+        self.check_file(rel)
+        self._executable[rel] = executable
+
+    def result(self) -> Tuple[Dict[str, Tuple[bytes, bool]], Set[str]]:
+        modified: Dict[str, Tuple[bytes, bool]] = {}
+        deleted: Set[str] = set()
+        for rel, content in self._content.items():
+            if content is None:
+                if rel in self._initial_all:
+                    deleted.add(rel)
+            else:
+                modified[rel] = (content, self.is_executable(rel))
+        for rel, exec_flag in self._executable.items():
+            if rel in self._content:
+                continue
+            if self.is_file(rel):
+                modified[rel] = (self.read(rel), exec_flag)
+        return modified, deleted
+
+
+def apply_patches_in_memory(
+    all_files: Set[str],
+    initial_files: Dict[str, Tuple[bytes, bool]],
+    patches: Sequence[PathLike],
+    strip: int = 0,
+    initial_empty_dirs: Optional[Set[str]] = None,
+) -> Tuple[Dict[str, Tuple[bytes, bool]], Set[str]]:
+    """Apply a sequence of patch files in memory against a virtual file tree.
+
+    Returns `(modified_files, deleted_files)` where `modified_files` maps each
+    created, modified, or mode-changed path to `(content_bytes, is_executable)`
+    and `deleted_files` contains initial paths deleted by the patches.
+    """
+    tree = _MemoryTree(all_files, initial_files, initial_empty_dirs=initial_empty_dirs)
+    for patch in patches:
+        patch_path = Path(patch)
+        try:
+            data = patch_path.read_bytes()
+        except OSError as e:
+            raise PatchError(str(e)) from e
+        files = _parse(data)
+        eff_strip = _effective_strip(files, strip)
+        changes = [_resolve(fp, eff_strip) for fp in files]
+        for change in changes:
+            _apply_change(tree, change)
+    return tree.result()
+
+
+def apply_patches_in_memory_or_exit(
+    all_files: Set[str],
+    initial_files: Dict[str, Tuple[bytes, bool]],
+    patches: Sequence[PathLike],
+    strip: int = 0,
+    initial_empty_dirs: Optional[Set[str]] = None,
+) -> Tuple[Dict[str, Tuple[bytes, bool]], Set[str]]:
+    """Like `apply_patches_in_memory`, exiting with pycross's error format per patch."""
+    tree = _MemoryTree(all_files, initial_files, initial_empty_dirs=initial_empty_dirs)
+    for patch in patches:
+        name = str(patch)
+        try:
+            data = Path(patch).read_bytes()
+            files = _parse(data)
+            eff_strip = _effective_strip(files, strip)
+            changes = [_resolve(fp, eff_strip) for fp in files]
+            for change in changes:
+                _apply_change(tree, change)
+        except PatchParseError as e:
+            raise SystemExit(f"error: failed to parse patch file: {name}: {e}") from e
+        except (PatchError, OSError) as e:
+            raise SystemExit(f"error: failed to apply patch file: {name}: {e}") from e
+    return tree.result()
 
 
 def apply_patch_or_exit(

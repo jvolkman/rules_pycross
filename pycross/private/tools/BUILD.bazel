@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "git_archive.py",
     "inspect_package.py",
+    "patch_wheel.py",
 ])
 
 py_library(
@@ -16,6 +17,25 @@ py_library(
 py_library(
     name = "inspect_package",
     srcs = ["inspect_package.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pycross/private/patching",
+    ],
+)
+
+py_library(
+    name = "patch_wheel_lib",
+    srcs = ["patch_wheel.py"],
+    visibility = ["//tests:__subpackages__"],
+    deps = [
+        "//pycross/private/patching",
+    ],
+)
+
+py_binary(
+    name = "patch_wheel",
+    srcs = ["patch_wheel.py"],
+    imports = ["../../.."],
     visibility = ["//visibility:public"],
     deps = [
         "//pycross/private/patching",

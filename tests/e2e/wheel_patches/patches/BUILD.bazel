@@ -1,0 +1,4 @@
+exports_files([
+    "cowsay_local.patch",
+    "pygments_add_module.patch",
+])

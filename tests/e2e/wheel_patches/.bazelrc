@@ -1,0 +1,9 @@
+import %workspace%/../shared/.bazelrc.common
+common --disk_cache=.cache
+try-import %workspace%/.bazelrc.user
+try-import %workspace%/../shared/.bazelrc.user
+
+# Enable the venv/site-packages layout so newly added top-level modules from
+# wheel patches must be picked up by inspect_package.py automatically.
+build --@rules_python//python/config_settings:bootstrap_impl=script
+build --@rules_python//python/config_settings:venvs_site_packages=yes

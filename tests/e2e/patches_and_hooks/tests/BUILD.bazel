@@ -3,6 +3,8 @@ load("@rules_python//python:defs.bzl", "py_test")
 py_test(
     name = "test_setproctitle",
     srcs = ["test_setproctitle.py"],
+    data = ["@uv//setproctitle:wheel"],
+    env = {"SETPROCTITLE_WHEEL_DIR": "$(rootpath @uv//setproctitle:wheel)"},
     deps = ["@uv//setproctitle:pkg"],
 )
 

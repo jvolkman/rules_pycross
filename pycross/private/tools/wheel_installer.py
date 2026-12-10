@@ -319,7 +319,12 @@ def main(args: Any) -> None:
     if args.expected_name or args.expected_version:
         _validate_wheel_identity(wheel_path, args.expected_name, args.expected_version)
 
-    with FilteredWheelFile.open_filtered(wheel_path, args.install_exclude_globs) as source:
+    effective_exclude_globs = list(args.install_exclude_globs)
+    for wheel_glob, pattern in getattr(args, "match_install_exclude_globs", None) or []:
+        if fnmatch.fnmatchcase(wheel_path.name, wheel_glob) and pattern not in effective_exclude_globs:
+            effective_exclude_globs.append(pattern)
+
+    with FilteredWheelFile.open_filtered(wheel_path, effective_exclude_globs) as source:
         dist_info_dir = getattr(args, "dist_info_dir", None)
         remap = bool(dist_info_dir and dist_info_dir != source.dist_info_dir)
         destination: SchemeDictionaryDestination = PycrossWheelDestination(
@@ -341,6 +346,9 @@ def main(args: Any) -> None:
 
     apply_patches(lib_dir, args.patches)
 
+    # Validate against unconditional install_exclude_globs only (matching analysis-time
+    # venv symlink filtering in wheel_library.bzl) so a conditional match_install_exclude_glob
+    # that deletes an expected top-level path fails loudly instead of leaving a dangling symlink.
     expected_site_paths = getattr(args, "expected_site_paths", None) or []
     if expected_site_paths:
         _validate_site_paths(
@@ -423,6 +431,16 @@ def parse_flags(argv: list[str] | None = None) -> Any:
         dest="install_exclude_globs",
         default=[],
         help="A glob for files to exclude during installation.",
+    )
+
+    parser.add_argument(
+        "--match-install-exclude-glob",
+        action="append",
+        dest="match_install_exclude_globs",
+        nargs=2,
+        metavar=("WHEEL_GLOB", "PATTERN"),
+        default=[],
+        help="Exclude files matching PATTERN when the wheel filename matches fnmatchcase WHEEL_GLOB.",
     )
 
     parser.add_argument(

@@ -18,7 +18,7 @@ load(
 )
 load(":lock_repo_creation.bzl", "create_repos")
 load(":lock_resolver.bzl", "PASSTHROUGH_PACKAGE_ATTRS", "resolve_workspace")
-load(":util.bzl", "canonicalize_package_key", "parse_flag_arg")
+load(":util.bzl", "canonicalize_package_key", "parse_flag_arg", "parse_package_key")
 
 # Shared attrs for workspace tags.
 WORKSPACE_COMMON_ATTRS = dict(
@@ -141,7 +141,11 @@ PACKAGE_ATTRS = dict(
         doc = "A list of globs for files to exclude during installation.",
     ),
     post_install_patches = attr.label_list(
-        doc = "A list of patches to apply after wheel installation.",
+        doc = (
+            "Deprecated shorthand for `<fmt>.wheel(package = ..., match = \"*\", patches = ...)`. " +
+            "Patches matching wheels directly (with updated `.dist-info/RECORD`) rather than mutating " +
+            "extracted `site-packages/` after installation."
+        ),
         allow_files = True,
     ),
     pre_build_patches = attr.label_list(
@@ -172,6 +176,60 @@ PACKAGE_ATTRS = dict(
         doc = "Whether to precompile `.pyc` files when installing this package's wheel (`\"auto\"`, `\"enabled\"`, or `\"disabled\"`). `\"auto\"` follows the `--@rules_python//python/config_settings:precompile` flag. Defaults to inheriting from `*` if set, or `\"auto\"`.",
     ),
 )
+
+# Attrs for the wheel tag.
+WHEEL_ATTRS = dict(
+    package = attr.string(
+        doc = "The package key (`name` or `name@version`) whose wheel(s) to customize.",
+        mandatory = True,
+    ),
+    match = attr.string(
+        default = "*",
+        doc = (
+            "Case-sensitive `fnmatch` glob matched against the wheel filename " +
+            "(e.g. `\"*manylinux*\"`, `\"*win_amd64*\"`). Defaults to `\"*\"` (all wheels of the package, " +
+            "including prebuilt, local, sdist-built, and `build_target` wheels)."
+        ),
+    ),
+    source = attr.string(
+        default = "",
+        doc = (
+            "Optional lockfile source value (e.g. index or git URL) to disambiguate when multiple " +
+            "packages share the same `name@version`. Use `\"*\"` to apply to all sources of that `name@version`."
+        ),
+    ),
+    workspace = attr.string(
+        doc = (
+            "The workspace name (optional if the declaring module defines one workspace). " +
+            "Use `\"*\"` to apply across all workspaces declared by this module."
+        ),
+    ),
+    patches = attr.label_list(
+        doc = (
+            "Unified diff patches applied to matching wheel archives (relative to wheel archive root). " +
+            "Prebuilt and local wheels are patched before inspection and `.dist-info/RECORD` is regenerated; " +
+            "sdist-built and `build_target` wheels are patched in a separate action without invalidating sdist compilation."
+        ),
+        allow_files = True,
+    ),
+    exclude_globs = attr.string_list(
+        doc = "Globs of files inside matching wheels to exclude during installation.",
+    ),
+    site_paths = attr.string_list(
+        doc = "Override auto-detected top-level site-packages paths for matching wheels.",
+    ),
+    bin_paths = attr.string_list(
+        doc = "Override auto-detected bin paths for matching wheels.",
+    ),
+    data_paths = attr.string_list(
+        doc = "Override auto-detected data paths for matching wheels.",
+    ),
+    include_paths = attr.string_list(
+        doc = "Override auto-detected include paths for matching wheels.",
+    ),
+)
+
+_WHEEL_PATH_ATTRS = ("site_paths", "bin_paths", "data_paths", "include_paths")
 
 _DEP_PACKAGE_ATTRS = ("extra_build_tools", "ignore_dependencies", "extra_dependencies")
 
@@ -247,7 +305,202 @@ def _normalize_settings(settings, flags):
 
 canonicalize_package_tag_name_for_testing = _canonicalize_package_tag_name
 
-def _resolve_workspace_inline(module_ctx, ws, annotations_data, repo_create_model_fn, toml_cache = None):
+def _collect_package_and_wheel_tags(modules, module_workspaces, workspaces):
+    """Collect and validate `package` and `wheel` tags across modules.
+
+    Desugars `package(..., post_install_patches = [...])` directly into a
+    `wheel` rule with `match = "*"` so every wheel source (prebuilt, local,
+    sdist-built, and `build_target`) shares one patching pipeline.
+    """
+    workspace_packages = {}
+    workspace_wheel_rules = {}
+    wildcard_rules = []
+    rule_seq = 0
+
+    for module in modules:
+        workspaces_in_module = module_workspaces[module.name]
+
+        for tag in getattr(module.tags, "package", []):
+            ws_name = tag.workspace
+            if not ws_name:
+                if len(workspaces_in_module) != 1:
+                    fail("package '{}' must specify workspace (module defines workspaces: {})".format(
+                        tag.name,
+                        ", ".join(workspaces_in_module) if workspaces_in_module else "none",
+                    ))
+                ws_name = workspaces_in_module[0]
+
+            if ws_name not in workspaces_in_module:
+                fail("package '{}': workspace '{}' not declared by this module".format(tag.name, ws_name))
+
+            if ws_name not in workspaces:
+                fail("Package override specifies workspace '{}' which does not exist".format(ws_name))
+
+            source = getattr(tag, "source", "")
+            pkg_key = _canonicalize_package_tag_name(tag.name)
+            if pkg_key == "*" and source:
+                fail("package '*' cannot specify 'source' in workspace '{}'".format(ws_name))
+            ann_key = (pkg_key, source) if source else pkg_key
+            ws_pkgs = workspace_packages.setdefault(ws_name, {})
+            if ann_key in ws_pkgs:
+                if source:
+                    fail("Multiple package entries for package '{}' (source '{}') in workspace '{}'".format(tag.name, source, ws_name))
+                fail("Multiple package entries for package '{}' in workspace '{}'".format(tag.name, ws_name))
+            ws_pkgs[ann_key] = _package_tag_to_dict(tag)
+
+            post_patches = getattr(tag, "post_install_patches", [])
+            if post_patches:
+                if pkg_key == "*":
+                    fail(
+                        ("package '*' cannot specify 'post_install_patches' in workspace '{}'; " +
+                         "use wheel(package = ..., patches = [...]) on specific packages instead").format(ws_name),
+                    )
+                if parse_package_key(pkg_key).extra:
+                    fail("package '{}' cannot specify 'post_install_patches' on an extra; target the base package instead".format(tag.name))
+                rule_id = "pkg_post_install_{}".format(rule_seq)
+                rule_seq += 1
+                workspace_wheel_rules.setdefault(ws_name, []).append({
+                    "id": rule_id,
+                    "package": pkg_key,
+                    "source": source,
+                    "match": "*",
+                    "patches": [str(p) for p in post_patches],
+                    "allow_missing_package": False,
+                    "allow_zero_match": False,
+                    "origin": "package(name = {}, post_install_patches = ...)".format(repr(tag.name)),
+                })
+
+        for tag in getattr(module.tags, "wheel", []):
+            ws_name = getattr(tag, "workspace", "")
+            is_wildcard_ws = False
+            if not ws_name:
+                if len(workspaces_in_module) != 1:
+                    fail("wheel '{}' must specify workspace (module defines workspaces: {})".format(
+                        tag.package,
+                        ", ".join(workspaces_in_module) if workspaces_in_module else "none",
+                    ))
+                target_workspaces = [workspaces_in_module[0]]
+            elif ws_name == "*":
+                if not workspaces_in_module:
+                    fail("wheel '{}' with workspace = '*' requires at least one workspace declared by this module".format(tag.package))
+                target_workspaces = [w for w in workspaces_in_module if w in workspaces]
+                if not target_workspaces:
+                    fail("wheel '{}' with workspace = '*' matched no active workspaces in module '{}'".format(tag.package, module.name))
+                is_wildcard_ws = True
+            else:
+                if ws_name not in workspaces_in_module:
+                    fail("wheel '{}': workspace '{}' not declared by this module".format(tag.package, ws_name))
+                if ws_name not in workspaces:
+                    fail("wheel override specifies workspace '{}' which does not exist".format(ws_name))
+                target_workspaces = [ws_name]
+
+            parsed_pkg = canonicalize_package_key(tag.package, allow_wildcard = True)
+            if parsed_pkg.canonical == "*":
+                fail(
+                    "wheel() does not support package = '*'; specify a package name " +
+                    "(use package(name = '*', install_exclude_globs = [...]) for workspace-wide excludes)",
+                )
+            if parsed_pkg.extra:
+                fail("wheel '{}' cannot specify an extra '[{}]'; target the base package instead".format(
+                    tag.package,
+                    parsed_pkg.extra,
+                ))
+
+            match_glob = getattr(tag, "match", "*")
+            if not match_glob:
+                fail("wheel '{}': 'match' must be non-empty".format(tag.package))
+
+            patches = [str(p) for p in getattr(tag, "patches", [])]
+            exclude_globs = list(getattr(tag, "exclude_globs", []))
+            path_overrides = {}
+            for attr_name in _WHEEL_PATH_ATTRS:
+                val = getattr(tag, attr_name, [])
+                if val:
+                    path_overrides[attr_name] = list(val)
+
+            if not patches and not exclude_globs and not path_overrides:
+                fail(
+                    ("wheel '{}' must set at least one of patches, exclude_globs, " +
+                     "site_paths, bin_paths, data_paths, or include_paths").format(tag.package),
+                )
+
+            source = getattr(tag, "source", "")
+            rule_id = "wheel_{}".format(rule_seq)
+            rule_seq += 1
+            rule = {
+                "id": rule_id,
+                "package": parsed_pkg.canonical,
+                "source": source,
+                "match": match_glob,
+                "patches": patches,
+                "exclude_globs": exclude_globs,
+                "allow_missing_package": is_wildcard_ws,
+                "allow_zero_match": is_wildcard_ws,
+                "origin": "wheel(package = {})".format(repr(tag.package)),
+            }
+            for attr_name, val in path_overrides.items():
+                rule[attr_name] = val
+
+            for target_ws in target_workspaces:
+                workspace_wheel_rules.setdefault(target_ws, []).append(rule)
+
+            if is_wildcard_ws:
+                wildcard_rules.append(struct(
+                    id = rule_id,
+                    package = tag.package,
+                    source = source,
+                    match = match_glob,
+                    module = module.name,
+                    workspaces = target_workspaces,
+                    path_override_attrs = sorted(path_overrides.keys()),
+                ))
+
+    return struct(
+        workspace_packages = workspace_packages,
+        workspace_wheel_rules = workspace_wheel_rules,
+        wildcard_rules = wildcard_rules,
+    )
+
+def _validate_wildcard_wheel_rules(wildcard_rules, wheel_rule_matches):
+    """Verify every `workspace = '*'` wheel rule matched at least once in its declaring module."""
+    for meta in wildcard_rules:
+        stats = wheel_rule_matches.get(meta.id)
+        if not stats or not stats.get("matched_packages"):
+            src_detail = " (source = '{}')".format(meta.source) if meta.source else ""
+            fail("wheel '{}'{src} (workspace = '*') matches no packages in any workspace of module '{}' (checked: {})".format(
+                meta.package,
+                meta.module,
+                ", ".join(meta.workspaces),
+                src = src_detail,
+            ))
+        if not stats.get("matched_wheels") and not stats.get("matched_sdist"):
+            avail = sorted({w: True for w in stats.get("available_wheels", [])}.keys())
+            fail("wheel '{}' with match = '{}' (workspace = '*') matched no wheels in any workspace of module '{}' (available wheels: {})".format(
+                meta.package,
+                meta.match,
+                meta.module,
+                ", ".join(avail) if avail else "<none>",
+            ))
+        if meta.path_override_attrs and meta.match != "*" and not stats.get("matched_wheels"):
+            fail(
+                ("wheel '{}' (workspace = '*') sets {} with non-wildcard match '{}' and matched no " +
+                 "prebuilt wheels in any workspace of module '{}'; path overrides cannot be evaluated " +
+                 "conditionally at analysis time for sdist/build_target wheels (use match = '*' or package() instead)").format(
+                    meta.package,
+                    ", ".join(meta.path_override_attrs),
+                    meta.match,
+                    meta.module,
+                ),
+            )
+
+def _resolve_workspace_inline(
+        module_ctx,
+        ws,
+        annotations_data,
+        repo_create_model_fn,
+        toml_cache = None,
+        wheel_rules = None,
+        wheel_rule_matches = None):
     """Translate all repos in a workspace with a shared cache, then resolve them together.
 
     Args:
@@ -256,6 +509,8 @@ def _resolve_workspace_inline(module_ctx, ws, annotations_data, repo_create_mode
         annotations_data: Sparse annotation dicts for this workspace (`{pkg_key: dict}` or None).
         repo_create_model_fn: The format-specific translator function.
         toml_cache: Optional dict caching decoded TOML files by label.
+        wheel_rules: Optional list of per-wheel customization rule dicts for this workspace.
+        wheel_rule_matches: Optional mutable dict populated with per-rule match statistics.
 
     Returns:
         Dict mapping each repo name in `ws.repos` to its resolved lock dict.
@@ -295,6 +550,8 @@ def _resolve_workspace_inline(module_ctx, ws, annotations_data, repo_create_mode
         local_wheels = local_wheels,
         annotations_data = annotations_data,
         shared_packages = bool(ws_cache.get("shared_packages")),
+        wheel_rules = wheel_rules,
+        wheel_rule_matches = wheel_rule_matches,
     )
 
 def make_format_extension(
@@ -359,39 +616,14 @@ def make_format_extension(
         )
         workspaces = processed.workspaces
 
-        # Process package annotations.
-        workspace_packages = {}
-
-        for module in module_ctx.modules:
-            workspaces_in_module = module_workspaces[module.name]
-
-            for tag in module.tags.package:
-                ws_name = tag.workspace
-                if not ws_name:
-                    if len(workspaces_in_module) != 1:
-                        fail("package '{}' must specify workspace (module defines workspaces: {})".format(
-                            tag.name,
-                            ", ".join(workspaces_in_module) if workspaces_in_module else "none",
-                        ))
-                    ws_name = workspaces_in_module[0]
-
-                if ws_name not in workspaces_in_module:
-                    fail("package '{}': workspace '{}' not declared by this module".format(tag.name, ws_name))
-
-                if ws_name not in workspaces:
-                    fail("Package override specifies workspace '{}' which does not exist".format(ws_name))
-
-                source = getattr(tag, "source", "")
-                pkg_key = _canonicalize_package_tag_name(tag.name)
-                if pkg_key == "*" and source:
-                    fail("package '*' cannot specify 'source' in workspace '{}'".format(ws_name))
-                ann_key = (pkg_key, source) if source else pkg_key
-                ws_pkgs = workspace_packages.setdefault(ws_name, {})
-                if ann_key in ws_pkgs:
-                    if source:
-                        fail("Multiple package entries for package '{}' (source '{}') in workspace '{}'".format(tag.name, source, ws_name))
-                    fail("Multiple package entries for package '{}' in workspace '{}'".format(tag.name, ws_name))
-                ws_pkgs[ann_key] = _package_tag_to_dict(tag)
+        # Process package and wheel annotations.
+        collected = _collect_package_and_wheel_tags(
+            module_ctx.modules,
+            module_workspaces,
+            workspaces,
+        )
+        workspace_packages = collected.workspace_packages
+        workspace_wheel_rules = collected.workspace_wheel_rules
 
         if not workspaces:
             if bazel_features.external_deps.extension_metadata_has_reproducible:
@@ -400,16 +632,22 @@ def make_format_extension(
 
         # Run translators + resolver inline once per workspace.
         resolved_locks = {}
+        wheel_rule_matches = {}
 
         for ws_name, ws in workspaces.items():
             ws_annotations = workspace_packages.get(ws_name)
+            ws_wheel_rules = workspace_wheel_rules.get(ws_name)
             resolved_locks.update(_resolve_workspace_inline(
                 module_ctx,
                 ws,
                 ws_annotations,
                 repo_create_model_fn,
                 toml_cache = toml_cache,
+                wheel_rules = ws_wheel_rules,
+                wheel_rule_matches = wheel_rule_matches,
             ))
+
+        _validate_wildcard_wheel_rules(collected.wildcard_rules, wheel_rule_matches)
 
         create_repos(
             module_ctx = module_ctx,
@@ -441,6 +679,10 @@ def make_format_extension(
             doc = "Specify package-specific settings.",
             attrs = PACKAGE_ATTRS,
         ),
+        "wheel": tag_class(
+            doc = "Patch or customize matching wheels of a locked package.",
+            attrs = WHEEL_ATTRS,
+        ),
         "workspace": tag_class(
             doc = "Declare a %s workspace from a shared lock file." % model_type,
             attrs = WORKSPACE_COMMON_ATTRS,
@@ -454,3 +696,5 @@ def make_format_extension(
 
 normalize_flag_for_testing = _normalize_flag
 normalize_settings_for_testing = _normalize_settings
+collect_package_and_wheel_tags_for_testing = _collect_package_and_wheel_tags
+validate_wildcard_wheel_rules_for_testing = _validate_wildcard_wheel_rules

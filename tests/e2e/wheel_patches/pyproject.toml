@@ -1,0 +1,13 @@
+[project]
+name = "rules-pycross-wheel-patches-test"
+version = "0.1.0"
+description = ""
+requires-python = ">=3.9, <3.15"
+dependencies = [
+    "cowsay==6.1",
+    "pygments==2.16.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

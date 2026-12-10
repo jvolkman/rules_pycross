@@ -44,7 +44,7 @@ def _merge_package_entries(entries):
     merged.pop("availability_markers", None)
 
     for pkg_data in entries[1:]:
-        for field in ("site_paths", "bin_paths", "data_paths", "include_paths", "sdist_file"):
+        for field in ("site_paths", "bin_paths", "data_paths", "include_paths", "sdist_file", "sdist_wheel_mods"):
             if not merged.get(field) and pkg_data.get(field):
                 merged[field] = pkg_data[field]
 
@@ -70,8 +70,13 @@ def _merge_package_entries(entries):
         seen_candidates[wc["filename"]] = wc
     for pkg_data in entries[1:]:
         for wc in pkg_data.get("wheel_candidates", []):
-            if wc["filename"] not in seen_candidates:
+            existing = seen_candidates.get(wc["filename"])
+            if existing == None:
                 seen_candidates[wc["filename"]] = wc
+            elif not existing.get("wheel_mods") and wc.get("wheel_mods"):
+                updated = dict(existing)
+                updated["wheel_mods"] = wc["wheel_mods"]
+                seen_candidates[wc["filename"]] = updated
     merged["wheel_candidates"] = sorted(seen_candidates.values(), key = lambda w: w["filename"])
 
     return merged

@@ -14,6 +14,8 @@ poetry.package(<a href="#poetry.package-name">name</a>, <a href="#poetry.package
                <a href="#poetry.package-data_paths">data_paths</a>, <a href="#poetry.package-extra_build_tools">extra_build_tools</a>, <a href="#poetry.package-extra_dependencies">extra_dependencies</a>, <a href="#poetry.package-ignore_dependencies">ignore_dependencies</a>, <a href="#poetry.package-include_paths">include_paths</a>,
                <a href="#poetry.package-install_exclude_globs">install_exclude_globs</a>, <a href="#poetry.package-post_install_patches">post_install_patches</a>, <a href="#poetry.package-pre_build_patches">pre_build_patches</a>, <a href="#poetry.package-precompile">precompile</a>, <a href="#poetry.package-site_hooks">site_hooks</a>,
                <a href="#poetry.package-site_paths">site_paths</a>, <a href="#poetry.package-source">source</a>, <a href="#poetry.package-wheel_library_tags">wheel_library_tags</a>, <a href="#poetry.package-workspace">workspace</a>)
+poetry.wheel(<a href="#poetry.wheel-bin_paths">bin_paths</a>, <a href="#poetry.wheel-data_paths">data_paths</a>, <a href="#poetry.wheel-exclude_globs">exclude_globs</a>, <a href="#poetry.wheel-include_paths">include_paths</a>, <a href="#poetry.wheel-match">match</a>, <a href="#poetry.wheel-package">package</a>, <a href="#poetry.wheel-patches">patches</a>,
+             <a href="#poetry.wheel-site_paths">site_paths</a>, <a href="#poetry.wheel-source">source</a>, <a href="#poetry.wheel-workspace">workspace</a>)
 poetry.workspace(<a href="#poetry.workspace-name">name</a>, <a href="#poetry.workspace-extra_project_files">extra_project_files</a>, <a href="#poetry.workspace-local_wheels">local_wheels</a>, <a href="#poetry.workspace-lock_file">lock_file</a>, <a href="#poetry.workspace-pypi_indexes">pypi_indexes</a>)
 </pre>
 
@@ -61,7 +63,7 @@ Specify package-specific settings.
 | <a id="poetry.package-ignore_dependencies"></a>ignore_dependencies |  A list of package keys to drop from this package's declared dependencies.   | List of strings | optional |  `[]`  |
 | <a id="poetry.package-include_paths"></a>include_paths |  Override the auto-detected include paths.   | List of strings | optional |  `[]`  |
 | <a id="poetry.package-install_exclude_globs"></a>install_exclude_globs |  A list of globs for files to exclude during installation.   | List of strings | optional |  `[]`  |
-| <a id="poetry.package-post_install_patches"></a>post_install_patches |  A list of patches to apply after wheel installation.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="poetry.package-post_install_patches"></a>post_install_patches |  Deprecated shorthand for `<fmt>.wheel(package = ..., match = "*", patches = ...)`. Patches matching wheels directly (with updated `.dist-info/RECORD`) rather than mutating extracted `site-packages/` after installation.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="poetry.package-pre_build_patches"></a>pre_build_patches |  A list of patches to apply to the sdist source tree before building.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="poetry.package-precompile"></a>precompile |  Whether to precompile `.pyc` files when installing this package's wheel (`"auto"`, `"enabled"`, or `"disabled"`). `"auto"` follows the `--@rules_python//python/config_settings:precompile` flag. Defaults to inheriting from `*` if set, or `"auto"`.   | String | optional |  `""`  |
 | <a id="poetry.package-site_hooks"></a>site_hooks |  A list of Python code snippets to execute on interpreter startup during builds.   | List of strings | optional |  `[]`  |
@@ -69,6 +71,27 @@ Specify package-specific settings.
 | <a id="poetry.package-source"></a>source |  Optional lockfile source value (e.g. index or git URL) to disambiguate when multiple packages share the same name@version. Use '*' to apply to all sources of that name@version.   | String | optional |  `""`  |
 | <a id="poetry.package-wheel_library_tags"></a>wheel_library_tags |  Optional tags to apply to the generated pycross_wheel_library target.   | List of strings | optional |  `[]`  |
 | <a id="poetry.package-workspace"></a>workspace |  The workspace name (optional if inferable).   | String | optional |  `""`  |
+
+<a id="poetry.wheel"></a>
+
+### wheel
+
+Patch or customize matching wheels of a locked package.
+
+**Attributes**
+
+| Name  | Description | Type | Mandatory | Default |
+| :------------- | :------------- | :------------- | :------------- | :------------- |
+| <a id="poetry.wheel-bin_paths"></a>bin_paths |  Override auto-detected bin paths for matching wheels.   | List of strings | optional |  `[]`  |
+| <a id="poetry.wheel-data_paths"></a>data_paths |  Override auto-detected data paths for matching wheels.   | List of strings | optional |  `[]`  |
+| <a id="poetry.wheel-exclude_globs"></a>exclude_globs |  Globs of files inside matching wheels to exclude during installation.   | List of strings | optional |  `[]`  |
+| <a id="poetry.wheel-include_paths"></a>include_paths |  Override auto-detected include paths for matching wheels.   | List of strings | optional |  `[]`  |
+| <a id="poetry.wheel-match"></a>match |  Case-sensitive `fnmatch` glob matched against the wheel filename (e.g. `"*manylinux*"`, `"*win_amd64*"`). Defaults to `"*"` (all wheels of the package, including prebuilt, local, sdist-built, and `build_target` wheels).   | String | optional |  `"*"`  |
+| <a id="poetry.wheel-package"></a>package |  The package key (`name` or `name@version`) whose wheel(s) to customize.   | String | required |  |
+| <a id="poetry.wheel-patches"></a>patches |  Unified diff patches applied to matching wheel archives (relative to wheel archive root). Prebuilt and local wheels are patched before inspection and `.dist-info/RECORD` is regenerated; sdist-built and `build_target` wheels are patched in a separate action without invalidating sdist compilation.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
+| <a id="poetry.wheel-site_paths"></a>site_paths |  Override auto-detected top-level site-packages paths for matching wheels.   | List of strings | optional |  `[]`  |
+| <a id="poetry.wheel-source"></a>source |  Optional lockfile source value (e.g. index or git URL) to disambiguate when multiple packages share the same `name@version`. Use `"*"` to apply to all sources of that `name@version`.   | String | optional |  `""`  |
+| <a id="poetry.wheel-workspace"></a>workspace |  The workspace name (optional if the declaring module defines one workspace). Use `"*"` to apply across all workspaces declared by this module.   | String | optional |  `""`  |
 
 <a id="poetry.workspace"></a>
 

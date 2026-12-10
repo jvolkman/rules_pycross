@@ -1,10 +1,16 @@
 """Tests for package(build_mode = ...) merging and sdist-build gating."""
 
 load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
+load("@rules_testing//lib:truth.bzl", "matching")
 load("@rules_testing//lib:util.bzl", "util")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:format_extension.bzl", "package_tag_to_dict_for_testing")
+load(
+    "//pycross/private:format_extension.bzl",
+    "collect_package_and_wheel_tags_for_testing",
+    "package_tag_to_dict_for_testing",
+    "validate_wildcard_wheel_rules_for_testing",
+)
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:lock_repo_creation.bzl", "sdist_builds_disallowed_for_testing")
@@ -67,6 +73,7 @@ def _test_default_is_auto_impl(env, target):
     env.expect.that_bool(pkg["build_backend"] == None).equals(True)
 
     # Raw tag conversion stringifies Label / label_list attrs and omits unset defaults.
+    # post_install_patches is desugared into wheel rules rather than kept in package_tag_to_dict.
     raw = package_tag_to_dict_for_testing(_pkg_tag(
         build_target = Label("//pkg:custom"),
         post_install_patches = [Label("//pkg:post.patch")],
@@ -74,7 +81,7 @@ def _test_default_is_auto_impl(env, target):
         install_exclude_globs = ["*.pyc", "*.pyc"],
     ))
     env.expect.that_str(raw["build_target"]).equals(str(Label("//pkg:custom")))
-    env.expect.that_collection(raw["post_install_patches"]).contains_exactly([str(Label("//pkg:post.patch"))])
+    env.expect.that_bool("post_install_patches" not in raw).equals(True)
     env.expect.that_collection(raw["pre_build_patches"]).contains_exactly([str(Label("//pkg:pre.patch"))])
     env.expect.that_bool("build_mode" not in raw).equals(True)
     env.expect.that_bool("build_backend" not in raw).equals(True)
@@ -139,6 +146,178 @@ def _test_never_build_target_exempt(name):
     _subject(name)
     analysis_test(name = name, target = name + "_subject", impl = _test_never_build_target_exempt_impl)
 
+def _wheel_tag(**kwargs):
+    fields = dict(
+        package = "foo",
+        match = "*",
+        source = "",
+        workspace = "",
+        patches = [],
+        exclude_globs = [],
+        site_paths = [],
+        bin_paths = [],
+        data_paths = [],
+        include_paths = [],
+    )
+    fields.update(kwargs)
+    return struct(**fields)
+
+# buildifier: disable=unused-variable
+def _test_wheel_tag_collection_and_desugaring_impl(env, target):
+    """Desugars post_install_patches and scopes workspace='*' strictly to the declaring module."""
+    mod_a = struct(
+        name = "mod_a",
+        tags = struct(
+            package = [
+                _pkg_tag(
+                    name = "Foo_Bar",
+                    workspace = "ws_a1",
+                    source = "",
+                    post_install_patches = [Label("//pkg:post.patch")],
+                ),
+            ],
+            wheel = [
+                _wheel_tag(
+                    package = "Foo_Bar",
+                    workspace = "*",
+                    match = "*manylinux*",
+                    patches = [Label("//pkg:linux.patch")],
+                    exclude_globs = ["*.pdb"],
+                ),
+            ],
+        ),
+    )
+    mod_b = struct(
+        name = "mod_b",
+        tags = struct(
+            package = [],
+            wheel = [
+                _wheel_tag(
+                    package = "baz",
+                    workspace = "",  # inferred because mod_b declares one workspace
+                    patches = [Label("//pkg:baz.patch")],
+                ),
+            ],
+        ),
+    )
+    collected = collect_package_and_wheel_tags_for_testing(
+        [mod_a, mod_b],
+        {"mod_a": ["ws_a1", "ws_a2"], "mod_b": ["ws_b"]},
+        {"ws_a1": True, "ws_a2": True, "ws_b": True},
+    )
+
+    # ws_a1 receives desugared post_install_patches (first) + wildcard wheel rule (second).
+    a1_rules = collected.workspace_wheel_rules["ws_a1"]
+    env.expect.that_int(len(a1_rules)).equals(2)
+    env.expect.that_str(a1_rules[0]["package"]).equals("foo-bar")
+    env.expect.that_str(a1_rules[0]["match"]).equals("*")
+    env.expect.that_collection(a1_rules[0]["patches"]).contains_exactly([str(Label("//pkg:post.patch"))])
+    env.expect.that_bool(a1_rules[0]["allow_missing_package"]).equals(False)
+    env.expect.that_str(a1_rules[1]["match"]).equals("*manylinux*")
+    env.expect.that_bool(a1_rules[1]["allow_missing_package"]).equals(True)
+    env.expect.that_bool("post_install_patches" not in collected.workspace_packages["ws_a1"]["foo-bar"]).equals(True)
+
+    # ws_a2 receives mod_a's workspace="*" rule, while mod_b's ws_b does NOT.
+    env.expect.that_int(len(collected.workspace_wheel_rules["ws_a2"])).equals(1)
+    env.expect.that_str(collected.workspace_wheel_rules["ws_a2"][0]["package"]).equals("foo-bar")
+    env.expect.that_int(len(collected.workspace_wheel_rules["ws_b"])).equals(1)
+    env.expect.that_str(collected.workspace_wheel_rules["ws_b"][0]["package"]).equals("baz")
+
+    # Wildcard validation passes when at least one workspace matched.
+    wc = collected.wildcard_rules[0]
+    validate_wildcard_wheel_rules_for_testing(
+        collected.wildcard_rules,
+        {wc.id: {"matched_packages": True, "matched_wheels": True, "matched_sdist": False, "available_wheels": ["foo_bar-1.0-manylinux.whl"]}},
+    )
+
+def _test_wheel_tag_collection_and_desugaring(name):
+    _subject(name)
+    analysis_test(name = name, target = name + "_subject", impl = _test_wheel_tag_collection_and_desugaring_impl)
+
+def _make_collect_fail_rule(case):
+    def _impl(_ctx):
+        if case == "wildcard_pkg":
+            mod = struct(name = "m", tags = struct(package = [], wheel = [_wheel_tag(package = "*", patches = [Label("//pkg:a.patch")])]))
+            collect_package_and_wheel_tags_for_testing([mod], {"m": ["ws"]}, {"ws": True})
+        elif case == "extra_pkg":
+            mod = struct(name = "m", tags = struct(package = [], wheel = [_wheel_tag(package = "foo[dev]", patches = [Label("//pkg:a.patch")])]))
+            collect_package_and_wheel_tags_for_testing([mod], {"m": ["ws"]}, {"ws": True})
+        elif case == "empty_mods":
+            mod = struct(name = "m", tags = struct(package = [], wheel = [_wheel_tag(package = "foo")]))
+            collect_package_and_wheel_tags_for_testing([mod], {"m": ["ws"]}, {"ws": True})
+        elif case == "wildcard_post_install":
+            mod = struct(name = "m", tags = struct(package = [_pkg_tag(name = "*", workspace = "ws", source = "", post_install_patches = [Label("//pkg:a.patch")])], wheel = []))
+            collect_package_and_wheel_tags_for_testing([mod], {"m": ["ws"]}, {"ws": True})
+        elif case == "wildcard_ws_zero_match":
+            validate_wildcard_wheel_rules_for_testing(
+                [struct(id = "w0", package = "foo", source = "", match = "*win*", module = "m", workspaces = ["ws1", "ws2"], path_override_attrs = [])],
+                {"w0": {"matched_packages": True, "matched_wheels": False, "matched_sdist": False, "available_wheels": ["foo-1.0-py3-none-any.whl"]}},
+            )
+        return []
+
+    return rule(implementation = _impl)
+
+_fail_wildcard_pkg = _make_collect_fail_rule("wildcard_pkg")
+_fail_extra_pkg = _make_collect_fail_rule("extra_pkg")
+_fail_empty_mods = _make_collect_fail_rule("empty_mods")
+_fail_wildcard_post_install = _make_collect_fail_rule("wildcard_post_install")
+_fail_wildcard_ws_zero_match = _make_collect_fail_rule("wildcard_ws_zero_match")
+
+def _test_wheel_tag_rejects_wildcard_pkg(name):
+    util.helper_target(_fail_wildcard_pkg, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("does not support package = '*'"),
+        ),
+    )
+
+def _test_wheel_tag_rejects_extra(name):
+    util.helper_target(_fail_extra_pkg, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("cannot specify an extra"),
+        ),
+    )
+
+def _test_wheel_tag_rejects_empty_mods(name):
+    util.helper_target(_fail_empty_mods, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("must set at least one of"),
+        ),
+    )
+
+def _test_wildcard_package_rejects_post_install_patches(name):
+    util.helper_target(_fail_wildcard_post_install, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("cannot specify 'post_install_patches' in workspace 'ws'"),
+        ),
+    )
+
+def _test_wildcard_ws_wheel_zero_match_fails(name):
+    util.helper_target(_fail_wildcard_ws_zero_match, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("matched no wheels in any workspace of module 'm'"),
+        ),
+    )
+
 def build_mode_test_suite(name):
     test_suite(
         name = name,
@@ -148,5 +327,11 @@ def build_mode_test_suite(name):
             _test_specific_auto_opts_out,
             _test_never_disallows_sdist,
             _test_never_build_target_exempt,
+            _test_wheel_tag_collection_and_desugaring,
+            _test_wheel_tag_rejects_wildcard_pkg,
+            _test_wheel_tag_rejects_extra,
+            _test_wheel_tag_rejects_empty_mods,
+            _test_wildcard_package_rejects_post_install_patches,
+            _test_wildcard_ws_wheel_zero_match_fails,
         ],
     )

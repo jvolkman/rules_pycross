@@ -282,11 +282,19 @@ uv.package(
     workspace = "shared",
 )
 
-# Patch matplotlib after wheel installation:
-uv.package(
-    name = "matplotlib",
-    post_install_patches = ["//:matplotlib.patch"],
+# Patch all wheels of matplotlib (prebuilt, local, and sdist-built), or match specific platform wheels:
+uv.wheel(
+    package = "matplotlib",
+    patches = ["//:matplotlib.patch"],
     workspace = "shared",
+)
+
+uv.wheel(
+    package = "torch",
+    match = "*manylinux*",
+    patches = ["//:torch_linux_rpath.patch"],
+    exclude_globs = ["**/*.so.debug"],
+    workspace = "*",  # applies to every workspace declared by this module
 )
 ```
 
@@ -295,13 +303,28 @@ Common `package()` attributes (see [`docs/ext_uv.md`](docs/ext_uv.md) for the fu
 | Attribute | Purpose |
 |---|---|
 | `build_mode` | `"auto"` (prefer wheel, else sdist), `"always"` (build from source), or `"never"` (wheels only; a `build_target` is still used). |
-| `pre_build_patches`, `post_install_patches` | Unified diff patches applied atomically before building or after installing (supports git renames, copies, mode changes, and empty files). |
+| `pre_build_patches` | Unified diff patches applied atomically to the sdist source tree before building (supports git renames, copies, mode changes, and empty files). |
+| `post_install_patches` | Deprecated shorthand for `wheel(package = ..., match = "*", patches = ...)`. |
 | `ignore_dependencies`, `extra_dependencies` | Drop or add runtime dependency keys when upstream metadata is wrong. |
 | `install_exclude_globs` | File globs to skip during wheel installation (also filtered from venv symlinks and `PycrossPackageInfo`). |
 | `site_paths`, `bin_paths`, `data_paths`, `include_paths` | Override auto-detected wheel paths. |
 | `precompile` | `"auto"`, `"enabled"`, or `"disabled"` for `.pyc` compilation. |
 | `source` | Source URL or path (or `"*"` for all sources) to disambiguate when a lockfile contains the same `name@version` from multiple sources. |
 | `extra_build_tools`, `build_backend`, `build_target`, `build_tools_repo` | Source-build configuration (see [Building from source](#building-from-source)). |
+
+### Per-wheel patching and customization
+
+`wheel()` patches or customizes matching wheels of a locked package (prebuilt remote wheels, `local_wheels`, sdist-built wheels, and `build_target` wheels) with regenerated `.dist-info/RECORD` digests. Multiple `wheel()` tags compose in declaration order, and identical wheel customizations deduplicate across workspaces.
+
+| Attribute | Purpose |
+|---|---|
+| `package` | Locked package key (`name` or `name@version`). |
+| `match` | Case-sensitive `fnmatch` glob matched against the wheel filename (defaults to `"*"`). |
+| `patches` | Unified diff patches applied relative to the wheel archive root (before inspection for prebuilt/local wheels, and in a separate `PycrossPatchWheel` action for sdist/`build_target` wheels). |
+| `exclude_globs` | Additional file globs excluded during installation of matching wheels. |
+| `site_paths`, `bin_paths`, `data_paths`, `include_paths` | Per-wheel overrides for auto-detected wheel paths. |
+| `workspace` | Workspace name (inferred if the module defines one workspace), or `"*"` for all workspaces declared by this module. |
+| `source` | Optional source URL/path (or `"*"`) to disambiguate multi-source forks. |
 
 ---
 

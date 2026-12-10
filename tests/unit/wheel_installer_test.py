@@ -693,6 +693,65 @@ class WheelInstallerDestinationAndFlagsTest(unittest.TestCase):
             )
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_match_install_exclude_glob(self):
+        import zipfile
+
+        from pycross.private.tools.wheel_installer import main
+        from pycross.private.tools.wheel_installer import parse_flags
+
+        wheel_path = Path(self.temp_dir) / "pkg-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"
+        with zipfile.ZipFile(wheel_path, "w") as zf:
+            zf.writestr("pkg-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
+            zf.writestr(
+                "pkg-1.0.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: cp312-cp312-manylinux_2_17_x86_64\n",
+            )
+            zf.writestr("pkg-1.0.dist-info/RECORD", "")
+            zf.writestr("pkg/__init__.py", "X = 1\n")
+            zf.writestr("pkg/linux_debug.sym", "debug\n")
+            zf.writestr("pkg/win_only.pdb", "pdb\n")
+
+        out_dir = Path(self.temp_dir) / "installed_match"
+        args = parse_flags(
+            [
+                "--wheel",
+                str(wheel_path),
+                "--directory",
+                str(out_dir),
+                "--match-install-exclude-glob",
+                "*manylinux*",
+                "*.sym",
+                "--match-install-exclude-glob",
+                "*win_amd64*",
+                "*.pdb",
+            ]
+        )
+        main(args)
+        self.assertTrue((out_dir / "site-packages/pkg/__init__.py").is_file())
+        self.assertFalse((out_dir / "site-packages/pkg/linux_debug.sym").exists())
+        self.assertTrue((out_dir / "site-packages/pkg/win_only.pdb").is_file())
+
+        # Conditional match_install_exclude_glob that removes an expected top-level site_path
+        # must fail loudly rather than silently leaving a dangling venv symlink.
+        bad_dir = Path(self.temp_dir) / "installed_match_dangling"
+        bad_args = parse_flags(
+            [
+                "--wheel",
+                str(wheel_path),
+                "--directory",
+                str(bad_dir),
+                "--expected-site-path",
+                "pkg",
+                "--match-install-exclude-glob",
+                "*manylinux*",
+                "pkg/**",
+            ]
+        )
+        with self.assertRaises(SystemExit) as cm:
+            main(bad_args)
+        self.assertIn("site_paths mismatch", str(cm.exception))
+        self.assertIn("pkg", str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

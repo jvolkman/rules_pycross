@@ -1,0 +1,8 @@
+--- a/cowsay/__init__.py
++++ b/cowsay/__init__.py
+@@ -26,3 +26,5 @@
+     func.__name__ = ch_name
+     globals()[ch_name] = func
+     char_funcs[ch_name] = func
++
++LOCAL_WHEEL_PATCHED = True
