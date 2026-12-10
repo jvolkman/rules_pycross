@@ -4,7 +4,7 @@
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
 load("@rules_pycross//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
-load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library")
+load("@golden_overlapping_conflicts__state//:reset.bzl", "pycross_resettable_actual_library_proxy")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -71,11 +71,10 @@ pycross_wheel_dir(
     package = "pytest@7.4.4",
 )
 
-pycross_wheel_library(
+pycross_resettable_actual_library_proxy(
     name = "7.4.4",
-    package_name = "pytest",
-    package_version = "7.4.4",
-    wheel = ":_wheel_sel",
+    reset_gate = None,
+    actual = "@fake_pytest_7_4_4_whl//:install",
     deps = _deps,
 )
 

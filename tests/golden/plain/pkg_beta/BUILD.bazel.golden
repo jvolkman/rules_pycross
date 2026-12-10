@@ -2,9 +2,9 @@
 # It is not intended for manual editing.
 
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
+load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")
 load("@rules_pycross//pycross/private:wheel_chooser.bzl", "pycross_wheel_chooser", "pycross_wheel_matched")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
-load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -63,11 +63,20 @@ pycross_wheel_dir(
     package = "beta@2.0.0",
 )
 
-pycross_wheel_library(
+alias(
+    name = "_install_sel",
+    actual = select({
+        ":_wheel_cs_beta_2_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_beta_2_0_0_linux//:install",
+        ":_wheel_cs_beta_2_0_0_cp312_cp312_macosx_14_0_arm64_whl": "@fake_beta_2_0_0_macos//:install",
+        ":_wheel_cs_beta_2_0_0_cp312_cp312_win_amd64_whl": "@fake_beta_2_0_0_win//:install",
+        "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
+    }),
+)
+
+pycross_library_proxy(
     name = "2.0.0",
-    package_name = "beta",
-    package_version = "2.0.0",
-    wheel = ":_wheel_sel",
+    actual = ":_install_sel",
+    package = "beta@2.0.0",
 )
 
 alias(

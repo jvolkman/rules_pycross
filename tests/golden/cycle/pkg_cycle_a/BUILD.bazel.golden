@@ -5,7 +5,6 @@ load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
 load("@rules_pycross//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")
 load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
-load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -40,11 +39,9 @@ pycross_wheel_dir(
     package = "cycle-a@1.0.0",
 )
 
-pycross_wheel_library(
+pycross_library_proxy(
     name = "1.0.0",
-    package_name = "cycle-a",
-    package_version = "1.0.0",
-    wheel = ":_wheel_sel",
+    actual = "@fake_cycle_a_1_0_0_whl//:install",
     deps = _deps,
 )
 

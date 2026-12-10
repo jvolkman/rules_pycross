@@ -27,12 +27,14 @@ load(
     "marker_match_target_name",
     "spoke_dist_info_target",
     "spoke_hook_target",
+    "spoke_install_sel_target",
     "spoke_pkg_target",
     "spoke_raw_reset_gate_target",
     "spoke_raw_target",
     "spoke_repo_name",
     "spoke_reset_gate_target",
     "spoke_sdist_deps_target",
+    "spoke_sdist_install_target",
     "spoke_sdist_target",
     "spoke_target_label",
     "spoke_versioned_lib_target",
@@ -41,6 +43,7 @@ load(
     "spoke_wheel_target",
     "state_reset_bzl_label",
     "state_variant_state_label",
+    "wheel_install_target_name",
     "whldir_name",
 )
 load(":spoke_hooks.bzl", "is_spoke_hook_backend", "run_package_repo_hooks")
@@ -113,7 +116,8 @@ def build_spoke_payloads(
         fork_slots,
         cycle_groups = None,
         has_variants = False,
-        reset_states = None):
+        reset_states = None,
+        wheel_target_map = None):
     """Partition a merged workspace lock into version-free, isolated per-spoke payloads.
 
     Every cross-package reference (deps, cycle SCC edges, cycle reset gates) is
@@ -130,6 +134,7 @@ def build_spoke_payloads(
         cycle_groups: Optional dict mapping `group_name -> [pkg_key, ...]`.
         has_variants: Whether the workspace defines variant sets in `@<ws>__state`.
         reset_states: Optional struct from `compute_workspace_reset_states`.
+        wheel_target_map: Optional dict mapping `(pkg_key, filename)` -> `@<wheel_repo>//:wheel`.
 
     Returns:
         Dict mapping `canonical_pkg_name -> struct(spoke_repo, payload)` sorted by
@@ -137,6 +142,7 @@ def build_spoke_payloads(
     """
     cycle_groups = cycle_groups or {}
     sdist_repo_map = sdist_repo_map or {}
+    wheel_target_map = wheel_target_map or {}
 
     # Precompute version-free cycle edge maps and node -> (spoke, raw_target) tables once per SCC.
     scc_payloads = {}  # group_name -> {"edges": {...}, "node_targets": {...}}
@@ -212,7 +218,11 @@ def build_spoke_payloads(
             all_wheels_resolved = True
             for cand in pkg.get("wheel_candidates", []):
                 file_ref = cand.get("file_reference", {})
-                target = file_ref.get("label") or merged_repo_map.get(file_ref.get("key"))
+                target = (
+                    wheel_target_map.get((pkg_key, cand["filename"])) or
+                    file_ref.get("label") or
+                    merged_repo_map.get(file_ref.get("key"))
+                )
                 if target:
                     wheel_candidates.append({
                         "filename": cand["filename"],
@@ -440,6 +450,8 @@ def render_spoke_build(payload):
         key_sfx = _entry_key_sfx(slot, extra)
 
         raw_gate_label = None
+        wheel_gate_label = None
+        raw_gate_is_wheel_only = False
         if raw_st == "gated":
             items = []
             if extras_proxy:
@@ -450,7 +462,7 @@ def render_spoke_build(payload):
                     items.append(":" + base_target)
             elif entry.get("has_sdist_repo"):
                 if not (all_resolved and any([is_universal_py3_wheel(fn) for fn in resolved_filenames])):
-                    items.append(_render_wheel_match_condition(
+                    wheel_gate_label = _render_wheel_match_condition(
                         body_lines,
                         slot,
                         extra,
@@ -459,7 +471,8 @@ def render_spoke_build(payload):
                         "_reset_wheel" + key_sfx,
                         require_target = False,
                         loads = loads,
-                    ))
+                    )
+                    items.append(wheel_gate_label)
 
             for dep in entry.get("deps", []):
                 if in_cycle and dep.get("in_same_cycle"):
@@ -493,6 +506,7 @@ def render_spoke_build(payload):
             items = sorted({i: True for i in items}.keys())
             if not items:
                 fail("Spoke {} entry {} has gated reset status with no gate conditions".format(spoke_repo, entry["pkg_key"]))
+            raw_gate_is_wheel_only = len(items) == 1 and wheel_gate_label != None
             gate_target = spoke_raw_reset_gate_target(slot, extra) if in_cycle else spoke_reset_gate_target(slot, extra)
             if len(items) == 1:
                 body_lines.extend(alias(gate_target, items[0]))
@@ -522,7 +536,11 @@ def render_spoke_build(payload):
                 spoke_target_label(leader_spoke, leader_gate_target, current_spoke = spoke_repo),
             ))
 
-        return raw_gate_label
+        return struct(
+            raw_gate_label = raw_gate_label,
+            wheel_gate_label = wheel_gate_label,
+            raw_gate_is_wheel_only = raw_gate_is_wheel_only,
+        )
 
     # 2. Emit each package entry in this spoke.
     for idx, entry in enumerate(entries):
@@ -672,44 +690,150 @@ def render_spoke_build(payload):
                 "",
             ])
 
-        # 2f. Variant-reset gate & versioned wheel library behind version-free aliases
-        raw_gate_label = _emit_reset_gate_for_entry(entry, resolved_filenames, all_resolved)
+        # 2f. Variant-reset gate & versioned library behind version-free aliases.
+        # Wheel-backed entries without spoke-local install customizations wire
+        # through `pycross_library_proxy` to the dep-free `:install*` targets in
+        # each `pycross_wheel_file` repo, sharing install actions across
+        # workspaces and resetting wheel installs independently of `deps`.
+        reset_gate_info = _emit_reset_gate_for_entry(entry, resolved_filenames, all_resolved)
+        raw_gate_label = reset_gate_info.raw_gate_label if reset_gate_info else None
+        wheel_gate_label = reset_gate_info.wheel_gate_label if reset_gate_info else None
+        raw_gate_is_wheel_only = reset_gate_info.raw_gate_is_wheel_only if reset_gate_info else False
         reset = entry.get("reset")
         raw_st = reset.get("raw_status", "never") if reset else "never"
         lib_name = spoke_versioned_lib_target(pkg_key)
 
-        if raw_st != "never":
-            loads["reset"] = True
-            body_lines.extend([
-                "pycross_resettable_wheel_library(",
-                "    name = {},".format(json.encode(lib_name)),
-                "    reset_gate = {},".format(json.encode(raw_gate_label) if raw_gate_label else "None"),
-            ])
-        else:
-            pycross_loads.setdefault("wheel_library.bzl", {})["pycross_wheel_library"] = True
-            body_lines.extend([
-                "pycross_wheel_library(",
-                "    name = {},".format(json.encode(lib_name)),
-            ])
+        use_shared_install = (
+            bool(resolved_candidates) and
+            not entry.get("post_install_patches") and
+            not entry.get("wheel_library_tags") and
+            all([c["target"].startswith("@") and c["target"].endswith("//:wheel") for c in resolved_candidates])
+        )
 
-        body_lines.extend([
-            "    package_name = {},".format(json.encode(entry["name"])),
-            "    package_version = {},".format(json.encode(entry["version"])),
-            "    wheel = {},".format(json.encode(":" + wheel_sel_name)),
-        ])
-        for attr_name in ("site_paths", "bin_paths", "data_paths", "include_paths"):
-            _render_str_list_attr(body_lines, attr_name, entry.get(attr_name))
-        if has_deps:
-            body_lines.append("    deps = {},".format(deps_var))
-        for field, attr_name in (
-            ("install_exclude_globs", "install_exclude_globs"),
-            ("post_install_patches", "post_install_patches"),
-            ("wheel_library_tags", "tags"),
-        ):
-            _render_str_list_attr(body_lines, attr_name, entry.get(field))
-        if entry.get("precompile"):
-            body_lines.append("    precompile = {},".format(json.encode(entry["precompile"])))
-        body_lines.extend([")", ""])
+        if use_shared_install:
+            install_target_name = wheel_install_target_name(entry.get("precompile", ""))
+            is_single_universal = (
+                len(candidates) == 1 and
+                len(resolved_candidates) == 1 and
+                is_universal_py3_wheel(resolved_candidates[0]["filename"])
+            )
+            if is_single_universal:
+                actual_ref = resolved_candidates[0]["target"][:-len("wheel")] + install_target_name
+            else:
+                if sdist_target:
+                    sdist_install_name = spoke_sdist_install_target(slot, extra)
+                    pycross_loads.setdefault("wheel_library.bzl", {})["pycross_wheel_library"] = True
+                    body_lines.extend([
+                        "pycross_wheel_library(",
+                        "    name = {},".format(json.encode(sdist_install_name)),
+                        "    package_name = {},".format(json.encode(entry["name"])),
+                        "    package_version = {},".format(json.encode(entry["version"])),
+                        "    wheel = {},".format(json.encode(sdist_target)),
+                    ])
+                    for attr_name in ("site_paths", "bin_paths", "data_paths", "include_paths", "install_exclude_globs"):
+                        _render_str_list_attr(body_lines, attr_name, entry.get(attr_name))
+                    if entry.get("precompile"):
+                        body_lines.append("    precompile = {},".format(json.encode(entry["precompile"])))
+                    body_lines.extend([")", ""])
+                    default_install_ref = ":" + sdist_install_name
+                else:
+                    default_install_ref = "@rules_pycross//pycross/private:no_match_error"
+
+                install_sel_name = spoke_install_sel_target(slot, extra)
+                install_branches = [
+                    (
+                        ":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]),
+                        cand["target"][:-len("wheel")] + install_target_name,
+                    )
+                    for cand in resolved_candidates
+                ]
+                body_lines.extend(alias(
+                    install_sel_name,
+                    select_expr(install_branches, default = default_install_ref, indent = 1),
+                    actual_is_expr = True,
+                ))
+                actual_ref = ":" + install_sel_name
+
+            if raw_st != "never":
+                loads.setdefault("reset_syms", {})["pycross_resettable_library_proxy"] = True
+                body_lines.extend([
+                    "pycross_resettable_library_proxy(",
+                    "    name = {},".format(json.encode(lib_name)),
+                    "    reset_gate = {},".format(json.encode(raw_gate_label) if raw_gate_label else "None"),
+                ])
+                if raw_gate_label and not raw_gate_is_wheel_only:
+                    if wheel_gate_label:
+                        body_lines.append("    actual_reset_gate = {},".format(json.encode(wheel_gate_label)))
+                    elif not sdist_target or (all_resolved and any([is_universal_py3_wheel(fn) for fn in resolved_filenames])):
+                        body_lines.append("    fallback_reset_actual = True,")
+                body_lines.append("    actual = {},".format(json.encode(actual_ref)))
+            elif has_variants:
+                has_universal = all_resolved and any([is_universal_py3_wheel(fn) for fn in resolved_filenames])
+                install_reset_gate = None
+                if sdist_target and not has_universal:
+                    install_reset_gate = _render_wheel_match_condition(
+                        body_lines,
+                        slot,
+                        extra,
+                        resolved_filenames,
+                        all_resolved,
+                        "_reset_wheel" + key_sfx,
+                        require_target = False,
+                        loads = loads,
+                    )
+                loads.setdefault("reset_syms", {})["pycross_resettable_actual_library_proxy"] = True
+                body_lines.extend([
+                    "pycross_resettable_actual_library_proxy(",
+                    "    name = {},".format(json.encode(lib_name)),
+                    "    reset_gate = {},".format(json.encode(install_reset_gate) if install_reset_gate else "None"),
+                    "    actual = {},".format(json.encode(actual_ref)),
+                ])
+            else:
+                pycross_loads.setdefault("proxy.bzl", {})["pycross_library_proxy"] = True
+                body_lines.extend([
+                    "pycross_library_proxy(",
+                    "    name = {},".format(json.encode(lib_name)),
+                    "    actual = {},".format(json.encode(actual_ref)),
+                ])
+
+            if not is_single_universal and not sdist_target:
+                body_lines.append("    package = {},".format(json.encode(pkg_key)))
+            if has_deps:
+                body_lines.append("    deps = {},".format(deps_var))
+            body_lines.extend([")", ""])
+        else:
+            if raw_st != "never":
+                loads.setdefault("reset_syms", {})["pycross_resettable_wheel_library"] = True
+                body_lines.extend([
+                    "pycross_resettable_wheel_library(",
+                    "    name = {},".format(json.encode(lib_name)),
+                    "    reset_gate = {},".format(json.encode(raw_gate_label) if raw_gate_label else "None"),
+                ])
+            else:
+                pycross_loads.setdefault("wheel_library.bzl", {})["pycross_wheel_library"] = True
+                body_lines.extend([
+                    "pycross_wheel_library(",
+                    "    name = {},".format(json.encode(lib_name)),
+                ])
+
+            body_lines.extend([
+                "    package_name = {},".format(json.encode(entry["name"])),
+                "    package_version = {},".format(json.encode(entry["version"])),
+                "    wheel = {},".format(json.encode(":" + wheel_sel_name)),
+            ])
+            for attr_name in ("site_paths", "bin_paths", "data_paths", "include_paths"):
+                _render_str_list_attr(body_lines, attr_name, entry.get(attr_name))
+            if has_deps:
+                body_lines.append("    deps = {},".format(deps_var))
+            for field, attr_name in (
+                ("install_exclude_globs", "install_exclude_globs"),
+                ("post_install_patches", "post_install_patches"),
+                ("wheel_library_tags", "tags"),
+            ):
+                _render_str_list_attr(body_lines, attr_name, entry.get(field))
+            if entry.get("precompile"):
+                body_lines.append("    precompile = {},".format(json.encode(entry["precompile"])))
+            body_lines.extend([")", ""])
 
         if not in_cycle:
             body_lines.extend(alias(spoke_pkg_target(slot, extra), ":" + lib_name))
@@ -833,9 +957,10 @@ def render_spoke_build(payload):
             json.encode("@rules_pycross//pycross/private:" + bzl),
             ", ".join([json.encode(s) for s in sorted(syms.keys())]),
         ))
-    if loads.get("reset"):
-        header.append('load({}, "pycross_resettable_wheel_library")'.format(
+    if loads.get("reset_syms"):
+        header.append("load({}, {})".format(
             json.encode(state_reset_bzl_label(state_repo)),
+            ", ".join([json.encode(s) for s in sorted(loads["reset_syms"].keys())]),
         ))
     header.extend([
         "",

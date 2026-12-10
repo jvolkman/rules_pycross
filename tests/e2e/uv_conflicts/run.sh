@@ -89,12 +89,12 @@ bazel test "$@" //:test_config_settings_variant_a //:test_config_settings_varian
 # Target config_settings cleanly overrides a CLI --@project//_variants value.
 bazel test "$@" //:test_config_settings_variant_b --@project//_variants=extra_variant-a --test_output=errors
 
-# Variant-independent packages install once across targets that transition @project//_variants.
-# (jinja2 has conflict-gated edges in uv.lock, so it stays per-configuration.)
+# Shared wheel installs deduplicate across targets that transition @project//_variants,
+# including jinja2 (whose deps are conflict-gated, via Tier 2 install-only reset).
 installs_aquery=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//:test_config_settings_variant_a + //:test_config_settings_variant_b))' \
   --output=text 2>/dev/null)
 installs=$(grep "^  Outputs:" <<<"$installs_aquery")
-for pkg in "__pkg_idna/\(_reset_\)\?3\.7" "__pkg_markupsafe/\(_reset_\)\?3\.0\.4"; do
+for pkg in "pypi_idna_3_7_[^/]*/install" "pypi_markupsafe_3_0_4_[^/]*/install" "pypi_jinja2_[^/]*/install"; do
   count=$(grep -c "${pkg} (TreeArtifact)" <<<"$installs" || true)
   if [[ "$count" != 1 ]]; then
     echo "Expected 1 install of ${pkg} across config_settings variants, got ${count}:"
@@ -158,9 +158,21 @@ for target in //:test_extras_cross_repo_beta //:test_extras_multi_beta; do
 done
 unselected_installs=$(bazel aquery "$@" "mnemonic(\"PycrossWheelInstall\", deps(//:test_extras_multi_unselected))" \
   --output=text 2>/dev/null | grep "^  Outputs:")
-if grep -q "__pkg_idna/" <<<"$unselected_installs"; then
+if grep -qE "(__pkg_idna/|pypi_idna_)" <<<"$unselected_installs"; then
   echo "Unexpected idna install leaked into //:test_extras_multi_unselected:"
   echo "$unselected_installs"
+  exit 1
+fi
+
+# Cross-workspace variant dedup: two separate variant-using workspaces (`shared`
+# and `extras_ws`) both lock idna==3.7 and must share one PycrossWheelInstall.
+cross_ws_installs=$(bazel aquery "$@" \
+  'mnemonic("PycrossWheelInstall", deps(//:test_config_settings_variant_a + //:test_extras_cross_repo_alpha))' \
+  --output=text 2>/dev/null | grep "^  Outputs:")
+idna_count=$(grep -c "pypi_idna_3_7_[^/]*/install (TreeArtifact)" <<<"$cross_ws_installs" || true)
+if [[ "$idna_count" != 1 ]]; then
+  echo "Expected 1 shared idna 3.7 install across variant workspaces, got ${idna_count}:"
+  echo "$cross_ws_installs"
   exit 1
 fi
 echo "Extras isolation tests passed."

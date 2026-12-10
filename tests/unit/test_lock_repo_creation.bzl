@@ -28,6 +28,7 @@ load(
     "filter_package_repo_overrides_for_testing",
     "filter_spoke_overrides_for_testing",
     "known_packages_from_lock_for_testing",
+    "local_wheel_dedup_key_and_repo_name_for_testing",
     "remote_file_dedup_key_and_repo_name_for_testing",
 )
 
@@ -94,6 +95,43 @@ def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
     # Punctuation-heavy keys (epochs, local versions, URL query chars) sanitize cleanly.
     _k_punct, r_punct = fn("foo-1!2.0+cu121-cp312-cp312-linux_x86_64.whl/abcd", {"name": "foo-1!2.0+cu121-cp312-cp312-linux_x86_64.whl"}, [])
     env.expect.that_str(r_punct).equals("pypi_foo_1_2_0_cu121_cp312_cp312_linux_x86_64_whl_abcd")
+
+    # Wheel customizations fold into dedup keys and repo names, sharing identical mods (order-independent).
+    k_mod_a, r_mod_a = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"install_exclude_globs": ["b/**", "a/**"]})
+    k_mod_a2, r_mod_a2 = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"install_exclude_globs": ["a/**", "b/**", "a/**"]})
+    k_mod_empty, r_mod_empty = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"install_exclude_globs": []})
+    k_mod_b, r_mod_b = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"install_exclude_globs": ["docs/**"]})
+    k_idx_mod, r_idx_mod = fn(
+        key,
+        {"name": "pkg-1.0-py3-none-any.whl"},
+        ["https://a.example.com/simple/"],
+        wheel_mods = {"install_exclude_globs": ["a/**", "b/**"]},
+    )
+    env.expect.that_bool(k_mod_a != k_default).equals(True)
+    env.expect.that_bool(k_mod_a == k_mod_a2).equals(True)
+    env.expect.that_str(r_mod_a).equals(r_mod_a2)
+    env.expect.that_bool(k_mod_empty == k_default).equals(True)
+    env.expect.that_str(r_mod_empty).equals(r_default)
+    env.expect.that_bool(k_mod_a != k_mod_b).equals(True)
+    env.expect.that_bool(r_mod_a != r_mod_b).equals(True)
+    env.expect.that_str(r_mod_a).contains("_w_")
+    env.expect.that_str(r_idx_mod).contains("_idx_")
+    env.expect.that_str(r_idx_mod).contains("_w_")
+    env.expect.that_bool(k_idx_mod != k_mod_a).equals(True)
+
+    # Local wheels deduplicate by (label, wheel_mods) and isolate distinct labels with the same filename.
+    local_fn = local_wheel_dedup_key_and_repo_name_for_testing
+    lk_a, lr_a = local_fn("@@//a:pkg-1.0-py3-none-any.whl", "pkg-1.0-py3-none-any.whl")
+    lk_a2, lr_a2 = local_fn("@@//a:pkg-1.0-py3-none-any.whl", "pkg-1.0-py3-none-any.whl")
+    lk_b, lr_b = local_fn("@@//b:pkg-1.0-py3-none-any.whl", "pkg-1.0-py3-none-any.whl")
+    lk_mod, lr_mod = local_fn("@@//a:pkg-1.0-py3-none-any.whl", "pkg-1.0-py3-none-any.whl", wheel_mods = {"site_paths": ["pkg"]})
+    env.expect.that_bool(lk_a == lk_a2).equals(True)
+    env.expect.that_str(lr_a).equals(lr_a2)
+    env.expect.that_bool(lr_a.startswith("pypi__local_")).equals(True)
+    env.expect.that_bool(lk_a != lk_b).equals(True)
+    env.expect.that_bool(lr_a != lr_b).equals(True)
+    env.expect.that_bool(lk_a != lk_mod).equals(True)
+    env.expect.that_bool(lr_a != lr_mod).equals(True)
 
 def _test_remote_file_dedup_key_and_repo_name(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

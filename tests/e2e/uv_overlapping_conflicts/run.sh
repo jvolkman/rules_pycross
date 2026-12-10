@@ -22,11 +22,11 @@ if [[ "$out" != *"Set one of the _variants flags on your pycross repo: extra_cpu
   echo "$out"
   exit 1
 fi
-# Packages that don't depend on the variants install once, however many repo
-# configurations reach them. pytest has variant-gated edges, so it doesn't.
+# Shared wheel installs deduplicate across every repo configuration, including
+# pytest (whose deps are variant-gated, via Tier 2 install-only reset).
 installs=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//:test_cpu_only + //:test_runtime_cpu + //:test_gpu_only_pytest + //:test_gpu_dev_pytest))' \
   --@runtime//_variants:extra_cpu=True --output=text 2>/dev/null | grep "^  Outputs:")
-for pkg in "__pkg_iniconfig/\(_reset_\)\?1\.1\.1" "__pkg_iniconfig/\(_reset_\)\?2\.0\.0" "__pkg_packaging/\(_reset_\)\?26\.3" "__pkg_pluggy/\(_reset_\)\?1\.7\.0"; do
+for pkg in "pypi_iniconfig_1_1_1_[^/]*/install" "pypi_iniconfig_2_0_0_[^/]*/install" "pypi_packaging_26_3_[^/]*/install" "pypi_pluggy_1_7_0_[^/]*/install" "pypi_pytest_7_4_4_[^/]*/install"; do
   count=$(grep -c "${pkg} (TreeArtifact)" <<<"$installs" || true)
   if [[ "$count" != 1 ]]; then
     echo "Expected 1 install of ${pkg}, got ${count}:"

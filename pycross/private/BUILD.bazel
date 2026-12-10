@@ -229,6 +229,7 @@ bzl_library(
         ":internal_repo",
         ":pypi_file",
         "@bazel_tools//tools/build_defs/repo:utils.bzl",
+        "@pypackaging.bzl//:pypackaging",
     ],
 )
 

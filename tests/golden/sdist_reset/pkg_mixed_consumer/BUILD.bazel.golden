@@ -5,7 +5,7 @@ load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
 load("@rules_pycross//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
-load("@golden_sdist_reset__state//:reset.bzl", "pycross_resettable_wheel_library")
+load("@golden_sdist_reset__state//:reset.bzl", "pycross_resettable_library_proxy")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -72,12 +72,11 @@ selects.config_setting_group(
     ],
 )
 
-pycross_resettable_wheel_library(
+pycross_resettable_library_proxy(
     name = "1.0.0",
     reset_gate = ":_reset_gate",
-    package_name = "mixed-consumer",
-    package_version = "1.0.0",
-    wheel = ":_wheel_sel",
+    fallback_reset_actual = True,
+    actual = "@fake_mixed_consumer_1_0_0_whl//:install",
     deps = _deps,
 )
 

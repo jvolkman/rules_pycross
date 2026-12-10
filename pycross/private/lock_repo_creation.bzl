@@ -106,33 +106,115 @@ def _validate_override_packages(override_configs, workspaces, resolved_locks):
                     ", ".join(sorted(known_names[pkg_name].keys())),
                 ))
 
-def _remote_file_dedup_key(key, file, index_tuple):
+_WHEEL_MOD_ATTRS = (
+    "install_exclude_globs",
+    "site_paths",
+    "bin_paths",
+    "data_paths",
+    "include_paths",
+)
+
+def _wheel_mods_from_pkg(pkg):
+    """Extract wheel-repo-scoped customization attrs from a merged package dict, or None if none.
+
+    Values are sorted and deduplicated so workspaces specifying identical
+    globs/paths in different orders share the same wheel repository.
+    """
+    mods = {}
+    for attr_name in _WHEEL_MOD_ATTRS:
+        val = pkg.get(attr_name)
+        if val:
+            mods[attr_name] = sorted({v: True for v in val}.keys())
+    return mods if mods else None
+
+def _wheel_mods_key(wheel_mods):
+    """Return a hashable tuple key for `wheel_mods`, or None when empty."""
+    if not wheel_mods:
+        return None
+    parts = []
+    for attr_name in _WHEEL_MOD_ATTRS:
+        val = wheel_mods.get(attr_name)
+        if val:
+            parts.append((attr_name, tuple(sorted({v: True for v in val}.keys()))))
+    return tuple(parts) if parts else None
+
+def _wheel_mods_suffix(wheel_mods):
+    """Return `_w_<hash8>` when `wheel_mods` is non-empty, else empty string."""
+    if not _wheel_mods_key(wheel_mods):
+        return ""
+    canonical = {
+        attr_name: sorted({v: True for v in wheel_mods[attr_name]}.keys())
+        for attr_name in _WHEEL_MOD_ATTRS
+        if wheel_mods.get(attr_name)
+    }
+    return "_w_" + hex_hash8(json.encode(canonical))
+
+def _remote_file_dedup_key(key, file, index_tuple, wheel_mods = None):
     """Return the cross-workspace deduplication key for a remote file.
 
     Filename-only entries (no explicit `urls` and no per-package `index`) resolve
     against the workspace's `pypi_indexes`, so different index lists must not
-    deduplicate to the same remote file repository across workspaces.
+    deduplicate to the same remote file repository across workspaces. Wheel
+    customizations (`install_exclude_globs`, `*_paths`, etc.) are also folded
+    into the key so workspaces with identical customizations share one repo
+    while differing workspaces remain isolated.
     """
-    if file.get("urls") or file.get("index") or not index_tuple:
-        return (key, ())
-    return (key, index_tuple)
+    eff_indexes = () if (file.get("urls") or file.get("index") or not index_tuple) else index_tuple
+    mods_key = _wheel_mods_key(wheel_mods)
+    if mods_key == None:
+        return (key, eff_indexes)
+    return (key, eff_indexes, mods_key)
 
-def _remote_file_repo_name(key, file, indexes):
+def _remote_file_repo_name(key, file, indexes, wheel_mods = None):
     """Return the Bazel repository name for a remote file."""
     base_repo = "pypi_{}".format(sanitize_name(key.replace("/", "_")))
-    if file.get("urls") or file.get("index") or not indexes:
-        return base_repo
-    idx_hash = "%x" % (hash("|".join(indexes)) & 0xffffffff)
-    return "{}_idx_{}".format(base_repo, idx_hash)
+    if not (file.get("urls") or file.get("index") or not indexes):
+        idx_hash = "%x" % (hash("|".join(indexes)) & 0xffffffff)
+        base_repo = "{}_idx_{}".format(base_repo, idx_hash)
+    return base_repo + _wheel_mods_suffix(wheel_mods)
 
-def _remote_file_dedup_key_and_repo_name(key, file, indexes):
+def _remote_file_dedup_key_and_repo_name(key, file, indexes, wheel_mods = None):
     """Return (dedup_key, repo_name) for a remote file."""
     return (
-        _remote_file_dedup_key(key, file, tuple(indexes)),
-        _remote_file_repo_name(key, file, indexes),
+        _remote_file_dedup_key(key, file, tuple(indexes), wheel_mods = wheel_mods),
+        _remote_file_repo_name(key, file, indexes, wheel_mods = wheel_mods),
     )
 
-def _create_remote_file_repo(remote_file_repo, file, indexes):
+def _local_wheel_dedup_key_and_repo_name(label, filename, wheel_mods = None):
+    """Return (dedup_key, repo_name) for a local wheel file."""
+    mods_key = _wheel_mods_key(wheel_mods)
+    dedup_key = ("local", label, mods_key) if mods_key != None else ("local", label)
+    repo_name = "pypi__local_{}_{}{}".format(
+        sanitize_name(filename),
+        hex_hash8(label),
+        _wheel_mods_suffix(wheel_mods),
+    )
+    return (dedup_key, repo_name)
+
+def _allocate_unique_repo_name(base_name, dedup_key, used_repo_names):
+    """Return `base_name`, disambiguating with a deterministic suffix on hash collisions."""
+    if base_name not in used_repo_names:
+        used_repo_names[base_name] = dedup_key
+        return base_name
+    for idx in range(1, 1000):
+        candidate = "{}_c{}".format(base_name, idx)
+        if candidate not in used_repo_names:
+            used_repo_names[candidate] = dedup_key
+            return candidate
+    fail("Failed to allocate unique repository name for {}".format(base_name))
+
+def _create_local_wheel_repo(repo_name, label, filename, wheel_mods = None):
+    attrs = dict(
+        name = repo_name,
+        wheel_file = label,
+        filename = filename,
+    )
+    if wheel_mods:
+        attrs.update(wheel_mods)
+    pycross_wheel_file(**attrs)
+    return "@{}//:wheel".format(repo_name)
+
+def _create_remote_file_repo(remote_file_repo, file, indexes, wheel_mods = None):
     is_wheel = file["name"].endswith(".whl")
     remote_file_label = (
         "@{}//:wheel".format(remote_file_repo) if is_wheel else "@{}//file:{}".format(remote_file_repo, file["name"])
@@ -141,12 +223,15 @@ def _create_remote_file_repo(remote_file_repo, file, indexes):
     urls = file.get("urls", [])
     if urls:
         if is_wheel:
-            pycross_wheel_file(
+            wheel_attrs = dict(
                 name = remote_file_repo,
                 urls = urls,
                 sha256 = file["sha256"],
                 filename = file["name"],
             )
+            if wheel_mods:
+                wheel_attrs.update(wheel_mods)
+            pycross_wheel_file(**wheel_attrs)
         elif urls[0].startswith("git+"):
             pycross_git_file(
                 name = remote_file_repo,
@@ -183,6 +268,8 @@ def _create_remote_file_repo(remote_file_repo, file, indexes):
     elif indexes:
         pypi_file_attrs["indexes"] = indexes
     if is_wheel:
+        if wheel_mods:
+            pypi_file_attrs.update(wheel_mods)
         pycross_wheel_file(**pypi_file_attrs)
     else:
         pypi_file(**pypi_file_attrs)
@@ -397,6 +484,7 @@ def create_repos(
     """
 
     all_remote_files = {}
+    used_remote_file_repos = {}
 
     # Build per-workspace, per-package override configs from registered override files.
     override_configs = {}
@@ -437,18 +525,7 @@ def create_repos(
         index_tuple = tuple(indexes)
         merged_repo_map = {}
         merged_remote_files = {}
-
-        for repo in ws.repos:
-            resolved_lock = resolved_locks[repo.name]
-            for key, file in resolved_lock.get("remote_files", {}).items():
-                if key in merged_repo_map:
-                    continue
-                dedup_key = _remote_file_dedup_key(key, file, index_tuple)
-                if dedup_key not in all_remote_files:
-                    remote_file_repo = _remote_file_repo_name(key, file, indexes)
-                    all_remote_files[dedup_key] = _create_remote_file_repo(remote_file_repo, file, indexes)
-                merged_repo_map[key] = all_remote_files[dedup_key]
-                merged_remote_files[key] = file
+        wheel_target_map = {}
 
         skip_variant_members = [repo.name for repo in ws.repos if repo.is_auto_build_repo]
         merged_lock = merge_workspace_locks(
@@ -456,6 +533,78 @@ def create_repos(
             skip_variant_members = skip_variant_members,
         )
         merged_packages = merged_lock["packages"]
+
+        # Collect remote files across workspace members; create non-wheel repos
+        # (sdists, git archives) upfront and defer wheel repos to the package
+        # loop below so wheel customizations fold into the dedup key.
+        for repo in ws.repos:
+            resolved_lock = resolved_locks[repo.name]
+            for key, file in resolved_lock.get("remote_files", {}).items():
+                if key in merged_remote_files:
+                    continue
+                merged_remote_files[key] = file
+                if not file["name"].endswith(".whl"):
+                    dedup_key = _remote_file_dedup_key(key, file, index_tuple)
+                    if dedup_key not in all_remote_files:
+                        remote_file_repo = _allocate_unique_repo_name(
+                            _remote_file_repo_name(key, file, indexes),
+                            dedup_key,
+                            used_remote_file_repos,
+                        )
+                        all_remote_files[dedup_key] = _create_remote_file_repo(remote_file_repo, file, indexes)
+                    merged_repo_map[key] = all_remote_files[dedup_key]
+
+        # Instantiate deduplicated pycross_wheel_file repos for all wheel
+        # candidates (both remote wheels and local_wheels), folding wheel-scoped
+        # customizations into the dedup key.
+        for pkg_key, pkg in sorted(merged_packages.items()):
+            wheel_mods = _wheel_mods_from_pkg(pkg)
+            for cand in pkg.get("wheel_candidates", []):
+                filename = cand["filename"]
+                file_ref = cand.get("file_reference", {})
+                if "label" in file_ref:
+                    local_label = file_ref["label"]
+                    dedup_key, repo_name = _local_wheel_dedup_key_and_repo_name(
+                        local_label,
+                        filename,
+                        wheel_mods = wheel_mods,
+                    )
+                    if dedup_key not in all_remote_files:
+                        unique_repo = _allocate_unique_repo_name(
+                            repo_name,
+                            dedup_key,
+                            used_remote_file_repos,
+                        )
+                        all_remote_files[dedup_key] = _create_local_wheel_repo(
+                            unique_repo,
+                            local_label,
+                            filename,
+                            wheel_mods = wheel_mods,
+                        )
+                    wheel_target_map[(pkg_key, filename)] = all_remote_files[dedup_key]
+                elif "key" in file_ref and file_ref["key"] in merged_remote_files:
+                    key = file_ref["key"]
+                    file = merged_remote_files[key]
+                    dedup_key, repo_name = _remote_file_dedup_key_and_repo_name(
+                        key,
+                        file,
+                        indexes,
+                        wheel_mods = wheel_mods,
+                    )
+                    if dedup_key not in all_remote_files:
+                        unique_repo = _allocate_unique_repo_name(
+                            repo_name,
+                            dedup_key,
+                            used_remote_file_repos,
+                        )
+                        all_remote_files[dedup_key] = _create_remote_file_repo(
+                            unique_repo,
+                            file,
+                            indexes,
+                            wheel_mods = wheel_mods,
+                        )
+                    wheel_target_map[(pkg_key, filename)] = all_remote_files[dedup_key]
+                    merged_repo_map.setdefault(key, all_remote_files[dedup_key])
 
         # Assign deterministic version-free fork slots for spoke target labels.
         fork_slots = assign_fork_slots(merged_packages)
@@ -590,6 +739,7 @@ def create_repos(
             cycle_groups = merged_lock.get("cycle_groups"),
             has_variants = has_variants,
             reset_states = reset_states,
+            wheel_target_map = wheel_target_map,
         )
         for canon_name, spoke in spokes.items():
             spoke_attrs = dict(
@@ -646,6 +796,7 @@ def create_repos(
 validate_override_packages_for_testing = _validate_override_packages
 normalize_override_name_for_testing = _normalize_override_name
 remote_file_dedup_key_and_repo_name_for_testing = _remote_file_dedup_key_and_repo_name
+local_wheel_dedup_key_and_repo_name_for_testing = _local_wheel_dedup_key_and_repo_name
 known_packages_from_lock_for_testing = _known_packages_from_lock
 extra_build_tool_names_for_testing = _extra_build_tool_names
 filter_package_repo_overrides_for_testing = _filter_package_repo_overrides
