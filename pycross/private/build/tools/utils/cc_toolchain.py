@@ -506,6 +506,15 @@ def _resolve_flags(prefix: Path, raw: Sequence[str]) -> List[str]:
     return [replace_placeholder(prefix, flag) for flag in raw]
 
 
+def _staged_source_path(path: str) -> str:
+    # Windows readlink can add an extended path prefix to the stored target.
+    if os.name == "nt":
+        if path.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + path.removeprefix("\\\\?\\UNC\\")
+        return path.removeprefix("\\\\?\\")
+    return path
+
+
 def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState:
     """Populate environment parameters, compiler wrappers, and ``ctx.cc_layer``."""
     native_msvc = os.name == "nt" and "msvc_env" in cc_config
@@ -514,16 +523,22 @@ def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState
     layer_bin_dir.mkdir(parents=True, exist_ok=True)
     layer_lib_dir.mkdir(parents=True, exist_ok=True)
 
+    link_libraries = {}
     for lib_path_str in cc_config.get("static_libs", []):
-        lib_path = Path(replace_placeholder(ctx.prefix, lib_path_str))
+        # Existing symlinks store absolute targets, so compare against an absolute source path.
+        lib_path = Path(replace_placeholder(ctx.prefix, lib_path_str)).absolute()
         dest = layer_lib_dir / lib_path.name
         if not os.path.lexists(dest):
-            dest.symlink_to(lib_path.absolute())
+            dest.symlink_to(lib_path)
+            link_libraries[dest.name] = None
+        elif dest.is_symlink() and _staged_source_path(os.readlink(dest)) == _staged_source_path(str(lib_path)):
+            # The source can be a symlink, so compare the immediate targets.
+            link_libraries[dest.name] = None
         # Linkers look for `libfoo.a` when given `-lfoo`, so alias `libfoo.pic.a`.
         if lib_path.name.endswith(".pic.a"):
             unpic_dest = layer_lib_dir / (lib_path.name[: -len(".pic.a")] + ".a")
             if not os.path.lexists(unpic_dest):
-                unpic_dest.symlink_to(lib_path.absolute())
+                unpic_dest.symlink_to(lib_path)
 
     # `-lfoo` only finds `libfoo.so` or `libfoo.dylib`. Wheels can't contain symlinks, so a
     # library from a wheel is often only the versioned file (`libcudart.so.12`). Add the
@@ -663,6 +678,7 @@ def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState
     # Set library search paths and the compiler environment for build subprocesses.
     build_env_update = {
         "PYCROSS_LIBRARY_PATH": str(layer_lib_dir),
+        "PYCROSS_LINK_LIBRARIES": ",".join(link_libraries),
         "PYCROSS_INCLUDE_PATH": os.pathsep.join(str(p) for p in include_dirs),
     }
     if native_msvc:
