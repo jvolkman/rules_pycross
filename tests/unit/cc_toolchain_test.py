@@ -509,6 +509,7 @@ class CcToolchainTest(unittest.TestCase):
         lib_dir = Path(ctx.build_env["PYCROSS_LIBRARY_PATH"])
         self.assertEqual((lib_dir / "libfoo.pic.a").resolve(), lib_foo.resolve())
         self.assertEqual((lib_dir / "libfoo.a").resolve(), lib_foo.resolve())
+        self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], "libfoo.pic.a")
 
         # Assert wrapper received placeholder-expanded, filtered LDFLAGS
         cc_wrapper_content = Path(ctx.sysconfig_vars["CC"]).read_text()
@@ -520,6 +521,70 @@ class CcToolchainTest(unittest.TestCase):
         self.assertIn("-shared", ctx.sysconfig_vars["LDSHARED"])
         self.assertNotIn("-bundle", ctx.sysconfig_vars["LDSHARED"])
         self.assertTrue(ctx.sysconfig_vars["LDCXXSHARED"].startswith(ctx.sysconfig_vars["CXX"]))
+
+    def test_setup_cc_layer_exports_staged_link_libraries_in_order(self):
+        ctx = MockBuildContext(self.temp_path)
+        ctx.build_env["PYCROSS_LINK_LIBRARIES"] = "from-build-env.a"
+        other = self.temp_path / "other"
+        other.mkdir()
+        import_lib = self.temp_path / "z café import.LiB"
+        pic_archive = self.temp_path / "libfoo.pic.a"
+        plain_archive = self.temp_path / "libfoo.a"
+        duplicate = other / import_lib.name
+        occupied = self.temp_path / "liboccupied.a"
+        runtime = self.temp_path / "libtoolchain.a"
+        for library in (import_lib, pic_archive, duplicate, occupied, runtime):
+            library.touch()
+        plain_archive.symlink_to(pic_archive)
+
+        lib_dir = self.temp_path / "cc_layer" / "lib"
+        lib_dir.mkdir(parents=True)
+        (lib_dir / occupied.name).write_text("already here")
+        cc_config = {
+            "CC": "/usr/bin/gcc",
+            "CXX": "/usr/bin/g++",
+            "static_libs": [
+                str(lib) for lib in (import_lib, pic_archive, plain_archive, duplicate, occupied, import_lib)
+            ],
+            "runtime_libs": [str(runtime)],
+        }
+
+        for _ in range(2):
+            setup_cc_layer(ctx, cc_config)
+            self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], f"{import_lib.name},{pic_archive.name}")
+
+        self.assertEqual((lib_dir / import_lib.name).resolve(), import_lib.resolve())
+        self.assertEqual((lib_dir / plain_archive.name).resolve(), pic_archive.resolve())
+        self.assertEqual((lib_dir / occupied.name).read_text(), "already here")
+        self.assertIn(str(runtime), shlex.split(ctx.sysconfig_vars["LDFLAGS"]))
+
+    def test_setup_cc_layer_link_library_case_collision_follows_filesystem(self):
+        ctx = MockBuildContext(self.temp_path)
+        other = self.temp_path / "other"
+        other.mkdir()
+        upper = self.temp_path / "First.LIB"
+        lower = other / "first.lib"
+        upper.touch()
+        lower.touch()
+        cc_config = {
+            "CC": "/usr/bin/gcc",
+            "CXX": "/usr/bin/g++",
+            "static_libs": [str(upper), str(lower)],
+        }
+
+        setup_cc_layer(ctx, cc_config)
+
+        expected = [upper.name]
+        if not upper.with_name(lower.name).exists():
+            expected.append(lower.name)
+        self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], ",".join(expected))
+
+    def test_setup_cc_layer_without_link_libraries(self):
+        ctx = MockBuildContext(self.temp_path)
+
+        setup_cc_layer(ctx, {"CC": "/usr/bin/gcc", "CXX": "/usr/bin/g++"})
+
+        self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], "")
 
     def test_setup_cc_layer_uses_msvc_action_environment(self):
         execroot = self.temp_path.resolve() / "exec root"
