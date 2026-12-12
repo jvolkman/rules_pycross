@@ -479,6 +479,8 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
             raw_package["source_dir"] = pkg["source_dir"]
         if pkg.get("tag") and pkg.get("source"):
             raw_package["source"] = pkg["source"]
+        if pkg.get("build_mode"):
+            raw_package["build_mode"] = pkg["build_mode"]
         lock_packages[pkg_key] = raw_package
 
     return struct(
