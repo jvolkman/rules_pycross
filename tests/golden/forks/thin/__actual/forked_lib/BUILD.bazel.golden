@@ -5,7 +5,7 @@ alias(
     actual = select({
         "//_markers:_pin_12f63107_0": "@golden_forks__pkg_forked_lib//:pkg_s0",
         "//_markers:_pin_12f63107_1": "@golden_forks__pkg_forked_lib//:pkg_s1",
-        "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
+        "//conditions:default": "//:_empty_library",
     }),
 )
 

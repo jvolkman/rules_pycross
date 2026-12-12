@@ -9,6 +9,7 @@ load(
     "//pycross/private:lock_contract.bzl",
     "member_pin_mm_slot_label",
     "member_pin_no_variant_label",
+    "member_pin_omitted_label",
     "member_pin_slot_label",
 )
 
@@ -862,7 +863,7 @@ def _test_backend_tool_deps_labels(name):
 
 # buildifier: disable=unused-variable
 def _test_pin_build_multi_branch_no_match_fallback_impl(env, target):
-    """Multi-branch pins without a default emit //conditions:default -> no_match_error."""
+    """Multi-branch env-marker pins route unmatched :pkg to //:_empty_library and file targets to no_match_error."""
     r = _pin_build(
         target_name = "setuptools",
         pin_val = [
@@ -878,10 +879,13 @@ def _test_pin_build_multi_branch_no_match_fallback_impl(env, target):
     pkg_section = res.split('name = "pkg"')[1].split(")")[0]
     env.expect.that_str(pkg_section).contains('"{}": "@ws__pkg_setuptools//:pkg_s0"'.format(s0))
     env.expect.that_str(pkg_section).contains('"{}": "@ws__pkg_setuptools//:pkg_s1"'.format(s1))
-    env.expect.that_str(pkg_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
+    env.expect.that_str(pkg_section).contains('"//conditions:default": "//:_empty_library"')
 
     wheel_section = res.split('name = "wheel"')[1].split(")")[0]
     env.expect.that_str(wheel_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
+
+    dist_info_section = res.split('name = "dist_info"')[1].split(")")[0]
+    env.expect.that_str(dist_info_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
 
 def _test_pin_build_multi_branch_no_match_fallback(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1522,11 +1526,15 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
     s0 = member_pin_slot_label(r.base_plan.resolver, 0)
     res = r.build
 
-    # Single-slot non-variant marker pins keep direct :pkg / :[dev] unconditional while
-    # gating :maybe, :[dev]_maybe, and direct extra aggregation on :pkg.
+    # Non-variant env-marker pins route unmatched :pkg and :[dev] to //:_empty_library
+    # while keeping :wheel and :dist_info on no_match_error.
     pkg_block = res.split('name = "pkg"')[1].split("\n)")[0]
-    env.expect.that_str(pkg_block).contains('actual = "@ws__pkg_tomli//:pkg",')
+    env.expect.that_str(pkg_block).contains('"{}": "@ws__pkg_tomli//:pkg",'.format(s0))
+    env.expect.that_str(pkg_block).contains('"//conditions:default": "//:_empty_library",')
     env.expect.that_str(pkg_block).contains('"{}": [\n            "@ws__pkg_tomli//:[dev]",'.format(s0))
+
+    wheel_block = res.split('name = "wheel"')[1].split("\n)")[0]
+    env.expect.that_str(wheel_block).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error",')
 
     maybe_block = res.split('name = "maybe"')[1].split("\n)")[0]
     env.expect.that_str(maybe_block).contains('"{}": ":pkg"'.format(s0))
@@ -1537,8 +1545,8 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
     env.expect.that_str(extra_maybe_block).contains('"{}": ":[dev]"'.format(s0))
     env.expect.that_bool("testonly = True," in extra_maybe_block).equals(False)
 
-    # Transitioned single-slot non-variant pin points :pkg directly to the spoke and
-    # emits :maybe in actual_build wrapped by a transitioning proxy (with testonly = True).
+    # Transitioned env-marker pin routes :pkg through __actual/tomli:pkg (defaulting to
+    # //:_empty_library) and :maybe through __actual/tomli:maybe (propagating testonly = True).
     trans_partial = _pin_build(
         target_name = "tomli",
         pin_val = [{"target": "tomli", "marker": "python_version < '3.11'"}],
@@ -1546,14 +1554,17 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
         target_platform = "@my//platform:linux",
         testonly = True,
     )
-    env.expect.that_str(trans_partial.build).contains('actual = "@ws__pkg_tomli//:pkg",')
+    env.expect.that_str(trans_partial.build).contains('actual = "//__actual/tomli:pkg",')
     env.expect.that_str(trans_partial.build).contains('actual = "//__actual/tomli:maybe"')
     trans_maybe_block = trans_partial.build.split('name = "maybe"')[1].split("\n)")[0]
     env.expect.that_str(trans_maybe_block).contains("testonly = True,")
+    trans_actual_pkg = trans_partial.actual_build.split('name = "pkg"')[1].split("\n)")[0]
+    env.expect.that_str(trans_actual_pkg).contains('"{}": "@ws__pkg_tomli//:pkg"'.format(s0))
+    env.expect.that_str(trans_actual_pkg).contains('"//conditions:default": "//:_empty_library"')
     env.expect.that_str(trans_partial.actual_build).contains('name = "maybe"')
-    env.expect.that_str(trans_partial.actual_build).contains('"{}": "@ws__pkg_tomli//:pkg"'.format(s0))
+    env.expect.that_str(trans_partial.actual_build).contains('"{}": "//__actual/tomli:pkg"'.format(s0))
 
-    # Variant-bearing single-slot pins still gate :pkg via __actual/triton:pkg select().
+    # Variant-only single-slot pins (no env marker) have no _omitted branch and default to no_match_error.
     trans_variant = _pin_build(
         target_name = "triton",
         pin_val = [{"target": "triton", "variant": "extra_gpu"}],
@@ -1566,6 +1577,32 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
     env.expect.that_str(trans_variant.build).contains('actual = "//__actual/triton:pkg",')
     env.expect.that_str(trans_variant.actual_build).contains('"{}": "@ws__pkg_triton//:pkg"'.format(tv_s0))
     env.expect.that_str(trans_variant.actual_build).contains('"{}": "//__actual/triton:pkg"'.format(tv_s0))
+    env.expect.that_bool("_omitted" in trans_variant.actual_build).equals(False)
+    tv_actual_pkg = trans_variant.actual_build.split('name = "pkg"')[1].split("\n)")[0]
+    env.expect.that_str(tv_actual_pkg).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
+
+    # Variant + env-marker pins emit _omitted -> //:_empty_library on :pkg while keeping
+    # default -> no_match_error for excluded variants and omitting _omitted on :wheel.
+    variant_env_resolvers = {}
+    peft_plan = compile_pin_plan(
+        [{"target": "peft", "variant": "extra_vllm", "marker": "sys_platform == 'linux'"}],
+        {"extra_vllm": ["cpu_vllm"]},
+        variant_env_resolvers,
+    )
+    peft_build = pin_build(
+        pin_spec(target_name = "peft", base_plan = peft_plan),
+        pin_repo_context(workspace_name = "ws"),
+    ).build
+    peft_omitted = member_pin_omitted_label(peft_plan.resolver)
+    peft_pkg_block = peft_build.split('name = "pkg"')[1].split("\n)")[0]
+    env.expect.that_str(peft_pkg_block).contains('"{}": "//:_empty_library",'.format(peft_omitted))
+    env.expect.that_str(peft_pkg_block).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error",')
+    peft_wheel_block = peft_build.split('name = "wheel"')[1].split("\n)")[0]
+    env.expect.that_bool("_omitted" in peft_wheel_block).equals(False)
+    env.expect.that_str(peft_wheel_block).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error",')
+    peft_markers = render_member_markers_build(variant_env_resolvers, "ws__state", has_variants = True)
+    env.expect.that_str(peft_markers).contains('name = "{}_omitted"'.format(peft_plan.resolver))
+    env.expect.that_str(peft_markers).contains('":{}": "_omitted"'.format(peft_plan.resolver))
 
 def _test_partial_fork_maybe_and_testonly(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

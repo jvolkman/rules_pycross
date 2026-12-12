@@ -5,5 +5,7 @@ py_test(
     srcs = ["test_markers.py"],
     deps = [
         "@markers_lock//click",
+        "@markers_lock//colorama",
+        "@markers_lock//tomli",
     ],
 )

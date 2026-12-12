@@ -136,6 +136,10 @@ def pin_no_variant_setting_name(resolver_name, set_idx):
     """Return the no-variant config_setting target name `<resolver>_nv_<set_idx>`."""
     return "{}_nv_{}".format(resolver_name, set_idx)
 
+def pin_omitted_setting_name(resolver_name):
+    """Return the marker-omitted config_setting target name `<resolver>_omitted`."""
+    return "{}_omitted".format(resolver_name)
+
 def pin_mm_slot_eval_name(resolver_name, slot_idx):
     """Return the modules_mapping slot projection target name `<resolver>_mm_<slot_idx>_eval`."""
     return "{}_mm_{}_eval".format(resolver_name, slot_idx)
@@ -151,6 +155,10 @@ def member_pin_slot_label(resolver_name, slot_idx):
 def member_pin_no_variant_label(resolver_name, set_idx):
     """Return repo-local `//_markers:<resolver>_nv_<set_idx>`."""
     return "//{}:{}".format(MARKERS_PACKAGE, pin_no_variant_setting_name(resolver_name, set_idx))
+
+def member_pin_omitted_label(resolver_name):
+    """Return repo-local `//_markers:<resolver>_omitted`."""
+    return "//{}:{}".format(MARKERS_PACKAGE, pin_omitted_setting_name(resolver_name))
 
 def member_pin_mm_slot_label(resolver_name, slot_idx):
     """Return repo-local `//_markers:<resolver>_mm_<slot_idx>`."""

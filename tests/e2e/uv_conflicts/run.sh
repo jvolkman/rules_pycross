@@ -61,10 +61,24 @@ echo "Deferred execution failure without flags passed."
 
 # Verify that when a variant IS selected, a platform where the package's fork
 # does not match (Windows for typing-extensions, which has sys_platform != 'win32')
-# falls through to //conditions:default (no_match_error for :pkg, _empty_library for :maybe)
-# rather than failing with the unselected-variant error.
+# resolves :pkg and :maybe to //:_empty_library (omitted marker) while keeping
+# :wheel on no_match_error (incompatible) rather than failing with unselected-variant.
 echo "Testing selected variant on non-matching platform (Windows)..."
-bazel cquery "$@" "@project//typing_extensions:pkg + @project//typing_extensions:maybe" \
+win_pkg_deps=$(bazel cquery "$@" "deps(@project//typing_extensions:pkg, 2)" \
+  --platforms=//:plat_windows_x86_64 --@project//_variants:extra_variant-a=True 2>/dev/null)
+if ! grep -q ":_empty_library" <<<"$win_pkg_deps" || grep -q "no_match_error" <<<"$win_pkg_deps"; then
+  echo "Expected @project//typing_extensions:pkg on Windows to resolve to //:_empty_library, got:"
+  echo "$win_pkg_deps"
+  exit 1
+fi
+win_wheel_deps=$(bazel cquery "$@" "deps(@project//typing_extensions:wheel, 2)" \
+  --platforms=//:plat_windows_x86_64 --@project//_variants:extra_variant-a=True 2>/dev/null)
+if ! grep -q "no_match_error" <<<"$win_wheel_deps"; then
+  echo "Expected @project//typing_extensions:wheel on Windows to resolve to no_match_error, got:"
+  echo "$win_wheel_deps"
+  exit 1
+fi
+bazel cquery "$@" "@project//typing_extensions:maybe" \
   --platforms=//:plat_windows_x86_64 --@project//_variants:extra_variant-a=True >/dev/null
 echo "Selected variant on non-matching platform passed."
 

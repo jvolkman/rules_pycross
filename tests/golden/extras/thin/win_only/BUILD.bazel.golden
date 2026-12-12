@@ -9,17 +9,26 @@ alias(
 
 pycross_thin_library_proxy(
     name = "pkg",
-    actual = "@golden_extras__pkg_win_only//:pkg",
+    actual = select({
+        "//_markers:_pin_77cfc9f5_0": "@golden_extras__pkg_win_only//:pkg",
+        "//conditions:default": "//:_empty_library",
+    }),
 )
 
 pycross_file_proxy(
     name = "wheel",
-    actual = "@golden_extras__pkg_win_only//:wheel",
+    actual = select({
+        "//_markers:_pin_77cfc9f5_0": "@golden_extras__pkg_win_only//:wheel",
+        "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
+    }),
 )
 
 pycross_file_proxy(
     name = "dist_info",
-    actual = "@golden_extras__pkg_win_only//:dist_info",
+    actual = select({
+        "//_markers:_pin_77cfc9f5_0": "@golden_extras__pkg_win_only//:dist_info",
+        "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
+    }),
 )
 
 alias(
