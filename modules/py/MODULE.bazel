@@ -1,0 +1,30 @@
+"""rules_pycross_py — rules_py provider and flag integration for rules_pycross."""
+
+module(
+    name = "rules_pycross_py",
+    version = "0.0.0",
+    compatibility_level = 1,
+)
+
+bazel_dep(name = "rules_pycross", version = "0.0.0")
+local_path_override(
+    module_name = "rules_pycross",
+    path = "../..",
+)
+
+# Full integration requires rules_py with public make_wheel_record / ImportDirsInfo
+# and PyWheelsInfo.own_wheel support (tracked in aspect-build/rules_py#1761).
+bazel_dep(name = "rules_py", version = "2.0.0-rc0")
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+
+bazel_dep(name = "rules_testing", version = "0.9.0", dev_dependency = True)
+
+# Self-register the rules_py provider adapter and repo-time wheel metadata hook
+# so adding this module as a bazel_dep automatically enables PyWheelsInfo /
+# ImportDirsInfo / RulesPyInfo emission and rules_py flag bridging.
+pycross = use_extension("@rules_pycross//pycross/extensions:pycross.bzl", "pycross")
+pycross.register_provider_adapter(
+    name = "rules_py",
+    adapter_bzl = "@rules_pycross_py//:adapter.bzl",
+    wheel_metadata_hook_bzl = "@rules_pycross_py//private:wheel_layout.bzl",
+)

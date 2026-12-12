@@ -1,0 +1,14 @@
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["adapter.bzl"])
+
+bzl_library(
+    name = "adapter",
+    srcs = ["adapter.bzl"],
+    deps = [
+        "//private:wheel_layout",
+        "@rules_py//py:defs",
+    ],
+)

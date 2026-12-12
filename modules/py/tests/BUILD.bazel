@@ -1,0 +1,3 @@
+load(":wheel_layout_test.bzl", "wheel_layout_test_suite")
+
+wheel_layout_test_suite(name = "wheel_layout_test")

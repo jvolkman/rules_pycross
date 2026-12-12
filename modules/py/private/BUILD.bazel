@@ -1,0 +1,13 @@
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["wheel_layout.bzl"])
+
+bzl_library(
+    name = "wheel_layout",
+    srcs = ["wheel_layout.bzl"],
+    deps = [
+        "@rules_pycross//pycross/private:fnmatch",
+    ],
+)
