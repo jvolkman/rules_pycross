@@ -88,7 +88,8 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
     if (
         effective_precompile == "enabled" and
         _PYCROSS_TOOLCHAIN_TYPE in ctx.toolchains and
-        ctx.toolchains[_PYCROSS_TOOLCHAIN_TYPE]
+        ctx.toolchains[_PYCROSS_TOOLCHAIN_TYPE] and
+        getattr(ctx.toolchains[_PYCROSS_TOOLCHAIN_TYPE], "pycross_info", None)
     ):
         pycross_info = ctx.toolchains[_PYCROSS_TOOLCHAIN_TYPE].pycross_info
         precompile_cache_tag = getattr(pycross_info, "bytecode_cache_tag", None)

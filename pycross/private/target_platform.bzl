@@ -2,7 +2,7 @@
 
 load("@pypackaging.bzl", "pypackaging")
 load(":lock_attrs.bzl", "DEFAULT_GLIBC_VERSION", "DEFAULT_MACOS_VERSION", "DEFAULT_MUSL_VERSION")
-load(":pep508_marker_values.bzl", "collect_markers", "flag_value", "marker_value_attrs")
+load(":pep508_marker_values.bzl", "Pep508EnvInfo", "collect_markers", "flag_value", "marker_value_attrs")
 
 PycrossTargetPlatformInfo = provider(
     doc = "Provides information about the target platform.",
@@ -33,7 +33,11 @@ def _pycross_target_platform_impl(ctx):
     }
     impl_prefix = impl_prefix_map.get(impl_name, "cp")
 
-    freethreaded = ctx.attr.freethreaded == "yes"
+    env_info = ctx.attr._pep508_env[Pep508EnvInfo]
+    freethreaded = (
+        ctx.attr.freethreaded == "yes" or
+        (ctx.attr.freethreaded == "" and env_info.freethreaded)
+    )
 
     # Derive ABI
     if impl_prefix == "cp":
@@ -148,8 +152,8 @@ pycross_target_platform = rule(
             doc = "The host libc variant: 'glibc', 'musl', or '' (unknown/non-Linux).",
         ),
         "freethreaded": attr.string(
-            default = "no",
-            doc = "'yes' if the host Python is freethreaded, 'no' otherwise.",
+            default = "",
+            doc = "'yes' for free-threaded Python, 'no' for GIL Python, or '' to inherit from the resolved Python toolchain's PyRuntimeInfo.abi_flags.",
         ),
         "_glibc_version": attr.label(default = "@rules_pycross//pycross/settings:glibc_version"),
         "_macos_version": attr.label(default = "@rules_pycross//pycross/settings:macos_version"),

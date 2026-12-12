@@ -1,8 +1,9 @@
 """Tests for pycross/toolchain.bzl helpers."""
 
+load("@rules_python//python:defs.bzl", "PyRuntimeInfo")
 load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
 load("@rules_testing//lib:util.bzl", "util")
-load("//pycross:toolchain.bzl", "is_compile_interpreter_path_for_testing")
+load("//pycross:toolchain.bzl", "is_compile_interpreter_path_for_testing", "pycross_current_py_runtime")
 
 def _subject(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -51,10 +52,20 @@ def _test_compile_interpreter_path_filter(name):
     _subject(name)
     analysis_test(name = name, target = name + "_subject", impl = _test_compile_interpreter_path_filter_impl)
 
+def _test_current_py_runtime_impl(env, target):
+    env.expect.that_bool(PyRuntimeInfo in target).equals(True)
+    runtime = target[PyRuntimeInfo]
+    env.expect.that_bool(runtime.interpreter_version_info != None).equals(True)
+
+def _test_current_py_runtime(name):
+    util.helper_target(pycross_current_py_runtime, name = name + "_subject")
+    analysis_test(name = name, target = name + "_subject", impl = _test_current_py_runtime_impl)
+
 def toolchain_test_suite(name):
     test_suite(
         name = name,
         tests = [
             _test_compile_interpreter_path_filter,
+            _test_current_py_runtime,
         ],
     )

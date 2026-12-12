@@ -4,6 +4,8 @@
 load("@rules_python//python:defs.bzl", "PyRuntimeInfo")
 load("//pycross/private/build:transitions.bzl", "pycross_exec_platform_transition")
 
+_PYTHON_TOOLCHAIN_TYPE = Label("@rules_python//python:toolchain_type")
+
 PycrossBuildExecRuntimeInfo = provider(
     doc = "Extended information about a (exec, target) Python interpreter pair.",
     fields = {
@@ -97,6 +99,8 @@ def _bytecode_cache_tag(runtime):
     return "cpython-{}{}".format(major, minor)
 
 def _pycross_hermetic_toolchain_impl(ctx):
+    if PyRuntimeInfo not in ctx.attr.target_interpreter:
+        return [platform_common.ToolchainInfo(pycross_info = None)]
     target_py_info = ctx.attr.target_interpreter[PyRuntimeInfo]
 
     # Resolve exec interpreter (can be direct PyRuntimeInfo or current_py_toolchain)
@@ -112,7 +116,7 @@ def _pycross_hermetic_toolchain_impl(ctx):
         else:
             fail("exec_interpreter toolchain does not provide py3_runtime")
     else:
-        fail("exec_interpreter must provide PyRuntimeInfo or ToolchainInfo")
+        return [platform_common.ToolchainInfo(pycross_info = None)]
 
     exec_python_compile_files = depset([
         f
@@ -144,7 +148,6 @@ pycross_hermetic_toolchain = rule(
         "target_interpreter": attr.label(
             doc = "The target Python interpreter (PyRuntimeInfo).",
             mandatory = True,
-            providers = [PyRuntimeInfo],
             cfg = "target",
         ),
         "exec_interpreter": attr.label(
@@ -156,4 +159,16 @@ pycross_hermetic_toolchain = rule(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     },
+)
+
+def _pycross_current_py_runtime_impl(ctx):
+    py_tc = ctx.toolchains[_PYTHON_TOOLCHAIN_TYPE]
+    if not py_tc or not getattr(py_tc, "py3_runtime", None):
+        return []
+    return [py_tc.py3_runtime]
+
+pycross_current_py_runtime = rule(
+    doc = "Forwards the active @bazel_tools//tools/python:toolchain_type py3_runtime as PyRuntimeInfo.",
+    implementation = _pycross_current_py_runtime_impl,
+    toolchains = [config_common.toolchain_type(_PYTHON_TOOLCHAIN_TYPE, mandatory = False)],
 )

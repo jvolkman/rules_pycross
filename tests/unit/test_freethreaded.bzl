@@ -98,6 +98,14 @@ def _test_freethreaded_chooser_no_match(name):
 def _test_gil_chooser_prefers_cp314(name):
     _chooser_test(name, [_PURE, _ABI3, _CP314T, _CP314], _GIL, _CP314)
 
+# buildifier: disable=unused-variable
+def _test_freethreaded_values_default_empty_impl(env, target):
+    env.expect.that_str(FREETHREADED_VALUES["//conditions:default"]).equals("")
+
+def _test_freethreaded_values_default_empty(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_freethreaded_values_default_empty_impl)
+
 def freethreaded_test_suite(name):
     test_suite(
         name = name,
@@ -108,5 +116,6 @@ def freethreaded_test_suite(name):
             _test_freethreaded_chooser_falls_back_to_pure,
             _test_freethreaded_chooser_no_match,
             _test_gil_chooser_prefers_cp314,
+            _test_freethreaded_values_default_empty,
         ],
     )

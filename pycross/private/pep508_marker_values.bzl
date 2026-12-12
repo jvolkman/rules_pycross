@@ -93,10 +93,13 @@ LIBC_VALUES = {
 
 # Maps rules_python freethreaded flag to a boolean-like string.
 # Used by the wheel chooser to match cp313t (freethreaded) vs cp313 tags.
+# Returns "" when unset/no so pycross_target_platform inherits freethreaded
+# from the resolved Python toolchain's PyRuntimeInfo.abi_flags (supporting
+# non-rules_python flags like rules_py's freethreaded flag).
 FREETHREADED_VALUES = {
     "@rules_python//python/config_settings:_is_py_freethreaded_yes": "yes",
-    "@rules_python//python/config_settings:_is_py_freethreaded_no": "no",
-    "//conditions:default": "no",
+    "@rules_python//python/config_settings:_is_py_freethreaded_no": "",
+    "//conditions:default": "",
 }
 
 PYTHON_TOOLCHAIN_TYPE = Label("@rules_python//python:toolchain_type")
@@ -114,6 +117,7 @@ Pep508EnvInfo = provider(
             "Raw value of //pycross/settings:pep508_platform_python_implementation, " +
             "used to preserve derivation precedence when implementation_name is overridden."
         ),
+        "freethreaded": "bool: Whether the resolved Python toolchain's PyRuntimeInfo.abi_flags indicates free-threaded (PEP 703) mode.",
     },
 )
 
@@ -328,10 +332,14 @@ def _pep508_env_impl(ctx):
     implementation_name = ""
 
     # Try PyRuntimeInfo from the Python toolchain first (most accurate).
+    freethreaded = False
     runtime = _toolchain_py3_runtime(ctx)
     if runtime:
         if hasattr(runtime, "implementation_name") and runtime.implementation_name:
             implementation_name = runtime.implementation_name
+
+        if hasattr(runtime, "abi_flags") and runtime.abi_flags:
+            freethreaded = "t" in runtime.abi_flags
 
         vi = runtime.interpreter_version_info if hasattr(runtime, "interpreter_version_info") else None
         if vi:
@@ -374,6 +382,7 @@ def _pep508_env_impl(ctx):
         Pep508EnvInfo(
             markers = markers,
             flag_platform_python_implementation = flag_ppi,
+            freethreaded = freethreaded,
         ),
     ]
 

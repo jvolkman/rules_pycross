@@ -251,7 +251,11 @@ def register_pep517_action(
     if py_toolchain.files:
         transitive_inputs.append(py_toolchain.files)
 
-    if PYCROSS_TOOLCHAIN_TYPE in ctx.toolchains and ctx.toolchains[PYCROSS_TOOLCHAIN_TYPE]:
+    if (
+        PYCROSS_TOOLCHAIN_TYPE in ctx.toolchains and
+        ctx.toolchains[PYCROSS_TOOLCHAIN_TYPE] and
+        getattr(ctx.toolchains[PYCROSS_TOOLCHAIN_TYPE], "pycross_info", None)
+    ):
         pycross_info = ctx.toolchains[PYCROSS_TOOLCHAIN_TYPE].pycross_info
         exec_python = pycross_info.exec_python_executable
         target_python = pycross_info.target_python_executable

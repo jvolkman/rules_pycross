@@ -2,6 +2,26 @@
 
 This module implements the language-specific toolchain rule.
 
+<a id="pycross_current_py_runtime"></a>
+
+## pycross_current_py_runtime
+
+<pre>
+load("@rules_pycross//pycross:toolchain.bzl", "pycross_current_py_runtime")
+
+pycross_current_py_runtime(<a href="#pycross_current_py_runtime-name">name</a>)
+</pre>
+
+Forwards the active @bazel_tools//tools/python:toolchain_type py3_runtime as PyRuntimeInfo.
+
+**ATTRIBUTES**
+
+
+| Name  | Description | Type | Mandatory | Default |
+| :------------- | :------------- | :------------- | :------------- | :------------- |
+| <a id="pycross_current_py_runtime-name"></a>name |  A unique name for this target.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+
+
 <a id="pycross_hermetic_toolchain"></a>
 
 ## pycross_hermetic_toolchain

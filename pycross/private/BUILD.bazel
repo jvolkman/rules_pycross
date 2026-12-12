@@ -1,9 +1,14 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+load("//pycross:toolchain.bzl", "pycross_current_py_runtime")
 load(":pep508_marker_values.bzl", "FREETHREADED_VALUES", "LIBC_VALUES")
 load(":target_platform.bzl", "pycross_target_platform")
 load(":wheel_library.bzl", "pycross_unsupported_wheel")
 
 package(default_visibility = ["//visibility:public"])
+
+pycross_current_py_runtime(
+    name = "current_py_runtime",
+)
 
 pycross_target_platform(
     name = "default_target_platform",

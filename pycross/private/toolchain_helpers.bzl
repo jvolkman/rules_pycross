@@ -81,9 +81,27 @@ rules_python_interpreter_version(
     default_version = "{{default_version}}",
     visibility = ["//visibility:private"],
 )
+
+# Version-agnostic primary toolchain: delegates target and exec interpreter
+# resolution to the active @bazel_tools//tools/python:toolchain_type so any
+# registered Python toolchain (rules_python, rules_py python_interpreters, or
+# custom py_runtime_pair) works automatically.
+pycross_hermetic_toolchain(
+    name = "aa_current_python",
+    exec_interpreter = "{current_runtime}",
+    target_interpreter = "{current_runtime}",
+)
+
+toolchain(
+    name = "aa_current_python_tc",
+    toolchain = ":aa_current_python",
+    toolchain_type = "{toolchain_type}",
+)
 """.format(
     toolchain = Label("//pycross:toolchain.bzl"),
     ver = Label("//pycross/private:interpreter_version.bzl"),
+    current_runtime = Label("//pycross/private:current_py_runtime"),
+    toolchain_type = Label("//pycross:toolchain_type"),
 )
 
 # exec_interpreter and target_interpreter below are both set to the same
