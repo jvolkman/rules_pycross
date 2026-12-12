@@ -3449,6 +3449,109 @@ def _test_uv_third_party_depends_on_local_member(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_uv_third_party_depends_on_local_member_impl)
 
+# --- test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail ---
+
+# buildifier: disable=unused-variable
+def _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail_impl(env, target):
+    """Overlapping conflict sets keep default/uncovered plain branches and preserve per-variant avail markers."""
+    conflicts = parse_uv_conflicts(
+        [
+            [{"package": "app", "extra": "cpu"}, {"package": "app", "extra": "sglang"}, {"package": "app", "extra": "vllm"}],
+            [{"package": "app", "extra": "native"}, {"package": "app", "extra": "vllm"}],
+            [{"package": "app", "extra": "cpu"}, {"package": "app", "extra": "native"}],
+            [{"package": "app", "extra": "cpu"}, {"package": "app", "extra": "fsdp"}],
+        ],
+        ["app"],
+    )
+
+    def _edge(pin_name, pkg_key, constraint, pin_marker, avail_marker = ""):
+        return struct(
+            pin_name = pin_name,
+            pkg_key = pkg_key,
+            constraint = constraint,
+            is_testonly = False,
+            pin_marker = pin_marker,
+            avail_marker = avail_marker,
+            from_local = False,
+        )
+
+    # 1. Variant-independent plain branch whose marker ORs a platform clause with dead
+    #    conflict-pair contradictions stays as `""` (//conditions:default) even when one
+    #    overlapping conflict set ([cpu, sglang, vllm]) is fully covered.
+    dead_pair_marker = (
+        "(python_full_version >= '3.12' and sys_platform == 'linux') or " +
+        "(extra == '__variant_extra_app_cpu' and extra == '__variant_extra_app_vllm')"
+    )
+    exprs_1 = {}
+    res_1 = resolve_uv_pins(
+        [
+            _edge("accelerate", "accelerate@1.0", "", dead_pair_marker, dead_pair_marker),
+            _edge("accelerate", "accelerate@1.0", "extra_app_cpu", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("accelerate", "accelerate@1.0", "extra_app_sglang", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("accelerate", "accelerate@1.0", "extra_app_vllm", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+        ],
+        conflicts = conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_1,
+    )
+    env.expect.that_bool("" in res_1.pinned_keys["accelerate"]).equals(True)
+    env.expect.that_str(res_1.pinned_keys["accelerate"][""]).equals("accelerate@1.0")
+
+    # 2. Variant-dependent plain branch across overlapping sets is narrowed to the uncovered
+    #    item `native` (excluding non-conflicting covered peer `fsdp`), NOT dropped because
+    #    overlapping set [cpu, sglang, vllm] is fully covered.
+    variant_plain_marker = "extra != '__variant_extra_app_cpu'"
+    exprs_2 = {}
+    res_2 = resolve_uv_pins(
+        [
+            _edge("tool", "tool@1.0", "extra_app_cpu", ""),
+            _edge("tool", "tool@1.0", "extra_app_sglang", ""),
+            _edge("tool", "tool@1.0", "extra_app_vllm", ""),
+            _edge("tool", "tool@1.0", "extra_app_fsdp", ""),
+            _edge("tool", "tool@2.0", "", variant_plain_marker),
+        ],
+        conflicts = conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_2,
+    )
+    plain_keys = [k for k in res_2.pinned_keys["tool"].keys() if not k.startswith("extra_app_")]
+    env.expect.that_collection(plain_keys).has_size(1)
+    env.expect.that_str(res_2.pinned_keys["tool"][plain_keys[0]]).equals("tool@2.0")
+    env.expect.that_str(exprs_2[plain_keys[0]]).contains("extra == '__variant_extra_app_native'")
+    env.expect.that_str(exprs_2[plain_keys[0]]).contains("extra != '__variant_extra_app_fsdp'")
+
+    # 3. Asymmetric per-variant availability markers: `cpu` is unconditional while `vllm`
+    #    is gated on `sys_platform == 'linux'`. `vllm` must get a compound variant+marker
+    #    constraint so `cpu`'s unconditional edge does not strip `vllm`'s Linux gate.
+    exprs_3 = {}
+    res_3 = resolve_uv_pins(
+        [
+            _edge("peft", "peft@0.20", "extra_app_cpu", "", ""),
+            _edge("peft", "peft@0.20", "extra_app_vllm", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+        ],
+        conflicts = conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_3,
+    )
+    env.expect.that_str(res_3.pinned_keys["peft"]["extra_app_cpu"]).equals("peft@0.20")
+    vllm_keys = [k for k in res_3.pinned_keys["peft"].keys() if k != "extra_app_cpu"]
+    env.expect.that_collection(vllm_keys).has_size(1)
+    vllm_key = vllm_keys[0]
+    env.expect.that_bool(vllm_key != "extra_app_vllm").equals(True)
+    env.expect.that_str(exprs_3[vllm_key]["variant"]).equals("extra_app_vllm")
+    env.expect.that_str(exprs_3[exprs_3[vllm_key]["marker"]]).equals("sys_platform == 'linux'")
+
+def _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail_impl,
+    )
+
 # --- Test suite ---
 
 def uv_translator_test_suite(name):
@@ -3518,5 +3621,6 @@ def uv_translator_test_suite(name):
             _test_uv_workspace_cache_and_resolve_workspace_parity,
             _test_uv_local_member_extra_hoisting,
             _test_uv_third_party_depends_on_local_member,
+            _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail,
         ],
     )

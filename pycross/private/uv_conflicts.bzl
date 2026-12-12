@@ -362,6 +362,53 @@ def make_pin_marker_folder(conflicts, repo_pins, parse_cache = None, tokens_cach
 
     return _fold
 
+def _conflict_set_components(set_qnames, set_pin_by_idx):
+    """Group overlapping conflict sets into connected components.
+
+    Two conflict sets belong to the same component when they share a variant
+    item (directly or transitively). Disjoint sets stay in separate components
+    (orthogonal axes), whereas overlapping sets share one component so pruning
+    a plain branch does not drop uncovered variants in another set of the same
+    overlap.
+
+    Returns:
+        List of `struct(qnames = [...], repo_pins = [...])` (one per component).
+    """
+    n = len(set_qnames)
+    if n == 0:
+        return []
+    qname_to_sets = {}
+    for idx, qnames in enumerate(set_qnames):
+        for q in qnames:
+            qname_to_sets.setdefault(q, []).append(idx)
+
+    visited = {}
+    components = []
+    for start in range(n):
+        if start in visited:
+            continue
+        visited[start] = True
+        stack = [start]
+        comp_qnames = {}
+        comp_pins = {}
+        for _ in range(n):
+            if not stack:
+                break
+            idx = stack.pop()
+            if set_pin_by_idx[idx]:
+                comp_pins[set_pin_by_idx[idx]] = True
+            for q in set_qnames[idx]:
+                comp_qnames[q] = True
+                for nbr in qname_to_sets[q]:
+                    if nbr not in visited:
+                        visited[nbr] = True
+                        stack.append(nbr)
+        components.append(struct(
+            qnames = sorted(comp_qnames.keys()),
+            repo_pins = sorted(comp_pins.keys()),
+        ))
+    return components
+
 def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, tokens_cache = None, fold_cache = None):
     """Drop or narrow plain (`raw_constraint == ""`) conflict-gated branches on one pin.
 
@@ -370,10 +417,14 @@ def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, to
     the same conflict set. With no variant selected it would match alongside
     `_unselected_<set>`, and with a variant selected it would collide with that
     variant's own entry and make `select()` ambiguous.
-      - A variant item `q` covers `pkg_key` when `q` has a bare branch on this
-        pin or already has a branch for `pkg_key`.
-      - Drop the plain branch if no uncovered item of the set can satisfy it;
-        otherwise narrow its effective marker to the uncovered items that can.
+      - If a plain branch has `needs_marker == False` and all `__variant_`
+        tokens in its marker already fold away without `repo_pins` (dead
+        conflict-pair contradictions on an unconditional default dep), it
+        becomes `//conditions:default` in `select()` and is kept unchanged.
+      - Otherwise, evaluate per connected component of overlapping conflict sets:
+        drop the plain branch if no uncovered item of a touched component can
+        satisfy it; otherwise narrow its effective marker to the uncovered items
+        (excluding any non-conflicting covered peers in the same component).
     """
     bare_variants = {}
     variant_specs = {}  # variant_qname -> {pkg_key: True}
@@ -394,6 +445,7 @@ def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, to
         fold_cache = {}
 
     set_pin_by_idx = [vs.get("repo_pin", "") for vs in conflicts.variant_sets]
+    components = _conflict_set_components(conflicts.set_qnames, set_pin_by_idx)
     kept = []
     for branch in branches:
         expr = branch["effective_marker"]
@@ -401,15 +453,28 @@ def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, to
             kept.append(branch)
             continue
 
+        if not branch["needs_marker"]:
+            unpinned_fold = fold_variant_marker(
+                expr,
+                conflict_pairs = conflicts.conflict_pairs,
+                parse_cache = parse_cache,
+            )
+            if unpinned_fold in ("N", "T"):
+                kept.append(branch)
+                continue
+
         guards = []
         drop = False
-        for idx, qnames in enumerate(conflicts.set_qnames):
-            if not [q for q in qnames if marker_mentions_variant(expr, q)]:
+        for comp in components:
+            if not [q for q in comp.qnames if marker_mentions_variant(expr, q)]:
                 continue
-            if not [q for q in qnames if q in variant_specs]:
+            if not [q for q in comp.qnames if q in variant_specs]:
                 continue
-            repo_pin = set_pin_by_idx[idx]
-            candidates = [repo_pin] if repo_pin else qnames
+            if comp.repo_pins:
+                excluded_by_pins = excluded_variant_items(conflicts.set_qnames, comp.repo_pins)
+                candidates = [q for q in comp.qnames if q in comp.repo_pins or q not in excluded_by_pins]
+            else:
+                candidates = comp.qnames
             uncovered = [
                 q
                 for q in candidates
@@ -431,7 +496,18 @@ def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, to
             if not sat_uncovered:
                 drop = True
                 break
-            guards.append("(" + " or ".join(["extra == '__variant_{}'".format(q) for q in sat_uncovered]) + ")")
+            pos_guard = "(" + " or ".join(["extra == '__variant_{}'".format(q) for q in sat_uncovered]) + ")"
+            covered_in_comp = [q for q in candidates if q not in uncovered]
+            sat_tokens = [canonicalize_name("__variant_" + q) for q in sat_uncovered]
+            neg_clauses = []
+            for c in covered_in_comp:
+                c_tok = canonicalize_name("__variant_" + c)
+                if any([(c_tok, s_tok) not in conflicts.conflict_pairs for s_tok in sat_tokens]):
+                    neg_clauses.append("extra != '__variant_{}'".format(c))
+            if neg_clauses:
+                guards.append("(" + " and ".join(neg_clauses + [pos_guard]) + ")")
+            else:
+                guards.append(pos_guard)
 
         if drop:
             continue
@@ -544,10 +620,52 @@ def resolve_uv_pins(
             tokens_cache = tokens_cache,
             fold_cache = fold_cache,
         )
+
+        # When surviving branches for the same pin have differing availability
+        # markers (e.g. `extra_cpu` is unconditional while `extra_cuda` is gated
+        # on `sys_platform == 'linux'`), pin-wide `root_dependency_markers`
+        # unions them and would clobber the narrower branch's gate. Scope each
+        # variant branch's own non-empty availability marker onto its compound
+        # branch constraint instead.
+        branch_avails = []
         for branch in surviving:
+            raw_c = branch["raw_constraint"]
+            avails = []
+            for e in branch["entries"]:
+                m = e.pin_marker
+                if m and not raw_c and "__variant_" in m:
+                    ev = _fold_with_cache(
+                        m,
+                        "",
+                        conflicts,
+                        repo_pins,
+                        parse_cache,
+                        tokens_cache,
+                        fold_cache,
+                    )
+                    if ev == "T":
+                        m = ""
+                avails.append(m)
+            if "" in avails:
+                branch_avails.append("")
+            else:
+                unique_a = sorted({m: True for m in avails}.keys())
+                branch_avails.append(unique_a[0] if len(unique_a) == 1 else " or ".join(["({})".format(m) for m in unique_a]))
+        asymmetric_avail = len({a: True for a in branch_avails}) > 1
+
+        for branch, branch_avail in zip(surviving, branch_avails):
             raw_constraint = branch["raw_constraint"]
-            if branch["needs_marker"]:
-                marker = branch["effective_marker"]
+            effective_marker = branch["effective_marker"]
+            needs_marker = branch["needs_marker"]
+            if asymmetric_avail and raw_constraint and branch_avail:
+                if not needs_marker or not effective_marker:
+                    effective_marker = branch_avail
+                elif branch_avail != effective_marker:
+                    effective_marker = "({}) and ({})".format(effective_marker, branch_avail)
+                needs_marker = True
+
+            if needs_marker:
+                marker = effective_marker
                 marker_key = resolution_marker_constraint_name(marker)
                 record_resolution_marker(resolution_marker_exprs, marker_key, marker)
 

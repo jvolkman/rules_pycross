@@ -38,6 +38,14 @@ config_setting(
     ],
 )
 
+config_setting(
+    name = "is_windows_x86_64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
 bzl_library(
     name = "internal_repo",
     srcs = ["internal_repo.bzl"],
