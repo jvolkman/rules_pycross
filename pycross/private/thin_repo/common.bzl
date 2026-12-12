@@ -64,7 +64,8 @@ def effective_base_target_dict(group, resolution_marker_exprs = None, variant_co
     non_variant_bases = {}
     if base_target_dict and variant_constraints != None:
         for base_c, base_k in base_target_dict.items():
-            if base_c not in variant_constraints:
+            base_expr = res_exprs.get(base_c)
+            if base_c not in variant_constraints and not (type(base_expr) == "string" and "__variant_" in base_expr):
                 non_variant_bases[base_k] = True
 
     for _extra_name, extra_target_dict in sorted(extras.items()):
@@ -72,12 +73,25 @@ def effective_base_target_dict(group, resolution_marker_exprs = None, variant_co
             base_key = base_package_key(extra_target)
             if default_base != None and base_key == default_base:
                 continue
-            if base_target_dict:
-                expr = res_exprs.get(constraint)
-                if type(expr) == "dict":
-                    if base_target_dict.get(expr.get("marker")) == base_key or base_target_dict.get(expr.get("variant")) == base_key:
-                        continue
-                if variant_constraints != None and constraint in variant_constraints and base_key in non_variant_bases:
+            expr = res_exprs.get(constraint)
+            if type(expr) == "dict":
+                if derived.get(expr.get("marker")) == base_key or derived.get(expr.get("variant")) == base_key:
                     continue
+            if base_target_dict and variant_constraints != None and constraint in variant_constraints and base_key in non_variant_bases:
+                continue
+
+            # If this extra injects a bare constraint (variant or marker) that
+            # strictly subsumes an existing compound `{variant, marker}` entry
+            # for the same `base_key`, drop the compound entry to prevent
+            # Bazel `select()` ambiguity.
+            if constraint not in res_exprs or type(res_exprs.get(constraint)) != "dict":
+                for existing_c, existing_k in list(derived.items()):
+                    if existing_k != base_key:
+                        continue
+                    existing_expr = res_exprs.get(existing_c)
+                    if type(existing_expr) == "dict" and (
+                        existing_expr.get("variant") == constraint or existing_expr.get("marker") == constraint
+                    ):
+                        derived.pop(existing_c)
             derived.setdefault(constraint, base_key)
     return derived

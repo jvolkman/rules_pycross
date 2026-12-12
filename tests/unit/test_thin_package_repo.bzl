@@ -37,7 +37,7 @@ load("//pycross/private/thin_repo:selects.bzl", "variant_fallbacks")
 load("//pycross/private/thin_repo:transition.bzl", "flag_values", "render_transition_bzl")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private/thin_repo:variants.bzl", "collect_variants", "transition_settings", "variants_build")
+load("//pycross/private/thin_repo:variants.bzl", "build_variant_fallbacks", "collect_variants", "transition_settings", "variants_build")
 
 def _pin_build(
         target_name,
@@ -2097,10 +2097,102 @@ def _test_env_bundle_and_pin_build_env_target(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_env_bundle_and_pin_build_env_target_impl)
 
+# buildifier: disable=unused-variable
+def _test_build_variant_fallbacks_and_overlapping_unselected_impl(env, target):
+    """String variant markers map to touched sets in build_variant_fallbacks and avoid select() collisions."""
+    variant_info = collect_variants([
+        {"items": [{"package": "app", "kind": "extra", "name": "a"}, {"package": "app", "kind": "extra", "name": "b"}]},
+        {"items": [{"package": "app", "kind": "extra", "name": "b"}, {"package": "app", "kind": "extra", "name": "c"}]},
+    ])
+    s_ab = "extra_app_a_extra_app_b"
+    s_bc = "extra_app_b_extra_app_c"
+    res_exprs = {
+        "res_bc": "(extra != '__variant_extra_app_a' and (extra == '__variant_extra_app_b' or extra == '__variant_extra_app_c')) and (extra != '__variant_extra_app_a')",
+        "res_plain": "extra != '__variant_extra_app_a' and extra != '__variant_extra_app_b' and (sys_platform == 'linux')",
+        "res_linux": "sys_platform == 'linux'",
+        "extra_app_b_res_linux": {"variant": "extra_app_b", "marker": "res_linux"},
+    }
+    fallbacks = build_variant_fallbacks(variant_info, res_exprs)
+
+    # Narrowed plain branch requiring `b or c` touches BOTH sets [a, b] and [b, c],
+    # so `_unselected_all` requires both unselected and never collides with `--variants=c`.
+    env.expect.that_collection(fallbacks.sets["res_bc"]).contains_exactly([s_ab, s_bc]).in_order()
+    env.expect.that_bool("res_plain" in fallbacks.sets).equals(False)
+
+    narrowed_pin = _pin_build(
+        target_name = "tool",
+        pin_target_dict = {"extra_app_a": "tool@s0", "res_bc": "tool@s1"},
+        workspace_name = "ws",
+        no_variant_fallbacks = fallbacks,
+        resolution_marker_exprs = res_exprs,
+    )
+    env.expect.that_int(len(narrowed_pin.unselected_groups)).equals(1)
+    grp = narrowed_pin.unselected_groups.keys()[0]
+    env.expect.that_collection(narrowed_pin.unselected_groups[grp]).contains_exactly([s_ab, s_bc]).in_order()
+
+    # When a branch can match with no variant selected (`res_plain`), `unselected_branch`
+    # emits no `_unselected_*` entry so it cannot collide with `res_plain`.
+    plain_pin = _pin_build(
+        target_name = "accel",
+        pin_target_dict = {"extra_app_a": "accel", "extra_app_b_res_linux": "accel", "res_plain": "accel"},
+        workspace_name = "ws",
+        no_variant_fallbacks = fallbacks,
+        resolution_marker_exprs = res_exprs,
+    )
+    env.expect.that_bool("_unselected_" in plain_pin.build).equals(False)
+    env.expect.that_bool("_no_variant_" in plain_pin.build).equals(False)
+
+    # effective_base_target_dict:
+    # 1. Bare variant extra subsumes compound {variant, marker} base for the same key.
+    subsumed = effective_base_target_dict(
+        {
+            "base_target": {"extra_app_a": "peft", "extra_app_b_res_linux": "peft"},
+            "extras": {"opt": {"extra_app_b": "peft[opt]"}},
+        },
+        resolution_marker_exprs = res_exprs,
+        variant_constraints = fallbacks.sets,
+    )
+    env.expect.that_dict(subsumed).contains_exactly({"extra_app_a": "peft", "extra_app_b": "peft"})
+
+    # 2. Cross-extra compound subsumption works in both alphabetical orders (bare first or compound first).
+    cross_extra = effective_base_target_dict(
+        {
+            "base_target": None,
+            "extras": {
+                "a": {"extra_app_b": "peft[a]"},
+                "b": {"extra_app_b_res_linux": "peft[b]"},
+            },
+        },
+        resolution_marker_exprs = res_exprs,
+        variant_constraints = fallbacks.sets,
+    )
+    env.expect.that_dict(cross_extra).contains_exactly({"extra_app_b": "peft"})
+
+    # 3. A `__variant_`-excluding plain base marker does NOT suppress injecting a
+    #    variant-gated extra constraint (`extra_app_a`).
+    injected = effective_base_target_dict(
+        {
+            "base_target": {"res_plain": "peft"},
+            "extras": {"opt": {"extra_app_a": "peft[opt]"}},
+        },
+        resolution_marker_exprs = res_exprs,
+        variant_constraints = fallbacks.sets,
+    )
+    env.expect.that_dict(injected).contains_exactly({"res_plain": "peft", "extra_app_a": "peft"})
+
+def _test_build_variant_fallbacks_and_overlapping_unselected(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_build_variant_fallbacks_and_overlapping_unselected_impl,
+    )
+
 def thin_package_repo_test_suite(name):
     test_suite(
         name = name,
         tests = [
+            _test_build_variant_fallbacks_and_overlapping_unselected,
             _test_effective_base_target_dict_all_shapes,
             _test_pin_build_direct_extras_aggregation_shapes,
             _test_env_bundle_and_pin_build_env_target,

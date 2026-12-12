@@ -1,5 +1,6 @@
 """Variant flag collection, transition settings, and `_variants/BUILD.bazel` generation."""
 
+load("@pypackaging.bzl", "pypackaging")
 load("//pycross/private:build_text.bzl", "alias", "config_setting_group")
 load(
     "//pycross/private:lock_contract.bzl",
@@ -11,8 +12,16 @@ load(
     "state_unselected_label",
     "variant_state_key",
 )
-load("//pycross/private:variant_util.bzl", "excluded_variant_items", "variant_item_qname", "variant_set_suffix")
-load(":selects.bzl", "unselected_condition")
+load(
+    "//pycross/private:variant_util.bzl",
+    "excluded_variant_items",
+    "fold_variant_marker",
+    "live_variant_tokens",
+    "variant_conflict_pairs",
+    "variant_item_qname",
+    "variant_set_suffix",
+)
+load(":selects.bzl", "unselected_condition", "variant_fallbacks")
 
 def collect_variants(variant_sets):
     """Collect this repo's variant flags, conflict sets and defaults from its lock.
@@ -310,3 +319,82 @@ def variants_build(variant_info, state_repo, repo_name, unselected_groups = None
         header.append('load("@rules_pycross//pycross/private:variant_resolver.bzl", "pycross_no_variant_selected")')
     header.append("")
     return "\n".join(header + body)
+
+def build_variant_fallbacks(variant_info, resolution_marker_exprs = None):
+    """Build `variant_fallbacks` mapping variant-requiring constraints to touched conflict sets.
+
+    Includes:
+      1. Bare variant qnames from `variant_info.sets`.
+      2. Compound `{variant, marker}` entries in `resolution_marker_exprs`.
+      3. String `resolution_marker_exprs` entries containing `__variant_` that
+         fold to `"F"` when all mentioned variants are inactive (e.g. narrowed
+         plain branches across overlapping conflict sets). Associating these
+         with their required variants' conflict sets keeps `unselected_branch`
+         disjoint from the marker branch.
+
+    Args:
+        variant_info: Struct returned by `collect_variants`.
+        resolution_marker_exprs: Optional member `resolution_marker_exprs` dict.
+
+    Returns:
+        Struct returned by `variant_fallbacks`.
+    """
+    base_sets = {}  # qname -> [set_suffix, ...]
+    conflict_sets = []
+    for set_suffix, vset in sorted(variant_info.sets.items()):
+        conflict_sets.append(vset.qnames)
+        for qname in vset.qnames:
+            base_sets.setdefault(qname, []).append(set_suffix)
+
+    sets_by_constraint = dict(base_sets)
+    if not resolution_marker_exprs or not base_sets:
+        return variant_fallbacks(sets_by_constraint)
+
+    conflict_pairs = variant_conflict_pairs(conflict_sets)
+    norm_to_qname = {
+        pypackaging.utils.canonicalize_name("__variant_" + q): q
+        for q in base_sets
+    }
+    parse_cache = {}
+
+    for cname, expr in resolution_marker_exprs.items():
+        if type(expr) == "dict":
+            if expr.get("variant") in base_sets:
+                sets_by_constraint[cname] = base_sets[expr["variant"]]
+            continue
+        if type(expr) != "string" or "__variant_" not in expr:
+            continue
+
+        live = live_variant_tokens(
+            expr,
+            conflict_pairs = conflict_pairs,
+            parse_cache = parse_cache,
+        )
+        if not live.positive:
+            continue
+
+        non_repo = {t: True for t in live.positive if t not in norm_to_qname}
+        for t in live.negative:
+            if t not in norm_to_qname:
+                non_repo[t] = True
+        false_pos = dict(live.positive)
+        false_pos.update(non_repo)
+        ev = fold_variant_marker(
+            expr,
+            conflict_pairs = conflict_pairs,
+            parse_cache = parse_cache,
+            active_tokens = struct(true_tokens = {}, false_tokens = false_pos, contradicted = False),
+        )
+        if ev != "F":
+            continue
+
+        touched_sets = {}
+        for tok in live.positive:
+            q = norm_to_qname.get(tok)
+            if q:
+                for s in base_sets[q]:
+                    touched_sets[s] = True
+        if touched_sets:
+            sets_by_constraint[cname] = sorted(touched_sets.keys())
+
+    return variant_fallbacks(sets_by_constraint)

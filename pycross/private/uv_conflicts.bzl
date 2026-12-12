@@ -14,6 +14,7 @@ load(
 )
 load(
     ":util.bzl",
+    "base_package_key",
     "canonicalize_group_key",
     "parse_package_key",
     "record_resolution_marker",
@@ -21,9 +22,12 @@ load(
 )
 load(
     ":variant_util.bzl",
+    "canonicalize_marker_str",
     "excluded_variant_items",
     "fold_variant_marker",
+    "live_variant_tokens",
     "marker_mentions_variant",
+    "simplify_variant_marker",
     "variant_active_tokens",
     "variant_conflict_pairs",
     "variant_item_qname",
@@ -291,6 +295,16 @@ def apply_repo_variant_pins_and_defaults(
 
     return repo_pins
 
+def _tokens_with_cache(constraint_key, conflicts, repo_pins, tokens_cache):
+    """Return cached `variant_active_tokens` for `[constraint_key] + repo_pins`."""
+    tokens = tokens_cache.get(constraint_key) if tokens_cache != None else None
+    if tokens == None:
+        active = ([constraint_key] if constraint_key else []) + repo_pins
+        tokens = variant_active_tokens(active, conflicts.set_qnames)
+        if tokens_cache != None:
+            tokens_cache[constraint_key] = tokens
+    return tokens
+
 def _fold_with_cache(marker, constraint_key, conflicts, repo_pins, parse_cache, tokens_cache, fold_cache):
     """Fold `marker` under `[constraint_key] + repo_pins`, reusing cached tokens and results."""
     cache_key = (constraint_key, marker)
@@ -298,12 +312,7 @@ def _fold_with_cache(marker, constraint_key, conflicts, repo_pins, parse_cache, 
         cached = fold_cache.get(cache_key)
         if cached != None:
             return cached
-    tokens = tokens_cache.get(constraint_key) if tokens_cache != None else None
-    if tokens == None:
-        active = ([constraint_key] if constraint_key else []) + repo_pins
-        tokens = variant_active_tokens(active, conflicts.set_qnames)
-        if tokens_cache != None:
-            tokens_cache[constraint_key] = tokens
+    tokens = _tokens_with_cache(constraint_key, conflicts, repo_pins, tokens_cache)
     ev = fold_variant_marker(
         marker,
         conflict_pairs = conflicts.conflict_pairs,
@@ -398,6 +407,8 @@ def _conflict_set_components(set_qnames, set_pin_by_idx):
             if set_pin_by_idx[idx]:
                 comp_pins[set_pin_by_idx[idx]] = True
             for q in set_qnames[idx]:
+                if q in comp_qnames:
+                    continue
                 comp_qnames[q] = True
                 for nbr in qname_to_sets[q]:
                     if nbr not in visited:
@@ -409,31 +420,125 @@ def _conflict_set_components(set_qnames, set_pin_by_idx):
         ))
     return components
 
+def _aggregate_avails(avails):
+    """Aggregate simplified availability markers into one marker string (`""` if unconditional)."""
+    if not avails or "" in avails:
+        return ""
+    unique = sorted({m: True for m in avails}.keys())
+    return unique[0] if len(unique) == 1 else " or ".join(["({})".format(m) for m in unique])
+
+def _folded_entries_avails(entries, constraint_key, conflicts, repo_pins, parse_cache, tokens_cache, fold_cache):
+    """Simplify each edge's `pin_marker` under `[constraint_key] + repo_pins` (omitting `"F"`)."""
+    active = ([constraint_key] if constraint_key else []) + repo_pins
+    out = []
+    for e in entries:
+        m = e.pin_marker
+        if not m:
+            out.append("")
+            continue
+        if "__variant_" in m:
+            ev = _fold_with_cache(
+                m,
+                constraint_key,
+                conflicts,
+                repo_pins,
+                parse_cache,
+                tokens_cache,
+                fold_cache,
+            )
+            if ev == "T":
+                out.append("")
+                continue
+            if ev == "F":
+                continue
+            if ev == "N":
+                tokens = _tokens_with_cache(constraint_key, conflicts, repo_pins, tokens_cache)
+                s = simplify_variant_marker(
+                    m,
+                    active_qnames = active,
+                    conflict_pairs = conflicts.conflict_pairs,
+                    parse_cache = parse_cache,
+                    active_tokens = tokens,
+                )
+                if s != None:
+                    out.append(s)
+                continue
+        out.append(m)
+    return out
+
+def _markers_canonically_equal(m1, m2, parse_cache):
+    """Return True if two marker strings are identical or canonically equal."""
+    if m1 == m2:
+        return True
+    if not m1 or not m2:
+        return False
+    return canonicalize_marker_str(m1, parse_cache = parse_cache) == canonicalize_marker_str(m2, parse_cache = parse_cache)
+
+def _absorb_plain_availability(branches, conflicts, repo_pins, parse_cache, tokens_cache, fold_cache):
+    """Merge satisfiable plain-branch availability into same-`pkg_key` variant branches.
+
+    When a variant branch shares `pkg_key` with a plain branch that also applies
+    under that variant, the variant's true availability is the union of both.
+    Merging before `_prune_plain_branches` prevents dropping a broader plain
+    branch before `asymmetric_avail` narrows the variant branch.
+    """
+    plain_branches = [b for b in branches if not b["raw_constraint"]]
+    if not plain_branches:
+        return
+    for branch in branches:
+        rc = branch["raw_constraint"]
+        if not rc:
+            continue
+        changed = False
+        for p in plain_branches:
+            if p["pkg_key"] != branch["pkg_key"]:
+                continue
+            p_avails = _folded_entries_avails(
+                p["entries"],
+                rc,
+                conflicts,
+                repo_pins,
+                parse_cache,
+                tokens_cache,
+                fold_cache,
+            )
+            if p_avails:
+                for pa in p_avails:
+                    if not any([_markers_canonically_equal(pa, ex, parse_cache) for ex in branch["avail_list"]]):
+                        branch["avail_list"].append(pa)
+                        branch["absorbed_avails"].append(pa)
+                        changed = True
+        if changed:
+            branch["avail_marker"] = _aggregate_avails(branch["avail_list"])
+
 def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, tokens_cache = None, fold_cache = None):
     """Drop or narrow plain (`raw_constraint == ""`) conflict-gated branches on one pin.
 
-    A plain branch carrying `__variant_` tokens (e.g. from an unconflicted
+    A plain branch carrying live `__variant_` tokens (e.g. from an unconflicted
     project or expanded local member) can sit next to conflicted branches for
     the same conflict set. With no variant selected it would match alongside
     `_unselected_<set>`, and with a variant selected it would collide with that
     variant's own entry and make `select()` ambiguous.
-      - If a plain branch has `needs_marker == False` and all `__variant_`
-        tokens in its marker already fold away without `repo_pins` (dead
-        conflict-pair contradictions on an unconditional default dep), it
-        becomes `//conditions:default` in `select()` and is kept unchanged.
+      - If no live `__variant_` tokens survive after folding dead conflict-pair
+        contradictions, keep the plain branch unchanged (or drop if `"F"`).
       - Otherwise, evaluate per connected component of overlapping conflict sets:
-        drop the plain branch if no uncovered item of a touched component can
-        satisfy it; otherwise narrow its effective marker to the uncovered items
-        (excluding any non-conflicting covered peers in the same component).
+        drop the plain branch if a pinned item in the component is already
+        covered or no uncovered item can satisfy it; otherwise narrow its
+        effective marker to the uncovered items (excluding any non-conflicting
+        covered peers in the same component).
     """
-    bare_variants = {}
+    variant_uncond = {}  # variant_qname -> True (unconditional bare branch)
+    variant_avails = {}  # variant_qname -> [avail_marker, ...] (non-empty bare branches)
     variant_specs = {}  # variant_qname -> {pkg_key: True}
     for branch in branches:
         rc = branch["raw_constraint"]
         if not rc:
             continue
         if not branch["needs_marker"]:
-            bare_variants[rc] = True
+            if not branch["avail_marker"]:
+                variant_uncond[rc] = True
+            else:
+                variant_avails.setdefault(rc, []).append(branch["avail_marker"])
         variant_specs.setdefault(rc, {})[branch["pkg_key"]] = True
 
     if not variant_specs:
@@ -453,21 +558,51 @@ def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, to
             kept.append(branch)
             continue
 
+        base_ev = _fold_with_cache(
+            expr,
+            "",
+            conflicts,
+            repo_pins,
+            parse_cache,
+            tokens_cache,
+            fold_cache,
+        )
+        if base_ev == "F":
+            continue
         if not branch["needs_marker"]:
-            unpinned_fold = fold_variant_marker(
+            unpinned_ev = base_ev if not repo_pins else fold_variant_marker(
                 expr,
                 conflict_pairs = conflicts.conflict_pairs,
                 parse_cache = parse_cache,
             )
-            if unpinned_fold in ("N", "T"):
+            if unpinned_ev in ("N", "T"):
                 kept.append(branch)
                 continue
 
+        # A dead sub-branch ("F") inside a non-"F" marker can only occur in a
+        # disjunction (`or`), so skip AST live-token filtering for pure conjunctions
+        # (also preserving fold_cache-only fast paths without re-parsing).
+        has_or = " or " in expr or ")or " in expr or " or(" in expr or ")or(" in expr
+        live_tokens = None
         guards = []
         drop = False
         for comp in components:
-            if not [q for q in comp.qnames if marker_mentions_variant(expr, q)]:
+            mentioned = [q for q in comp.qnames if marker_mentions_variant(expr, q)]
+            if not mentioned:
                 continue
+            if has_or:
+                # Filter out components only referenced via dead contradiction branches
+                # (conflict pairs, self-contradictions, or cross-component dead pairs).
+                if live_tokens == None:
+                    live = live_variant_tokens(
+                        expr,
+                        conflict_pairs = conflicts.conflict_pairs,
+                        parse_cache = parse_cache,
+                    )
+                    live_tokens = dict(live.positive)
+                    live_tokens.update(live.negative)
+                if not [q for q in mentioned if canonicalize_name("__variant_" + q) in live_tokens]:
+                    continue
             if not [q for q in comp.qnames if q in variant_specs]:
                 continue
             if comp.repo_pins:
@@ -475,11 +610,36 @@ def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, to
                 candidates = [q for q in comp.qnames if q in comp.repo_pins or q not in excluded_by_pins]
             else:
                 candidates = comp.qnames
-            uncovered = [
-                q
-                for q in candidates
-                if q not in bare_variants and branch["pkg_key"] not in variant_specs.get(q, {})
-            ]
+            uncovered = []
+            for q in candidates:
+                if q in variant_uncond or branch["pkg_key"] in variant_specs.get(q, {}):
+                    continue
+                if q in variant_avails:
+                    # In valid uv.lock files, differing versions for the same
+                    # variant have disjoint platform/Python markers. Only treat
+                    # a platform-gated bare variant as covering a different-key
+                    # plain branch when both share the same folded availability;
+                    # otherwise leave `q` uncovered so the plain branch survives
+                    # on the disjoint platform.
+                    p_avails = _folded_entries_avails(
+                        branch["entries"],
+                        q,
+                        conflicts,
+                        repo_pins,
+                        parse_cache,
+                        tokens_cache,
+                        fold_cache,
+                    )
+                    if p_avails:
+                        p_avail = _aggregate_avails(p_avails)
+                        if any([_markers_canonically_equal(p_avail, va, parse_cache) for va in variant_avails[q]]):
+                            continue
+                uncovered.append(q)
+            if any([p not in uncovered for p in comp.repo_pins]):
+                # A repo_pin in this component is unconditionally active and
+                # already covered; negating it would produce an always-false branch.
+                drop = True
+                break
             sat_uncovered = [
                 q
                 for q in uncovered
@@ -532,7 +692,7 @@ def resolve_uv_pins(
     Aggregates edges by `(pin_name, raw_constraint, pkg_key)`, prunes plain
     conflict-gated branches that overlap variant entries before registering any
     `resolution_marker_exprs` keys, and emits `pinned_keys`,
-    `root_dependency_markers`, and testonly sets in a single final pass.
+    `root_dependency_markers`, and testonly sets.
 
     Args:
         expanded_edges: Non-local edge structs returned by `expand_root_edges`.
@@ -567,6 +727,14 @@ def resolve_uv_pins(
     if fold_cache == None:
         fold_cache = {}
 
+    # Pass 1: build, absorb plain availability, and prune branches per pin,
+    # grouping surviving branches by base_name so base + extra pins agree on
+    # asymmetric availability gating.
+    surviving_by_pin = {}  # pin_name -> [branch, ...]
+    pin_avail_raws = {}  # pin_name -> {avail_marker: True}
+    base_avail_raws = {}  # base_name -> {avail_marker: True}
+    base_uncond_variants = {}  # base_name -> {raw_constraint: True}
+    base_extra_variant_entries = {}  # base_name -> [(raw_constraint, base_pkg_key, avail_marker)]
     for pin_name, grouped in by_pin.items():
         base_name = pin_name.split("[")[0]
         branches = []
@@ -601,17 +769,32 @@ def resolve_uv_pins(
                     ) == "V"
                 )
             )
+            avail_list = _folded_entries_avails(
+                entries,
+                raw_constraint,
+                conflicts,
+                repo_pins,
+                parse_cache,
+                tokens_cache,
+                fold_cache,
+            )
+            avail_marker = _aggregate_avails(avail_list)
             branches.append({
                 "raw_constraint": raw_constraint,
                 "pkg_key": pkg_key,
                 "pkg_version": pkg_version,
                 "pkg_tag": pkg_tag,
                 "fork_constraint": fork_constraint,
+                "agg_marker": agg_marker,
                 "effective_marker": effective_marker,
                 "needs_marker": needs_marker,
+                "avail_list": avail_list,
+                "avail_marker": avail_marker,
+                "absorbed_avails": [],
                 "entries": entries,
             })
 
+        _absorb_plain_availability(branches, conflicts, repo_pins, parse_cache, tokens_cache, fold_cache)
         surviving = _prune_plain_branches(
             branches,
             conflicts,
@@ -620,49 +803,88 @@ def resolve_uv_pins(
             tokens_cache = tokens_cache,
             fold_cache = fold_cache,
         )
-
-        # When surviving branches for the same pin have differing availability
-        # markers (e.g. `extra_cpu` is unconditional while `extra_cuda` is gated
-        # on `sys_platform == 'linux'`), pin-wide `root_dependency_markers`
-        # unions them and would clobber the narrower branch's gate. Scope each
-        # variant branch's own non-empty availability marker onto its compound
-        # branch constraint instead.
-        branch_avails = []
+        surviving_by_pin[pin_name] = surviving
+        p_raws = pin_avail_raws.setdefault(pin_name, {})
+        b_raws = base_avail_raws.setdefault(base_name, {})
+        uncond_v = base_uncond_variants.setdefault(base_name, {})
+        extra_ve = base_extra_variant_entries.setdefault(base_name, [])
         for branch in surviving:
-            raw_c = branch["raw_constraint"]
-            avails = []
-            for e in branch["entries"]:
-                m = e.pin_marker
-                if m and not raw_c and "__variant_" in m:
-                    ev = _fold_with_cache(
-                        m,
-                        "",
-                        conflicts,
-                        repo_pins,
-                        parse_cache,
-                        tokens_cache,
-                        fold_cache,
-                    )
-                    if ev == "T":
-                        m = ""
-                avails.append(m)
-            if "" in avails:
-                branch_avails.append("")
-            else:
-                unique_a = sorted({m: True for m in avails}.keys())
-                branch_avails.append(unique_a[0] if len(unique_a) == 1 else " or ".join(["({})".format(m) for m in unique_a]))
-        asymmetric_avail = len({a: True for a in branch_avails}) > 1
+            am = branch["avail_marker"]
+            p_raws[am] = True
+            b_raws[am] = True
+            rc = branch["raw_constraint"]
+            if rc:
+                if not am:
+                    uncond_v[rc] = True
+                elif pin_name != base_name:
+                    extra_ve.append((rc, base_package_key(branch["pkg_key"]), am))
 
-        for branch, branch_avail in zip(surviving, branch_avails):
+    def _is_asymmetric(raws):
+        if len(raws) <= 1:
+            return False
+        if "" in raws:
+            return True
+        canons = {canonicalize_marker_str(m, parse_cache = parse_cache): True for m in raws}
+        return len(canons) > 1
+
+    # Determine per-base and per-pin asymmetry lazily (only canonicalize via
+    # marker parsing when >1 distinct non-empty availability strings exist).
+    base_asymmetric = {bn: _is_asymmetric(raws) for bn, raws in base_avail_raws.items()}
+    pin_asymmetric = {pn: _is_asymmetric(raws) for pn, raws in pin_avail_raws.items()}
+
+    # Pass 2: emit pinned_keys, resolution_marker_exprs, root_dependency_markers,
+    # and testonly sets. When surviving branches sharing `base_name` (base +
+    # extras) have differing folded availability markers, pin-wide
+    # `root_dependency_markers` unions them and would clobber narrower gates.
+    # Scope each branch's own non-empty availability marker onto its constraint.
+    for pin_name, surviving in surviving_by_pin.items():
+        base_name = pin_name.split("[")[0]
+        asymmetric_base = base_asymmetric.get(base_name, False)
+        asymmetric_plain = asymmetric_base if pin_name == base_name else pin_asymmetric.get(pin_name, False)
+
+        for branch in surviving:
             raw_constraint = branch["raw_constraint"]
             effective_marker = branch["effective_marker"]
             needs_marker = branch["needs_marker"]
-            if asymmetric_avail and raw_constraint and branch_avail:
-                if not needs_marker or not effective_marker:
+            branch_avail = branch["avail_marker"]
+
+            # If a marker-gated variant branch absorbed a broader plain branch
+            # (which `_prune_plain_branches` dropped), widen its effective marker
+            # regardless of whether the pin is asymmetric or `branch_avail` is `""`.
+            if raw_constraint and needs_marker and branch["absorbed_avails"] and effective_marker == branch["agg_marker"]:
+                effective_marker = branch_avail or resolution_marker_exprs.get(branch["fork_constraint"], "")
+                if not effective_marker:
+                    needs_marker = False
+
+            if not needs_marker and branch_avail:
+                if raw_constraint and asymmetric_base:
                     effective_marker = branch_avail
-                elif branch_avail != effective_marker:
-                    effective_marker = "({}) and ({})".format(effective_marker, branch_avail)
-                needs_marker = True
+                    needs_marker = True
+                elif not raw_constraint and asymmetric_plain:
+                    # Only negate variants that actually cover this plain branch's
+                    # platform domain (unconditional variants, same-`pkg_key` variants
+                    # on this pin that absorbed it, or sibling extra variants on the
+                    # same base key with matching availability).
+                    neg_variants = {}
+                    for other in surviving:
+                        other_rc = other["raw_constraint"]
+                        if not other_rc:
+                            continue
+                        if not other["avail_marker"] or other["pkg_key"] == branch["pkg_key"]:
+                            neg_variants[other_rc] = True
+                    if pin_name == base_name:
+                        for v in base_uncond_variants.get(base_name, {}):
+                            neg_variants[v] = True
+                        for v, eb_key, e_avail in base_extra_variant_entries.get(base_name, []):
+                            if eb_key == branch["pkg_key"] and _markers_canonically_equal(e_avail, branch_avail, parse_cache):
+                                neg_variants[v] = True
+                    sorted_neg = sorted(neg_variants.keys())
+                    if sorted_neg:
+                        neg = ["extra != '__variant_{}'".format(v) for v in sorted_neg]
+                        effective_marker = " and ".join(neg + ["({})".format(branch_avail)])
+                    else:
+                        effective_marker = branch_avail
+                    needs_marker = True
 
             if needs_marker:
                 marker = effective_marker
@@ -694,6 +916,10 @@ def resolve_uv_pins(
                 if pin_name != base_name:
                     record_root_marker(root_dependency_markers, base_name, edge.avail_marker)
                 record_edge_testonly(edge, direct_testonly, expanded_testonly, non_testonly)
+            for absorbed in branch["absorbed_avails"]:
+                record_root_marker(root_dependency_markers, pin_name, absorbed)
+                if pin_name != base_name:
+                    record_root_marker(root_dependency_markers, base_name, absorbed)
 
     testonly_pins = [name for name in direct_testonly if name not in non_testonly]
     expanded_testonly_pins = [

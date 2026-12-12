@@ -20,9 +20,8 @@ load("//pycross/private/thin_repo:markers.bzl", "render_member_markers_build")
 load("//pycross/private/thin_repo:metadata.bzl", "emit_backend_files", "hook_subdir_build", "requirements_bzl")
 load("//pycross/private/thin_repo:modules_mapping_deps.bzl", "modules_mapping_deps")
 load("//pycross/private/thin_repo:pins.bzl", "append_root_aliases", "emit_pin_directories", "render_env_bundle_lines")
-load("//pycross/private/thin_repo:selects.bzl", "variant_fallbacks")
 load("//pycross/private/thin_repo:transition.bzl", "render_transition_bzl")
-load("//pycross/private/thin_repo:variants.bzl", "collect_variants", "transition_settings", "variants_build")
+load("//pycross/private/thin_repo:variants.bzl", "build_variant_fallbacks", "collect_variants", "transition_settings", "variants_build")
 load(":lock_contract.bzl", "state_flag_label", "state_repo_name")
 load(":util.bzl", "parse_package_key")
 
@@ -41,16 +40,8 @@ def _thin_package_repo_impl(rctx):
 
     # This repo's variant flags and conflict sets.
     variant_info = collect_variants(lock.get("variants", []))
-    sets_by_constraint = {}  # constraint -> [conflict set suffixes]
-    for set_suffix, vset in sorted(variant_info.sets.items()):
-        for qname in vset.qnames:
-            sets_by_constraint.setdefault(qname, []).append(set_suffix)
-
     resolution_marker_exprs = lock.get("resolution_marker_exprs", {})
-    for cname, expr in resolution_marker_exprs.items():
-        if type(expr) == "dict" and expr.get("variant") in sets_by_constraint:
-            sets_by_constraint[cname] = sets_by_constraint[expr["variant"]]
-    no_variant_fallbacks = variant_fallbacks(sets_by_constraint)
+    no_variant_fallbacks = build_variant_fallbacks(variant_info, resolution_marker_exprs)
 
     rctx.file("REPO.bazel", "")
     rctx.file("requirements.bzl", requirements_bzl(rctx, pins, packages, testonly_pins_set))

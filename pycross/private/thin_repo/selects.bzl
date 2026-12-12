@@ -54,9 +54,11 @@ def unselected_condition(set_suffixes, state_repo, local_prefix = "//_variants:"
 def unselected_branch(constraints, no_variant_fallbacks, state_repo):
     """The select() branch for "no variant selected", or None.
 
-    It matches only when every conflict set that the constraints touch is
-    unselected. An item can be in several sets (`[[cpu, gpu], [cpu, gpu-test]]`),
-    and if any of them is selected, one of the select's own conditions decides.
+    It matches only when every branch in `constraints` requires an active
+    conflict variant and every conflict set those branches touch is unselected.
+    If any branch can match with no variant selected (i.e. absent from
+    `no_variant_fallbacks.sets`), no unselected branch is emitted so `select()`
+    cannot collide with that branch.
 
     Args:
         constraints: The select's constraint keys.
@@ -70,7 +72,10 @@ def unselected_branch(constraints, no_variant_fallbacks, state_repo):
         return None
     counts = {}  # set suffix -> number of constraints in it
     for constraint in constraints:
-        for set_suffix in no_variant_fallbacks.sets.get(constraint, []):
+        v_sets = no_variant_fallbacks.sets.get(constraint)
+        if not v_sets:
+            return None
+        for set_suffix in v_sets:
             counts[set_suffix] = counts.get(set_suffix, 0) + 1
     if not counts:
         return None

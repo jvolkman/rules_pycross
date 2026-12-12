@@ -51,6 +51,7 @@ bzl_library(
         "//pycross/private:build_text",
         "//pycross/private:lock_contract",
         "//pycross/private:variant_util",
+        "@pypackaging.bzl//:pypackaging",
     ],
 )
 

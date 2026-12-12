@@ -3475,15 +3475,41 @@ def _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail_impl(env, ta
             from_local = False,
         )
 
-    # 1. Variant-independent plain branch whose marker ORs a platform clause with dead
-    #    conflict-pair contradictions stays as `""` (//conditions:default) even when one
-    #    overlapping conflict set ([cpu, sglang, vllm]) is fully covered.
+    # 1a. Symmetric dead-pair plain branch: plain marker ORs Linux with a dead
+    #     conflict pair `(cpu and vllm)` while variants also use Linux -> both
+    #     simplify to the same availability, so plain stays `""` (//conditions:default)
+    #     even when overlapping set [cpu, sglang, vllm] is fully covered.
+    sym_dead_pair = (
+        "(sys_platform == 'linux') or " +
+        "(extra == '__variant_extra_app_cpu' and extra == '__variant_extra_app_vllm')"
+    )
+    exprs_1a = {}
+    res_1a = resolve_uv_pins(
+        [
+            _edge("sym_pkg", "sym-pkg@1.0", "", sym_dead_pair, sym_dead_pair),
+            _edge("sym_pkg", "sym-pkg@1.0", "extra_app_cpu", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("sym_pkg", "sym-pkg@1.0", "extra_app_sglang", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("sym_pkg", "sym-pkg@1.0", "extra_app_vllm", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+        ],
+        conflicts = conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_1a,
+    )
+    env.expect.that_str(res_1a.pinned_keys["sym_pkg"][""]).equals("sym-pkg@1.0")
+    env.expect.that_str(res_1a.pinned_keys["sym_pkg"]["extra_app_cpu"]).equals("sym-pkg@1.0")
+    env.expect.that_str(res_1a.pinned_keys["sym_pkg"]["extra_app_vllm"]).equals("sym-pkg@1.0")
+
+    # 1b. Asymmetric plain branch with a dead pair (`py >= 3.12 and linux`) vs
+    #     Linux-only variants: plain must NOT remain ungated `""` (which would leak
+    #     on Py 3.11 under `native`); it is narrowed to its simplified marker while
+    #     excluding the pin's variant branches.
     dead_pair_marker = (
         "(python_full_version >= '3.12' and sys_platform == 'linux') or " +
         "(extra == '__variant_extra_app_cpu' and extra == '__variant_extra_app_vllm')"
     )
-    exprs_1 = {}
-    res_1 = resolve_uv_pins(
+    exprs_1b = {}
+    res_1b = resolve_uv_pins(
         [
             _edge("accelerate", "accelerate@1.0", "", dead_pair_marker, dead_pair_marker),
             _edge("accelerate", "accelerate@1.0", "extra_app_cpu", "sys_platform == 'linux'", "sys_platform == 'linux'"),
@@ -3493,10 +3519,17 @@ def _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail_impl(env, ta
         conflicts = conflicts,
         repo_pins = [],
         fork_constraints = {},
-        resolution_marker_exprs = exprs_1,
+        resolution_marker_exprs = exprs_1b,
     )
-    env.expect.that_bool("" in res_1.pinned_keys["accelerate"]).equals(True)
-    env.expect.that_str(res_1.pinned_keys["accelerate"][""]).equals("accelerate@1.0")
+    env.expect.that_bool("" in res_1b.pinned_keys["accelerate"]).equals(False)
+    accel_plain = [k for k in res_1b.pinned_keys["accelerate"].keys() if not k.startswith("extra_app_")]
+    env.expect.that_collection(accel_plain).has_size(1)
+    env.expect.that_str(res_1b.pinned_keys["accelerate"][accel_plain[0]]).equals("accelerate@1.0")
+    env.expect.that_str(exprs_1b[accel_plain[0]]).contains("extra != '__variant_extra_app_cpu'")
+    env.expect.that_str(exprs_1b[accel_plain[0]]).contains("extra != '__variant_extra_app_sglang'")
+    env.expect.that_str(exprs_1b[accel_plain[0]]).contains("extra != '__variant_extra_app_vllm'")
+    env.expect.that_str(exprs_1b[accel_plain[0]]).contains('python_full_version >= "3.12"')
+    env.expect.that_bool("extra == '__variant_" in exprs_1b[accel_plain[0]]).equals(False)
 
     # 2. Variant-dependent plain branch across overlapping sets is narrowed to the uncovered
     #    item `native` (excluding non-conflicting covered peer `fsdp`), NOT dropped because
@@ -3522,14 +3555,20 @@ def _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail_impl(env, ta
     env.expect.that_str(exprs_2[plain_keys[0]]).contains("extra == '__variant_extra_app_native'")
     env.expect.that_str(exprs_2[plain_keys[0]]).contains("extra != '__variant_extra_app_fsdp'")
 
-    # 3. Asymmetric per-variant availability markers: `cpu` is unconditional while `vllm`
-    #    is gated on `sys_platform == 'linux'`. `vllm` must get a compound variant+marker
-    #    constraint so `cpu`'s unconditional edge does not strip `vllm`'s Linux gate.
+    # 3. Asymmetric per-variant availability grouped across base + extra pins:
+    #    - `peft` has unconditional `cpu` + Linux-only `vllm`, while `peft[opt]` only
+    #      has Linux-only `vllm`. BOTH `peft` and `peft[opt]` promote `vllm` to the same
+    #      compound constraint so `effective_base_target_dict` never collides.
+    #    - `other` (Linux-only `vllm`) + `other[opt]` (unconditional `cpu`) also triggers
+    #      base-wide asymmetry so `other[opt]` cannot strip `other`'s Linux gate.
     exprs_3 = {}
     res_3 = resolve_uv_pins(
         [
             _edge("peft", "peft@0.20", "extra_app_cpu", "", ""),
             _edge("peft", "peft@0.20", "extra_app_vllm", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("peft[opt]", "peft[opt]@0.20", "extra_app_vllm", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("other", "other@1.0", "extra_app_vllm", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("other[opt]", "other[opt]@1.0", "extra_app_cpu", "", ""),
         ],
         conflicts = conflicts,
         repo_pins = [],
@@ -3543,6 +3582,170 @@ def _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail_impl(env, ta
     env.expect.that_bool(vllm_key != "extra_app_vllm").equals(True)
     env.expect.that_str(exprs_3[vllm_key]["variant"]).equals("extra_app_vllm")
     env.expect.that_str(exprs_3[exprs_3[vllm_key]["marker"]]).equals("sys_platform == 'linux'")
+    env.expect.that_dict(res_3.pinned_keys["peft[opt]"]).contains_exactly({vllm_key: "peft[opt]@0.20"})
+    env.expect.that_dict(res_3.pinned_keys["other"]).contains_exactly({vllm_key: "other@1.0"})
+    env.expect.that_dict(res_3.pinned_keys["other[opt]"]).contains_exactly({"extra_app_cpu": "other[opt]@1.0"})
+
+    # 4. Ordering: when a Linux-only variant branch shares `pkg_key` with a broader
+    #    plain branch (`extra != vllm`, unconditional on `cpu`), `cpu` absorbs the
+    #    plain branch's unconditional availability before pruning so `cpu` stays bare
+    #    and macOS under `cpu` is preserved.
+    pair_conflicts = parse_uv_conflicts(
+        [[{"package": "app", "extra": "cpu"}, {"package": "app", "extra": "vllm"}]],
+        ["app"],
+    )
+    exprs_4 = {}
+    res_4 = resolve_uv_pins(
+        [
+            _edge("absorbed", "absorbed@1.0", "", "extra != '__variant_extra_app_vllm'", "extra != '__variant_extra_app_vllm'"),
+            _edge("absorbed", "absorbed@1.0", "extra_app_cpu", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("absorbed", "absorbed@2.0", "extra_app_vllm", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+        ],
+        conflicts = pair_conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_4,
+    )
+    env.expect.that_str(res_4.pinned_keys["absorbed"]["extra_app_cpu"]).equals("absorbed@1.0")
+    vllm_4 = [k for k in res_4.pinned_keys["absorbed"].keys() if k != "extra_app_cpu"]
+    env.expect.that_collection(vllm_4).has_size(1)
+    env.expect.that_str(exprs_4[vllm_4[0]]["variant"]).equals("extra_app_vllm")
+    env.expect.that_bool(res_4.root_dependency_markers["absorbed"] == None).equals(True)
+
+    # 5. Partially pinned overlapping component (`[[a, b], [b, c]]`, repo_pin = a):
+    #    when `a` is already covered, the plain branch is dropped rather than emitted
+    #    with an always-false `extra != '__variant_a'` guard.
+    chain_conflicts = parse_uv_conflicts(
+        [
+            [{"package": "app", "extra": "a"}, {"package": "app", "extra": "b"}],
+            [{"package": "app", "extra": "b"}, {"package": "app", "extra": "c"}],
+        ],
+        ["app"],
+    )
+    chain_conflicts.variant_sets[0]["repo_pin"] = "extra_app_a"
+    exprs_5 = {}
+    res_5 = resolve_uv_pins(
+        [
+            _edge("pinned", "pinned@1.0", "extra_app_a", ""),
+            _edge("pinned", "pinned@2.0", "", "extra != '__variant_extra_app_b'"),
+        ],
+        conflicts = chain_conflicts,
+        repo_pins = ["extra_app_a"],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_5,
+    )
+    env.expect.that_dict(res_5.pinned_keys["pinned"]).contains_exactly({"extra_app_a": "pinned@1.0"})
+
+    # 6. Equivalent platform gates where one variant edge still carries its own
+    #    `__variant_` token simplify identically -> no spurious compound constraints.
+    exprs_6 = {}
+    res_6 = resolve_uv_pins(
+        [
+            _edge("norm", "norm@1.0", "extra_app_cpu", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge(
+                "norm",
+                "norm@1.0",
+                "extra_app_vllm",
+                "sys_platform == 'linux' and extra == '__variant_extra_app_vllm'",
+                "sys_platform == 'linux' and extra == '__variant_extra_app_vllm'",
+            ),
+        ],
+        conflicts = pair_conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_6,
+    )
+    env.expect.that_dict(res_6.pinned_keys["norm"]).contains_exactly({
+        "extra_app_cpu": "norm@1.0",
+        "extra_app_vllm": "norm@1.0",
+    })
+
+    # 7. Dead clauses inside a `needs_marker == True` plain branch referencing a
+    #    disjoint component `[x, y]` must NOT drop the branch on `[a, b]` (whether
+    #    a conflict pair `a and b`, a self-contradiction `a and not a`, or a
+    #    cross-component dead pair `a and x and y`).
+    disjoint_conflicts = parse_uv_conflicts(
+        [
+            [{"package": "app", "extra": "a"}, {"package": "app", "extra": "b"}],
+            [{"package": "app", "extra": "x"}, {"package": "app", "extra": "y"}],
+        ],
+        ["app"],
+    )
+    for disj_pin, disj_marker in [
+        ("disj", "(extra == '__variant_extra_app_x') or (extra == '__variant_extra_app_a' and extra == '__variant_extra_app_b')"),
+        ("disj_self", "(extra == '__variant_extra_app_x') or (extra == '__variant_extra_app_a' and extra != '__variant_extra_app_a')"),
+        ("disj_cross", "(extra == '__variant_extra_app_x') or (extra == '__variant_extra_app_a' and extra == '__variant_extra_app_x' and extra == '__variant_extra_app_y')"),
+    ]:
+        exprs_7 = {}
+        res_7 = resolve_uv_pins(
+            [
+                _edge(disj_pin, disj_pin + "@1.0", "extra_app_a", ""),
+                _edge(disj_pin, disj_pin + "@1.0", "extra_app_b", ""),
+                _edge(disj_pin, disj_pin + "@2.0", "", disj_marker),
+            ],
+            conflicts = disjoint_conflicts,
+            repo_pins = [],
+            fork_constraints = {},
+            resolution_marker_exprs = exprs_7,
+        )
+        disj_plain = [k for k in res_7.pinned_keys[disj_pin].keys() if not k.startswith("extra_app_")]
+        env.expect.that_collection(disj_plain).has_size(1)
+        env.expect.that_str(res_7.pinned_keys[disj_pin][disj_plain[0]]).equals(disj_pin + "@2.0")
+
+    # 8. Pass 2 plain-branch narrowing must NOT negate platform-gated variants that
+    #    only cover a disjoint platform on a different pkg_key or a sibling extra.
+    exprs_8 = {}
+    res_8 = resolve_uv_pins(
+        [
+            _edge("disj_plat", "disj-plat@1.0", "", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("disj_plat", "disj-plat@2.0", "extra_app_vllm", "sys_platform == 'darwin'", "sys_platform == 'darwin'"),
+            _edge("disj_plat[opt]", "disj-plat[opt]@1.0", "extra_app_cpu", "sys_platform == 'darwin'", "sys_platform == 'darwin'"),
+        ],
+        conflicts = pair_conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_8,
+    )
+    plain_8 = [k for k in res_8.pinned_keys["disj_plat"].keys() if not k.startswith("extra_app_")]
+    env.expect.that_collection(plain_8).has_size(1)
+    env.expect.that_str(exprs_8[plain_8[0]]).equals("sys_platform == 'linux'")
+
+    # 9. Hoisted absorbed_avails widening: a needs_marker == True variant branch
+    #    that absorbs a broader plain branch widens its effective marker even when
+    #    asymmetric_avail is False OR the absorbed plain branch makes it unconditional.
+    exprs_9a = {}
+    res_9a = resolve_uv_pins(
+        [
+            _edge("widen", "widen@1.0", "", "extra != '__variant_extra_app_vllm' and sys_platform == 'win32'", "sys_platform == 'win32'"),
+            _edge("widen", "widen@1.0", "extra_app_cpu", "sys_platform == 'linux'", "sys_platform == 'linux'"),
+            _edge("widen", "widen@2.0", "extra_app_vllm", "(sys_platform == 'linux') or (sys_platform == 'win32')", "(sys_platform == 'linux') or (sys_platform == 'win32')"),
+        ],
+        conflicts = pair_conflicts,
+        repo_pins = [],
+        fork_constraints = {"widen": {("1.0", ""): "res_fork_widen"}},
+        resolution_marker_exprs = exprs_9a,
+    )
+    cpu_9a = [k for k in res_9a.pinned_keys["widen"].keys() if k.startswith("extra_app_cpu")]
+    env.expect.that_collection(cpu_9a).has_size(1)
+    env.expect.that_str(exprs_9a[exprs_9a[cpu_9a[0]]["marker"]]).contains('sys_platform == "win32"')
+    env.expect.that_str(exprs_9a[exprs_9a[cpu_9a[0]]["marker"]]).contains("sys_platform == 'linux'")
+
+    exprs_9b = {}
+    res_9b = resolve_uv_pins(
+        [
+            _edge("widen_u", "widen-u@1.0", "", "extra != '__variant_extra_app_b'", "extra != '__variant_extra_app_b'"),
+            _edge("widen_u", "widen-u@1.0", "extra_app_a", "extra == '__variant_extra_app_x' and sys_platform == 'linux'", "extra == '__variant_extra_app_x' and sys_platform == 'linux'"),
+            _edge("widen_u", "widen-u@2.0", "extra_app_b", "", ""),
+        ],
+        conflicts = disjoint_conflicts,
+        repo_pins = [],
+        fork_constraints = {},
+        resolution_marker_exprs = exprs_9b,
+    )
+    env.expect.that_dict(res_9b.pinned_keys["widen_u"]).contains_exactly({
+        "extra_app_a": "widen-u@1.0",
+        "extra_app_b": "widen-u@2.0",
+    })
 
 def _test_uv_overlapping_conflict_plain_branch_and_asymmetric_avail(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

@@ -53,7 +53,7 @@ PLATFORM_SYSTEM_VALUES = {
 # Maps platform constraints to PEP 508 platform_machine values.
 #
 # Python's platform.machine() differs by OS for both aarch64 and x86_64:
-#   - aarch64: "aarch64" on Linux/Android, "arm64" on macOS/iOS, "ARM64" on Windows
+#   - aarch64: "aarch64" on Linux, "arm64" on macOS, "ARM64" on Windows
 #   - x86_64:  "x86_64" on Linux/macOS, "AMD64" on Windows
 # We use compound config_settings (OS + CPU) from //pycross/private:BUILD.bazel
 # to resolve the exact CPython value.
