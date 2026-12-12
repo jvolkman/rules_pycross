@@ -27,12 +27,12 @@ pycross_modules_mapping(
     deps = [
         "@golden_forks__pkg_app_lib//:_raw",
     ] + select({
-        "//_markers:is_res_py311": [
+        "//_markers:_pin_12f63107_0": [
             "@golden_forks__pkg_forked_lib//:_raw_s0",
         ],
         "//conditions:default": [],
     }) + select({
-        "//_markers:is_res_py312": [
+        "//_markers:_pin_12f63107_1": [
             "@golden_forks__pkg_forked_lib//:_raw_s1",
         ],
         "//conditions:default": [],

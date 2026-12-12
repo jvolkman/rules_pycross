@@ -113,40 +113,67 @@ def hex_hash8(val):
     """Return a deterministic 8-character lowercase hex digest of `val`."""
     return ("00000000" + ("%x" % (hash(val) & 0xffffffff)))[-8:]
 
-def resolution_marker_constraint_name(marker_expr):
-    """Generate a deterministic, version-free constraint name for a PEP 508 marker expression.
-
-    Used when a package has multiple versions (or sources at the same version)
-    resolved for different environments, or when a dependency edge carries a
-    resolution marker.
+def pin_target_keys(pin_val):
+    """Return deduplicated target keys referenced by a pin value.
 
     Args:
-        marker_expr: PEP 508 marker expression string.
+        pin_val: A bare target key string, or a list of pin rule dicts.
 
     Returns:
-        A content-hashed constraint name like `"res_a1b2c3d4"`.
+        A list of unique target key strings in first-seen order.
     """
-    return "res_{}".format(hex_hash8(marker_expr))
+    if type(pin_val) == "string":
+        return [pin_val]
+    seen = {}
+    result = []
+    for rule in pin_val:
+        target = rule["target"]
+        if target not in seen:
+            seen[target] = True
+            result.append(target)
+    return result
 
-def record_resolution_marker(exprs, cname, expr):
-    """Record `exprs[cname] = expr`, failing if `cname` already maps to a different value.
+def normalize_pin_rules(rules):
+    """Deduplicate, sort, and simplify a pin's rule dicts.
 
-    Guards content-hashed resolution constraint names (`res_<hex_hash8>`) against
-    silent hash collisions merging two distinct marker expressions.
+    Collapses the list to a bare target string when an unconditional non-fallback
+    rule is present and every rule points to the same target.
 
     Args:
-        exprs: Mutable dict mapping resolution constraint name -> marker expression
-            string or compound `{"variant": ..., "marker": ...}` dict.
-        cname: Resolution constraint name.
-        expr: Marker expression string or compound constraint dict.
+        rules: A list of rule dicts containing `target` and optional `variant`,
+            `marker`, and `fallback` keys.
+
+    Returns:
+        Either a bare target key string or a deterministically sorted list of
+        deduplicated rule dicts.
     """
-    if cname in exprs and exprs[cname] != expr:
-        fail("Resolution marker constraint name collision for '{}': {} vs {}".format(
-            cname,
-            repr(exprs[cname]),
-            repr(expr),
-        ))
-    exprs[cname] = expr
+    seen = {}
+    cleaned = []
+    targets = {}
+    has_unconditional = False
+    for r in rules:
+        target = r["target"]
+        variant = r.get("variant", "")
+        marker = r.get("marker", "")
+        fallback = bool(r.get("fallback", False))
+        key = (variant, marker, target, fallback)
+        if key in seen:
+            continue
+        seen[key] = True
+        targets[target] = True
+        if not variant and not marker and not fallback:
+            has_unconditional = True
+        entry = {"target": target}
+        if variant:
+            entry["variant"] = variant
+        if marker:
+            entry["marker"] = marker
+        if fallback:
+            entry["fallback"] = True
+        cleaned.append((key, entry))
+    if len(targets) == 1 and has_unconditional:
+        return targets.keys()[0]
+    return [entry for _, entry in sorted(cleaned, key = lambda item: item[0])]
 
 def has_resolved_sdist(pkg, repo_map = None):
     """Return True if `pkg` has a resolvable `sdist_file` reference.
@@ -369,19 +396,6 @@ def is_wheel_platform_specific(pkg):
     if not candidates or has_build_fallback(pkg):
         return False
     return not any([is_universal_py3_wheel(c["filename"]) for c in candidates])
-
-def is_platform_specific(pkg):
-    """Whether a resolved package may be unavailable in some target environments.
-
-    Args:
-        pkg: A resolved package dict.
-
-    Returns:
-        True if the package may be unavailable on some target platform.
-    """
-    if pkg.get("availability_markers"):
-        return True
-    return is_wheel_platform_specific(pkg)
 
 TRUE_FLAG_VALUES = ("True", "true", "1")
 _FALSE_FLAG_VALUES = ("False", "false", "0")

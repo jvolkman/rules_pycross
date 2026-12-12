@@ -54,6 +54,9 @@ load("//pycross/private/thin_repo:markers.bzl", "render_member_markers_build")
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:modules_mapping_deps.bzl", "modules_mapping_deps")
 
+# buildifier: disable=bzl-visibility
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
+
 def _wheel(filename, key):
     return {"filename": filename, "file_reference": {"key": key}}
 
@@ -372,7 +375,6 @@ def _test_member_markers_and_version_free_slim_impl(env, target):
             "leaf@{}".format(ver): {
                 "wheel_candidates": [_wheel("leaf-{}-py3-none-any.whl".format(ver), "k_leaf")],
                 "sdist_file": {"key": "s_leaf"},
-                "availability_markers": ["sys_platform == 'linux'"],
             },
             "trans@{}".format(ver): {
                 "wheel_candidates": [_wheel("trans-{}-py3-none-any.whl".format(ver), "k_trans")],
@@ -382,10 +384,9 @@ def _test_member_markers_and_version_free_slim_impl(env, target):
             pkgs["new-trans@9.9.9"] = {"wheel_candidates": [_wheel("new_trans-9.9.9-py3-none-any.whl", "k_nt")]}
         return {
             "packages": pkgs,
-            "pins": {"app": "app@1.0.0", "leaf": "leaf@{}".format(ver)},
-            "resolution_marker_exprs": {
-                "res_deadbeef": "sys_platform == 'linux'",
-                "extra_app_gpu_res_deadbeef": {"variant": "extra_app_gpu", "marker": "res_deadbeef"},
+            "pins": {
+                "app": "app@1.0.0",
+                "leaf": [{"variant": "extra_app_gpu", "marker": "sys_platform == 'linux'", "target": "leaf@{}".format(ver)}],
             },
         }
 
@@ -397,24 +398,25 @@ def _test_member_markers_and_version_free_slim_impl(env, target):
     slim_v1 = slim_member_lock(m_v1, m_v1["packages"], ws_overrides = ws_overrides, spoke_hook_subdirs = hook_subdirs)
     slim_v2 = slim_member_lock(m_v2, m_v2["packages"], ws_overrides = ws_overrides, spoke_hook_subdirs = hook_subdirs)
     env.expect.that_str(json.encode(slim_v1)).equals(json.encode(slim_v2))
-    env.expect.that_str(slim_v1["pins"]["leaf"]).equals("leaf")
+    env.expect.that_collection(slim_v1["pins"]["leaf"]).contains_exactly([
+        {"variant": "extra_app_gpu", "marker": "sys_platform == 'linux'", "target": "leaf"},
+    ])
     env.expect.that_bool("trans" in slim_v1["packages"]).equals(False)
     env.expect.that_collection(slim_v1["packages"]["leaf"]["hook_subdirs"]).contains_exactly(["_cargo"])
 
+    resolvers = {}
+    plan = compile_pin_plan(slim_v1["pins"]["leaf"], {"extra_app_gpu": ["extra_app_cpu_extra_app_gpu"]}, resolvers, needs_mm = True)
     markers_bzl = render_member_markers_build(
-        slim_v1["packages"],
-        {
-            "res_deadbeef": "sys_platform == 'linux'",
-            "extra_app_gpu_res_deadbeef": {"variant": "extra_app_gpu", "marker": "res_deadbeef"},
-        },
+        resolvers,
         "ws__state",
         has_variants = True,
     )
-    env.expect.that_str(markers_bzl).contains('name = "_res_eval_res_deadbeef",')
-    env.expect.that_str(markers_bzl).contains('name = "is_res_deadbeef",')
-    env.expect.that_str(markers_bzl).contains('"@ws__state//:is_extra_app_gpu",')
-    env.expect.that_str(markers_bzl).contains('":is_res_deadbeef",')
-    env.expect.that_str(markers_bzl).contains('name = "{}_match",'.format(marker_evaluator_name("sys_platform == 'linux'")))
+    env.expect.that_str(markers_bzl).contains("pycross_pin_resolver(")
+    env.expect.that_str(markers_bzl).contains('name = "{}",'.format(plan.resolver))
+    env.expect.that_str(markers_bzl).contains('variants = ["@ws__state//:_variant_state"],')
+    env.expect.that_str(markers_bzl).contains('name = "{}_0",'.format(plan.resolver))
+    env.expect.that_str(markers_bzl).contains('name = "{}_nv_0",'.format(plan.resolver))
+    env.expect.that_str(markers_bzl).contains('name = "{}_mm_0",'.format(plan.resolver))
 
 def _test_member_markers_and_version_free_slim(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -488,7 +490,10 @@ def _test_review_edge_cases_impl(env, target):
     # 3. slot_key_id and modules_mapping_deps keep foo@s0 and foo-s0 distinct in //__maybe:.
     env.expect.that_bool(slot_key_id("foo@s0") != slot_key_id("foo-s0")).equals(True)
     mm = modules_mapping_deps(
-        {"foo": {"": "foo@s0"}, "foo_s0": {"": "foo-s0"}},
+        {
+            "foo": compile_pin_plan("foo@s0", {}, {}),
+            "foo_s0": compile_pin_plan("foo-s0", {}, {}),
+        },
         {
             "foo@s0": {"wheel_platform_specific": True},
             "foo-s0": {"wheel_platform_specific": True},
@@ -724,7 +729,7 @@ def _test_slim_member_lock_env_packages_impl(env, target):
     })
 
     # _markers/BUILD.bazel includes evaluators for env_packages markers.
-    markers = render_member_markers_build(slim1["packages"], {}, "ws__state", env_packages = slim1["env_packages"])
+    markers = render_member_markers_build({}, "ws__state", env_packages = slim1["env_packages"])
     env.expect.that_str(markers).contains(marker_evaluator_name('sys_platform == "win32"'))
     env.expect.that_str(markers).contains(marker_evaluator_name('python_version < "3.10"'))
 

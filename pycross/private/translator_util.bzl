@@ -7,6 +7,7 @@ testonly classification, and raw lock serialization.
 
 load("@bazel_skylib//lib:paths.bzl", "paths")
 load("@pypackaging.bzl", "pypackaging")
+load(":util.bzl", "normalize_pin_rules")
 
 def is_external_member_path(path):
     """Return True if a member path escapes the lock directory or is absolute.
@@ -251,21 +252,17 @@ def format_raw_lock(
         pins,
         testonly_pins = None,
         variants = None,
-        resolution_marker_exprs = None,
-        root_dependency_markers = None,
-        fork_constraints = None,
+        fork_markers = None,
         env_packages = None):
     """Serialize translated lock data into the canonical `raw_lock.json` dict.
 
     Args:
         packages: Dict mapping package key -> raw package dict.
-        pins: Dict mapping pin name -> pkg_key string or `{constraint: pkg_key}`.
+        pins: Dict mapping pin name -> pkg_key string or list of rule dicts.
         testonly_pins: Optional list of testonly pin names.
         variants: Optional list of variant set dicts.
-        resolution_marker_exprs: Optional dict of constraint name -> marker expression or compound dict.
-        root_dependency_markers: Optional dict of pin name -> marker list (or `None`, omitted).
-        fork_constraints: Optional dict mapping base package key (`name@version[~tag]`)
-            -> resolution-marker constraint name for transitive fork pin synthesis.
+        fork_markers: Optional dict mapping base package key (`name@version[~tag]`)
+            -> PEP 508 marker expression for transitive fork pin synthesis.
         env_packages: Optional dict mapping package key -> PEP 508 environment marker
             for flat-environment (graphless) locks bundled via a repo-local `//:_env` target.
 
@@ -274,8 +271,8 @@ def format_raw_lock(
     """
     simplified_pins = {}
     for name, pin in pins.items():
-        if type(pin) == "dict" and sorted(pin.keys()) == [""]:
-            simplified_pins[name] = pin[""]
+        if type(pin) == "list":
+            simplified_pins[name] = normalize_pin_rules(pin)
         else:
             simplified_pins[name] = pin
 
@@ -286,18 +283,8 @@ def format_raw_lock(
     }
     if variants:
         result["variants"] = variants
-    if resolution_marker_exprs:
-        result["resolution_marker_exprs"] = resolution_marker_exprs
-    if fork_constraints:
-        result["fork_constraints"] = fork_constraints
+    if fork_markers:
+        result["fork_markers"] = fork_markers
     if env_packages:
         result["env_packages"] = env_packages
-
-    filtered_markers = {
-        name: markers
-        for name, markers in (root_dependency_markers or {}).items()
-        if markers != None
-    }
-    if filtered_markers:
-        result["root_dependency_markers"] = filtered_markers
     return result

@@ -1,6 +1,12 @@
 """Shared constants and small helpers for thin package repo generation."""
 
-load("//pycross/private:util.bzl", "base_package_key", "is_platform_specific", "parse_package_key")
+load(
+    "//pycross/private:util.bzl",
+    "base_package_key",
+    "is_wheel_platform_specific",
+    "normalize_pin_rules",
+    "parse_package_key",
+)
 
 NO_MATCH_ERROR_TARGET = "@rules_pycross//pycross/private:no_match_error"
 
@@ -11,73 +17,75 @@ def safe_name(pin_name, name):
     """Avoid colliding a helper target name with the package's own pin name."""
     return name + "_" if pin_name == name else name
 
-def is_key_platform_specific(packages, pkg_key):
-    """Like is_platform_specific, but an extras key also inherits its base package's availability.
+def is_key_wheel_platform_specific(packages, pkg_key):
+    """Return whether a slot key or its base package has platform-specific wheels.
 
     Args:
-        packages: Lock packages dict keyed by package key.
-        pkg_key: Package key to check.
+        packages: Slimmed member packages dict keyed by slot key.
+        pkg_key: Slot key to inspect (may include an extra).
 
     Returns:
-        True if the package (or its base package for an extras key) is platform-specific.
+        True when the package (or its base package for an extra) has
+        platform-specific wheels without a universal wheel, sdist, or custom
+        build target.
     """
-    if is_platform_specific(packages.get(pkg_key, {})):
+    if is_wheel_platform_specific(packages.get(pkg_key, {})):
         return True
     parts = parse_package_key(pkg_key)
     if parts.extra:
-        return is_platform_specific(packages.get(base_package_key(pkg_key), {}))
+        return is_wheel_platform_specific(packages.get(base_package_key(pkg_key), {}))
     return False
 
-def effective_base_target_dict(group, resolution_marker_exprs = None, variant_constraints = None):
-    """Return constraint -> base lock key for a grouped pin, including constraints only present on extras.
+def effective_base_pin(group):
+    """Return the effective base pin value for a grouped pin.
 
-    Skips injecting extra constraints already subsumed by an existing base
-    constraint for the same base package key (an unconditional `""` default,
-    a parent `variant` or `marker` of a compound resolution marker, or a
-    non-variant base constraint when the extra constraint is variant-gated),
-    avoiding ambiguous `select()` matches and spurious `_unselected_` checks.
+    Merges `group["base_target"]` with any rules lifted from `group["extras"]`
+    so each extra target maps to its base slot key. An extra's fallback or
+    unconditional rule never overrides an existing base fallback or unconditional
+    rule.
 
     Args:
-        group: Grouped pin dict with `base_target` and `extras`.
-        resolution_marker_exprs: Optional lock `resolution_marker_exprs` dict.
-        variant_constraints: Optional set/dict of variant-gated constraint names
-            (e.g. `no_variant_fallbacks.sets`).
+        group: Dict with `base_target` (string, rule list, or None) and `extras`
+            (dict mapping extra name to pin value).
 
     Returns:
-        Constraint-to-package-key dict, or None if neither base nor extras are present.
+        A bare slot key string, a normalized list of rule dicts, or None if no
+        rules exist.
     """
-    base_target_dict = group["base_target"]
+    base_pin = group["base_target"]
     extras = group["extras"]
     if not extras:
-        return base_target_dict
+        return base_pin
 
-    derived = dict(base_target_dict) if base_target_dict else {}
-    default_base = base_target_dict.get("") if base_target_dict else None
-    if default_base == None:
-        for _extra_name, extra_target_dict in sorted(extras.items()):
-            if "" in extra_target_dict:
-                default_base = base_package_key(extra_target_dict[""])
-                derived.setdefault("", default_base)
-                break
+    rules = []
+    has_uncond_base = False
+    has_fallback = False
+    if base_pin != None:
+        base_rules = [{"target": base_pin}] if type(base_pin) == "string" else base_pin
+        for r in base_rules:
+            rules.append(r)
+            if not r.get("variant") and not r.get("marker"):
+                if r.get("fallback"):
+                    has_fallback = True
+                else:
+                    has_uncond_base = True
 
-    res_exprs = resolution_marker_exprs or {}
-    non_variant_bases = {}
-    if base_target_dict and variant_constraints != None:
-        for base_c, base_k in base_target_dict.items():
-            if base_c not in variant_constraints:
-                non_variant_bases[base_k] = True
-
-    for _extra_name, extra_target_dict in sorted(extras.items()):
-        for constraint, extra_target in sorted(extra_target_dict.items()):
-            base_key = base_package_key(extra_target)
-            if default_base != None and base_key == default_base:
+    for _extra_name, extra_pin in sorted(extras.items()):
+        extra_rules = [{"target": extra_pin}] if type(extra_pin) == "string" else extra_pin
+        for r in extra_rules:
+            is_fb = bool(r.get("fallback"))
+            is_uncond_fb = is_fb and not r.get("variant") and not r.get("marker")
+            is_uncond = not r.get("variant") and not r.get("marker") and not is_fb
+            if is_uncond_fb and (has_fallback or has_uncond_base):
                 continue
-            if base_target_dict:
-                expr = res_exprs.get(constraint)
-                if type(expr) == "dict":
-                    if base_target_dict.get(expr.get("marker")) == base_key or base_target_dict.get(expr.get("variant")) == base_key:
-                        continue
-                if variant_constraints != None and constraint in variant_constraints and base_key in non_variant_bases:
-                    continue
-            derived.setdefault(constraint, base_key)
-    return derived
+            if is_uncond and has_uncond_base:
+                continue
+            lifted = dict(r)
+            lifted["target"] = base_package_key(r["target"])
+            rules.append(lifted)
+            if is_uncond_fb:
+                has_fallback = True
+            elif is_uncond:
+                has_uncond_base = True
+
+    return normalize_pin_rules(rules) if rules else None

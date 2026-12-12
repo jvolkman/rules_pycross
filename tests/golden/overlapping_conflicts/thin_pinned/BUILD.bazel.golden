@@ -1,5 +1,4 @@
 load("//:_transition.bzl", "pycross_transitioning_file_proxy")
-load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@rules_pycross//pycross/private:modules_mapping.bzl", "pycross_modules_mapping")
 load("@rules_python//python:defs.bzl", "py_library")
 package(default_visibility = ["//visibility:public"])
@@ -14,61 +13,28 @@ pycross_transitioning_file_proxy(
 
 exports_files(["requirements.bzl"])
 
-selects.config_setting_group(
-    name = "_mm_any_2fada4f4",
-    match_any = [
-        "//_variants:_unselected_all_1a2293e5",
-        "@golden_overlapping_conflicts__state//:is_extra_app_x",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-b",
-    ],
-)
-
-selects.config_setting_group(
-    name = "_mm_unselected_extra_app_x_res_py312",
-    match_all = [
-        "//_variants:_unselected_all_1a2293e5",
-        "//_markers:is_res_py312",
-    ],
-)
-
-selects.config_setting_group(
-    name = "_mm_any_893344ae",
-    match_any = [
-        "//_markers:is_extra_app_x_res_py312",
-        ":_mm_unselected_extra_app_x_res_py312",
-    ],
-)
-
-selects.config_setting_group(
-    name = "_mm_any_1ca705c7",
-    match_any = [
-        "@golden_overlapping_conflicts__state//:_unselected_extra_app_x_extra_app_y",
-        "@golden_overlapping_conflicts__state//:is_extra_app_y",
-    ],
-)
-
 pycross_modules_mapping(
     name = "_modules_mapping",
     deps = [
         "@golden_overlapping_conflicts__pkg_pytest//:_raw",
     ] + select({
-        ":_mm_any_1ca705c7": [
-            "@golden_overlapping_conflicts__pkg_typing_extensions//:_raw_s1",
+        "//_markers:_pin_5c5dbaba_mm_0": [
+            "@golden_overlapping_conflicts__pkg_iniconfig//:_raw_s0",
         ],
         "//conditions:default": [],
     }) + select({
-        ":_mm_any_2fada4f4": [
+        "//_markers:_pin_5c5dbaba_mm_1": [
             "@golden_overlapping_conflicts__pkg_iniconfig//:_raw_s1",
         ],
         "//conditions:default": [],
     }) + select({
-        ":_mm_any_893344ae": [
+        "//_markers:_pin_e64216fa_mm_0": [
             "@golden_overlapping_conflicts__pkg_typing_extensions//:_raw_s0",
         ],
         "//conditions:default": [],
     }) + select({
-        "@golden_overlapping_conflicts__state//:is_group_app_g-a": [
-            "@golden_overlapping_conflicts__pkg_iniconfig//:_raw_s0",
+        "//_markers:_pin_e64216fa_mm_1": [
+            "@golden_overlapping_conflicts__pkg_typing_extensions//:_raw_s1",
         ],
         "//conditions:default": [],
     }),

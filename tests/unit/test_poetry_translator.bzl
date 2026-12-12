@@ -5,10 +5,13 @@ load("@rules_testing//lib:truth.bzl", "matching")
 load("@rules_testing//lib:util.bzl", "util")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:pin_resolver.bzl", "resolve_pin_rules")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:poetry_lock_model.bzl", "translate_poetry")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:util.bzl", "resolution_marker_constraint_name")
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
 
 def _lock_model(
         projects = ["*"],
@@ -209,21 +212,18 @@ def _test_poetry_forks_impl(env, target):
     }
     result = translate_poetry(project, lock, _lock_model())
 
-    # Check resolution_marker_exprs
+    # Check pinned specs resolve cleanly per Python version via fork markers
     m_325 = 'python_version == "3.9"'
     m_353 = 'python_version >= "3.10"'
-    c_325 = resolution_marker_constraint_name(m_325)
-    c_353 = resolution_marker_constraint_name(m_353)
-    res_exprs = result.get("resolution_marker_exprs", {})
-    env.expect.that_bool(c_325 in res_exprs).equals(True)
-    env.expect.that_bool(c_353 in res_exprs).equals(True)
-    env.expect.that_str(res_exprs[c_325]).equals(m_325)
-    env.expect.that_str(res_exprs[c_353]).equals(m_353)
-
-    # Check pinned specs resolved conditionally
-    pins = result["pins"]["greenlet"]
-    env.expect.that_str(pins[c_325]).equals("greenlet@3.2.5")
-    env.expect.that_str(pins[c_353]).equals("greenlet@3.5.3")
+    env.expect.that_dict(result["fork_markers"]).contains_exactly({
+        "greenlet@3.2.5": m_325,
+        "greenlet@3.5.3": m_353,
+    })
+    resolvers = {}
+    plan = compile_pin_plan(result["pins"]["greenlet"], {}, resolvers)
+    spec = resolvers[plan.resolver]
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, [], "", {"python_version": "3.9"}).value)]).equals("greenlet@3.2.5")
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, [], "", {"python_version": "3.10"}).value)]).equals("greenlet@3.5.3")
 
 def _test_poetry_forks(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -336,9 +336,10 @@ def _test_poetry_issue_34_impl(env, target):
     env.expect.that_collection(result["packages"].keys()).contains_exactly(["torch@1.12.1", "torch@1.12.1+cpu"])
 
     # Verify forks are detected
-    res_exprs = result.get("resolution_marker_exprs", {})
-    env.expect.that_bool(resolution_marker_constraint_name('platform_machine == "aarch64"') in res_exprs).equals(True)
-    env.expect.that_bool(resolution_marker_constraint_name('platform_machine == "x86_64"') in res_exprs).equals(True)
+    env.expect.that_dict(result["fork_markers"]).contains_exactly({
+        "torch@1.12.1": 'platform_machine == "aarch64"',
+        "torch@1.12.1+cpu": 'platform_machine == "x86_64"',
+    })
 
 def _test_poetry_issue_34(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -535,12 +536,13 @@ def _test_poetry_root_dependency_markers_impl(env, target):
     }
     result = translate_poetry(project, lock, _lock_model())
 
-    markers = result["root_dependency_markers"]
-    env.expect.that_collection(markers.keys()).contains("foo")
-    env.expect.that_collection(markers.keys()).contains("bar")
-    env.expect.that_collection(markers.keys()).contains_none_of(["baz"])
-    env.expect.that_str(markers["foo"][0]).equals("sys_platform == 'linux'")
-    env.expect.that_str(markers["bar"][0]).equals('sys_platform == "darwin"')
+    env.expect.that_collection(result["pins"]["foo"]).contains_exactly([
+        {"marker": "sys_platform == 'linux'", "target": "foo@1.0"},
+    ])
+    env.expect.that_collection(result["pins"]["bar"]).contains_exactly([
+        {"marker": 'sys_platform == "darwin"', "target": "bar@2.0"},
+    ])
+    env.expect.that_str(result["pins"]["baz"]).equals("baz@3.0")
 
 def _test_poetry_root_dependency_markers(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -610,10 +612,14 @@ def _test_poetry_tool_dependency_extras_and_python_impl(env, target):
     result = translate_poetry(project, lock, _lock_model())
 
     env.expect.that_str(result["pins"]["requests[socks]"]).equals("requests[socks]@2.32.3")
-    markers = result["root_dependency_markers"]
-    env.expect.that_collection(markers["foo"]).contains_exactly(['python_version < "3.9"'])
-    env.expect.that_collection(markers["bar"]).contains_exactly([
-        '(sys_platform == \'linux\') and (python_full_version >= "3.8.1" and python_full_version < "4.0.0")',
+    env.expect.that_collection(result["pins"]["foo"]).contains_exactly([
+        {"marker": 'python_version < "3.9"', "target": "foo@1.0"},
+    ])
+    env.expect.that_collection(result["pins"]["bar"]).contains_exactly([
+        {
+            "marker": '(sys_platform == \'linux\') and (python_full_version >= "3.8.1" and python_full_version < "4.0.0")',
+            "target": "bar@1.0",
+        },
     ])
 
 def _test_poetry_tool_dependency_extras_and_python(name):
@@ -727,7 +733,9 @@ def _test_poetry_transitive_include_group_and_extras_impl(env, target):
     # Default only: foo keeps its root marker despite tool.poetry.dependencies enrichment, and optional psycopg2 is omitted.
     default_res = translate_poetry(project, lock, _lock_model(dependency_groups = ["default"]))
     env.expect.that_collection(default_res["pins"].keys()).contains_exactly(["foo"])
-    env.expect.that_collection(default_res["root_dependency_markers"]["foo"]).contains_exactly(['sys_platform == "linux"'])
+    env.expect.that_collection(default_res["pins"]["foo"]).contains_exactly([
+        {"marker": 'sys_platform == "linux"', "target": "foo@1.0.0"},
+    ])
 
     # With optional:db and group:all: psycopg2 and transitively included ruff are pinned.
     full_res = translate_poetry(project, lock, _lock_model(dependency_groups = ["default", "optional:db", "group:all"]))

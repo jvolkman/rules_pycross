@@ -13,25 +13,8 @@ selects.config_setting_group(
 )
 
 selects.config_setting_group(
-    name = "_unselected_all_1a2293e5",
-    match_all = [
-        "@golden_overlapping_conflicts__state//:_unselected_extra_app_x_extra_app_y",
-        "@golden_overlapping_conflicts__state//:_unselected_extra_app_x_group_app_g-a",
-    ],
-)
-
-selects.config_setting_group(
     name = "_unselected_all_5283449",
     match_all = [
-        "@golden_overlapping_conflicts__state//:_unselected_extra_app_x_group_app_g-a",
-        "@golden_overlapping_conflicts__state//:_unselected_group_app_g-a_group_app_g-b",
-    ],
-)
-
-selects.config_setting_group(
-    name = "_unselected_all_840c96e5",
-    match_all = [
-        "@golden_overlapping_conflicts__state//:_unselected_extra_app_x_extra_app_y",
         "@golden_overlapping_conflicts__state//:_unselected_extra_app_x_group_app_g-a",
         "@golden_overlapping_conflicts__state//:_unselected_group_app_g-a_group_app_g-b",
     ],

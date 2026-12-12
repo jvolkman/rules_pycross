@@ -1,24 +1,25 @@
 """Member-local `_markers/BUILD.bazel` generation for thin package repos.
 
-Renders PEP 508 evaluators and `config_setting` targets for this member's own
-`availability_markers` and member-referenced `resolution_marker_exprs`,
-referencing `@<ws>__state//:_variant_state` and `@<ws>__state//:is_<variant>`
-when conflict variants are active. Keeping these evaluators local to each thin
-repo ensures `@<ws>__state` stays invariant when a member changes its root
-markers or forks.
+Renders deduplicated `pycross_pin_resolver` targets (plus `pycross_pin_mm_slot`
+projections for variant-bearing pins used in `modules_mapping`) and
+`pycross_pep508_evaluator` targets for flat-environment (`env_packages`) locks.
+Keeping these resolvers local to each thin repo ensures `@<ws>__state` stays
+invariant when a member changes its root markers or forks.
 """
 
-load("//pycross/private:build_text.bzl", "config_setting_group", "flag_setting")
+load("//pycross/private:build_text.bzl", "flag_setting")
 load(
     "//pycross/private:lock_contract.bzl",
-    "constraint_setting_name",
     "marker_match_target_name",
-    "state_constraint_label",
+    "pin_mm_slot_eval_name",
+    "pin_mm_slot_setting_name",
+    "pin_no_variant_setting_name",
+    "pin_slot_setting_name",
     "state_variant_state_label",
 )
 load("//pycross/private:util.bzl", "marker_evaluator_name")
 
-def _render_evaluator(lines, eval_name, expr, setting_name, variant_state_lbl):
+def _render_pep508_evaluator(lines, eval_name, expr, setting_name, variant_state_lbl):
     lines.extend([
         "pycross_pep508_evaluator(",
         "    name = {},".format(json.encode(eval_name)),
@@ -29,41 +30,84 @@ def _render_evaluator(lines, eval_name, expr, setting_name, variant_state_lbl):
     lines.extend([")", ""])
     lines.extend(flag_setting(setting_name, ":" + eval_name, "true"))
 
-def render_member_markers_build(packages, resolution_marker_exprs, state_repo, has_variants = False, env_packages = None):
+def _render_pin_resolver(lines, spec, variant_state_lbl):
+    name = spec.name
+    lines.extend([
+        "pycross_pin_resolver(",
+        "    name = {},".format(json.encode(name)),
+        "    rules = [",
+    ])
+    for rule in spec.rules:
+        lines.append("        {},".format(json.encode(json.encode(rule))))
+    lines.append("    ],")
+    if spec.touched_sets:
+        lines.append("    touched_sets = [")
+        for s in spec.touched_sets:
+            lines.append("        {},".format(json.encode(s)))
+        lines.append("    ],")
+    if spec.fallback:
+        lines.append("    fallback = {},".format(json.encode(spec.fallback)))
+    if getattr(spec, "fallback_rules", ()):
+        lines.append("    fallback_rules = [")
+        for fb_rule in spec.fallback_rules:
+            lines.append("        {},".format(json.encode(json.encode(fb_rule))))
+        lines.append("    ],")
+    if variant_state_lbl and spec.uses_variants:
+        lines.append("    variants = [{}],".format(json.encode(variant_state_lbl)))
+    lines.extend([")", ""])
+
+    for idx in range(spec.num_slots):
+        lines.extend(flag_setting(pin_slot_setting_name(name, idx), ":" + name, str(idx)))
+
+    if not spec.fallback:
+        for set_idx, set_suffix in enumerate(spec.touched_sets):
+            lines.extend(flag_setting(
+                pin_no_variant_setting_name(name, set_idx),
+                ":" + name,
+                "_no_variant_" + set_suffix,
+            ))
+
+    if spec.needs_mm and spec.uses_variants:
+        for idx in range(spec.num_slots):
+            eval_name = pin_mm_slot_eval_name(name, idx)
+            lines.extend([
+                "pycross_pin_mm_slot(",
+                "    name = {},".format(json.encode(eval_name)),
+                "    resolver = {},".format(json.encode(":" + name)),
+                "    slot = {},".format(json.encode(str(idx))),
+                ")",
+                "",
+            ])
+            lines.extend(flag_setting(pin_mm_slot_setting_name(name, idx), ":" + eval_name, "true"))
+
+def render_member_markers_build(resolvers, state_repo, has_variants = False, env_packages = None):
     """Render `_markers/BUILD.bazel` for a thin package repo, or None if unused.
 
     Args:
-        packages: Slimmed member packages dict (may carry `availability_markers`).
-        resolution_marker_exprs: Member-filtered `resolution_marker_exprs` dict.
+        resolvers: Dict `{resolver_name: spec}` collected by `compile_pin_plan`.
         state_repo: Apparent name of the workspace's `@<ws>__state` repo.
         has_variants: Whether the workspace defines variant sets in `@<ws>__state`.
         env_packages: Optional `{slot_key: env_marker}` dict for flat-environment locks.
 
     Returns:
-        Generated `_markers/BUILD.bazel` string, or None if no evaluators are needed.
+        Generated `_markers/BUILD.bazel` string, or None if no resolvers or evaluators are needed.
     """
-    unique_avail = {}
-    for pkg in (packages or {}).values():
-        for m in pkg.get("availability_markers", []):
-            if m:
-                unique_avail[m] = True
+    unique_env = {}
     for m in (env_packages or {}).values():
         if m:
-            unique_avail[m] = True
+            unique_env[m] = True
 
-    res_exprs = resolution_marker_exprs or {}
-    if not unique_avail and not res_exprs:
+    resolvers = resolvers or {}
+    if not unique_env and not resolvers:
         return None
 
     variant_state_lbl = state_variant_state_label(state_repo) if has_variants else ""
-    needs_evaluator = False
-    needs_selects = False
+    needs_mm_slot = False
     body = []
 
-    for marker_str in sorted(unique_avail.keys()):
-        needs_evaluator = True
+    for marker_str in sorted(unique_env.keys()):
         eval_name = marker_evaluator_name(marker_str, "")
-        _render_evaluator(
+        _render_pep508_evaluator(
             body,
             eval_name,
             marker_str,
@@ -71,32 +115,18 @@ def render_member_markers_build(packages, resolution_marker_exprs, state_repo, h
             variant_state_lbl,
         )
 
-    for cname, entry in sorted(res_exprs.items()):
-        if type(entry) == "dict":
-            needs_selects = True
-            body.extend(config_setting_group(
-                constraint_setting_name(cname),
-                "match_all",
-                [
-                    state_constraint_label(state_repo, entry["variant"]),
-                    ":" + constraint_setting_name(entry["marker"]),
-                ],
-            ))
-        else:
-            needs_evaluator = True
-            _render_evaluator(
-                body,
-                "_res_eval_{}".format(cname),
-                entry,
-                constraint_setting_name(cname),
-                variant_state_lbl,
-            )
+    for resolver_name in sorted(resolvers.keys()):
+        spec = resolvers[resolver_name]
+        if spec.needs_mm and spec.uses_variants:
+            needs_mm_slot = True
+        _render_pin_resolver(body, spec, variant_state_lbl)
 
     header = []
-    if needs_selects:
-        header.append('load("@bazel_skylib//lib:selects.bzl", "selects")')
-    if needs_evaluator:
+    if unique_env:
         header.append('load("@rules_pycross//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")')
+    if resolvers:
+        syms = ['"pycross_pin_mm_slot"', '"pycross_pin_resolver"'] if needs_mm_slot else ['"pycross_pin_resolver"']
+        header.append('load("@rules_pycross//pycross/private:pin_resolver.bzl", {})'.format(", ".join(syms)))
     if header:
         header.append("")
     header.extend([

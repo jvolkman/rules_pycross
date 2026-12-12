@@ -27,6 +27,9 @@ load(
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:markers.bzl", "render_member_markers_build")
 
+# buildifier: disable=bzl-visibility
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
+
 def _render_spokes(lock, repo_map, workspace_name = "ws", has_variants = False, reset_conflict_sets = None):
     pkgs = lock.get("packages", {})
     slots = assign_fork_slots(pkgs)
@@ -462,31 +465,41 @@ def _test_build_mode_never_no_sdist_fallback(name):
 
 # buildifier: disable=unused-variable
 def _test_resolution_marker_member_rendering_impl(env, target):
-    """Verify member-local _markers/BUILD.bazel renders resolution_marker_exprs and compound groups."""
+    """Verify member-local _markers/BUILD.bazel renders deduplicated pycross_pin_resolver and slot settings."""
+    resolvers = {}
+    sets_by_qname = {"extra_science": ["extra_science_extra_other"]}
+    marker_plan = compile_pin_plan(
+        [
+            {"target": "numpy@s0", "marker": "sys_platform == 'linux'"},
+            {"target": "numpy@s1", "marker": "sys_platform == 'darwin'"},
+        ],
+        sets_by_qname,
+        resolvers,
+        needs_mm = True,
+    )
+    variant_plan = compile_pin_plan(
+        [
+            {"target": "torch@s0", "variant": "extra_science", "marker": "sys_platform == 'linux'"},
+        ],
+        sets_by_qname,
+        resolvers,
+        needs_mm = True,
+    )
     markers = render_member_markers_build(
-        {},
-        {
-            "res_aaaa1111": "sys_platform == 'linux'",
-            "res_bbbb2222": "sys_platform == 'darwin'",
-            "extra_science_res_aaaa1111": {
-                "variant": "extra_science",
-                "marker": "res_aaaa1111",
-            },
-        },
+        resolvers,
         "ws__state",
         has_variants = True,
     )
-    env.expect.that_str(markers).contains("pycross_pep508_evaluator(")
-    env.expect.that_str(markers).contains('name = "_res_eval_res_aaaa1111"')
-    env.expect.that_str(markers).contains('name = "_res_eval_res_bbbb2222"')
-    env.expect.that_str(markers).contains('name = "is_res_aaaa1111"')
-    env.expect.that_str(markers).contains('name = "is_res_bbbb2222"')
-    env.expect.that_str(markers).contains("selects.config_setting_group(")
-    env.expect.that_str(markers).contains('name = "is_extra_science_res_aaaa1111"')
-    env.expect.that_str(markers).contains("match_all")
-    env.expect.that_str(markers).contains('"@ws__state//:is_extra_science"')
-    env.expect.that_str(markers).contains('":is_res_aaaa1111"')
-    env.expect.that_str(markers).contains('load("@bazel_skylib//lib:selects.bzl"')
+    env.expect.that_str(markers).contains("pycross_pin_resolver(")
+    env.expect.that_str(markers).contains("pycross_pin_mm_slot(")
+    env.expect.that_str(markers).contains('name = "{}"'.format(marker_plan.resolver))
+    env.expect.that_str(markers).contains('name = "{}_0"'.format(marker_plan.resolver))
+    env.expect.that_str(markers).contains('name = "{}_1"'.format(marker_plan.resolver))
+    env.expect.that_str(markers).contains('name = "{}"'.format(variant_plan.resolver))
+    env.expect.that_str(markers).contains('name = "{}_nv_0"'.format(variant_plan.resolver))
+    env.expect.that_str(markers).contains('name = "{}_mm_0"'.format(variant_plan.resolver))
+    env.expect.that_str(markers).contains('variants = ["@ws__state//:_variant_state"]')
+    env.expect.that_bool("selects.config_setting_group(" in markers).equals(False)
 
 def _test_resolution_marker_member_rendering(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -550,7 +563,6 @@ def _test_conflict_state_rendering_impl(env, target):
         "cycle_groups": {"cycle_group_c1": ["cyca@1.0", "cycb@1.0", "cycc@1.0"]},
         "packages": {
             "cuda-toolkit@13.0.2": {
-                "availability_markers": [conflict_marker],
                 "wheel_candidates": [{"filename": "cuda_toolkit-13.0.2-py3-none-any.whl", "file_reference": {"key": "ct_whl"}}],
             },
             "cuda-toolkit[cudart]@13.0.2": {
@@ -578,10 +590,6 @@ def _test_conflict_state_rendering_impl(env, target):
                 "wheel_candidates": [{"filename": "cycc-1.0-py3-none-any.whl", "file_reference": {"key": "cc_whl"}}],
             },
         },
-        "resolution_marker_exprs": {
-            "res_fork_conflict": conflict_marker,
-            "res_fork_plain": plain_marker,
-        },
     }
     repo_map = {
         "ct_whl": "@repo//ct:wheel",
@@ -591,10 +599,21 @@ def _test_conflict_state_rendering_impl(env, target):
         "cb_whl": "@repo//cb:wheel",
         "cc_whl": "@repo//cc:wheel",
     }
+    resolvers = {}
+    compile_pin_plan(
+        [{"target": "pkg_conflict", "marker": conflict_marker}],
+        {},
+        resolvers,
+    )
+    compile_pin_plan(
+        [{"target": "pkg_plain", "marker": plain_marker}],
+        {},
+        resolvers,
+    )
     spokes_with = _render_spokes(lock, repo_map, has_variants = True)
     spokes_without = _render_spokes(lock, repo_map, has_variants = False)
-    markers_with = render_member_markers_build(lock["packages"], lock["resolution_marker_exprs"], "ws__state", has_variants = True)
-    markers_without = render_member_markers_build(lock["packages"], lock["resolution_marker_exprs"], "ws__state", has_variants = False)
+    markers_with = render_member_markers_build(resolvers, "ws__state", has_variants = True)
+    markers_without = render_member_markers_build(resolvers, "ws__state", has_variants = False)
 
     env.expect.that_int((spokes_without.all + markers_without).count('variants = ["@ws__state//:_variant_state"]')).equals(0)
 
@@ -605,9 +624,8 @@ def _test_conflict_state_rendering_impl(env, target):
     env.expect.that_int(spokes_with.spokes["cuda-toolkit"].count('variants = ["@ws__state//:_variant_state"]')).equals(1)
     env.expect.that_str(spokes_with.spokes["cyca"]).contains('variants = ["@ws__state//:_variant_state"]')
 
-    # Member _markers evaluators with variants: availability_markers conflict_marker (1) + res_fork_conflict (1),
-    # and NOT res_fork_plain.
-    env.expect.that_int(markers_with.count('variants = ["@ws__state//:_variant_state"]')).equals(2)
+    # Member _markers resolvers with variants: only the __variant_-bearing resolver (1), NOT the plain marker resolver.
+    env.expect.that_int(markers_with.count('variants = ["@ws__state//:_variant_state"]')).equals(1)
 
 def _test_conflict_state_rendering(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1336,7 +1354,6 @@ def _test_wheel_available_always_emitted_impl(env, target):
             },
             "withmarker@1.0": {
                 "wheel_candidates": [_whl("wm1", "withmarker-1.0-cp312-cp312-manylinux_2_17_x86_64.whl")],
-                "availability_markers": ["sys_platform == 'linux'"],
             },
         },
     }

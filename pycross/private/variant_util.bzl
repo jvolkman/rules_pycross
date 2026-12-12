@@ -51,21 +51,6 @@ def excluded_variant_items(conflict_sets, selected):
 
 _VARIANT_TOKEN_PREFIX = "-variant-"  # `__variant_<qname>` after PEP 685 normalization
 
-def marker_mentions_variant(marker, qname):
-    """Return True if `marker` contains a quoted `__variant_<qname>` token.
-
-    Args:
-        marker: PEP 508 marker string (may be `""`).
-        qname: Variant item qualified name.
-
-    Returns:
-        Bool indicating whether `'__variant_<qname>'` or `"__variant_<qname>"` appears in `marker`.
-    """
-    if not marker:
-        return False
-    tok = "__variant_{}".format(qname)
-    return "'{}'".format(tok) in marker or '"{}"'.format(tok) in marker
-
 def _extract_variant_token(item):
     """Return `(normalized_token, is_positive)` for an `extra ==/!= '__variant_...'` item, or None.
 
@@ -106,7 +91,7 @@ def variant_conflict_pairs(conflict_sets):
                     pairs[(a, b)] = True
     return pairs
 
-def _fold_variant_level(elements, true_tokens, false_tokens, conflict_pairs):
+def _fold_variant_level(elements, true_tokens, false_tokens, conflict_pairs, markers_env = None, open_token_sets = None):
     """Fold one parenthesized marker level into `"T"`, `"F"`, `"V"`, or `"N"`."""
     groups = [[]]
     for e in elements:
@@ -130,6 +115,11 @@ def _fold_variant_level(elements, true_tokens, false_tokens, conflict_pairs):
                 continue
             tok = _extract_variant_token(e)
             if not tok:
+                if markers_env != None:
+                    if not pypackaging.markers.evaluate([e], markers_env):
+                        result = "F"
+                        break
+                    continue
                 if result == "T":
                     result = "N"
                 continue
@@ -158,6 +148,11 @@ def _fold_variant_level(elements, true_tokens, false_tokens, conflict_pairs):
                         break
                 if result == "F":
                     break
+        if result != "F" and open_token_sets and negative:
+            for open_set in open_token_sets:
+                if open_set and all([t in negative for t in open_set]):
+                    result = "F"
+                    break
         results.append(result)
 
     if "T" in results:
@@ -167,7 +162,7 @@ def _fold_variant_level(elements, true_tokens, false_tokens, conflict_pairs):
         return "F"
     return "V" if "V" in kept else "N"
 
-def variant_active_tokens(active_qnames, conflict_sets = None):
+def variant_active_tokens(active_qnames, conflict_sets = None, excluded_qnames = ()):
     """Precompute active and excluded normalized variant tokens for `fold_variant_marker`.
 
     Args:
@@ -175,16 +170,21 @@ def variant_active_tokens(active_qnames, conflict_sets = None):
             simultaneously (empty strings are ignored).
         conflict_sets: Optional iterable of lists of variant qualified names
             used to derive rivals excluded by `active_qnames`.
+        excluded_qnames: Optional iterable (list or dict) of variant qualified
+            names known to be excluded in the current configuration.
 
     Returns:
         Struct with `true_tokens` (`{norm_token: True}`), `false_tokens`
         (`{norm_token: True}`), and `contradicted` (True when two active
-        variants conflict).
+        variants conflict or an active variant is excluded).
     """
     true_tokens = {}
     false_tokens = {}
     contradicted = False
     active = [q for q in active_qnames if q]
+    for q in excluded_qnames:
+        if q:
+            false_tokens[pypackaging.utils.canonicalize_name("__variant_" + q)] = True
     if active:
         for q in active:
             true_tokens[pypackaging.utils.canonicalize_name("__variant_" + q)] = True
@@ -206,12 +206,15 @@ def fold_variant_marker(
         active_qnames = (),
         conflict_sets = None,
         parse_cache = None,
-        active_tokens = None):
+        active_tokens = None,
+        markers_env = None,
+        open_token_sets = None):
     """Fold a PEP 508 marker over uv conflict variant tokens into `"T"`, `"F"`, `"V"`, or `"N"`.
 
     Evaluates `__variant_<qname>` comparisons under optional fixed variant
     selections (`active_qnames` and their rivals in `conflict_sets`) and folds
-    contradictions from `conflict_pairs`/`conflict_sets`.
+    contradictions from `conflict_pairs`/`conflict_sets`. When `markers_env` is
+    provided, non-variant marker comparisons are also evaluated concretely.
 
     Args:
         marker: PEP 508 marker string (with uv conflict tokens rewritten to
@@ -226,6 +229,10 @@ def fold_variant_marker(
         parse_cache: Optional dict memoizing `{marker: parsed_ast}` across calls
             to avoid repeated `pypackaging.markers.parse` calls.
         active_tokens: Optional precomputed struct from `variant_active_tokens`.
+        markers_env: Optional PEP 508 environment dict used to evaluate
+            non-variant leaves concretely during analysis-time satisfiability checks.
+        open_token_sets: Optional list of normalized token lists for still-open
+            conflict sets; negating every token in any open set folds to `"F"`.
 
     Returns:
         - `"T"` if always true under the given assumptions.
@@ -236,8 +243,20 @@ def fold_variant_marker(
     if not marker:
         return "T"
     marker_lower = marker.lower()
-    if "__variant_" not in marker_lower and _VARIANT_TOKEN_PREFIX not in marker_lower:
+    has_variant_tok = "__variant_" in marker_lower or _VARIANT_TOKEN_PREFIX in marker_lower
+    if not has_variant_tok and markers_env == None:
         return "N"
+
+    if parse_cache != None:
+        tree = parse_cache.get(marker)
+        if tree == None:
+            tree = pypackaging.markers.parse(marker)
+            parse_cache[marker] = tree
+    else:
+        tree = pypackaging.markers.parse(marker)
+
+    if not has_variant_tok:
+        return "T" if pypackaging.markers.evaluate(tree, markers_env) else "F"
 
     tokens = active_tokens if active_tokens != None else variant_active_tokens(active_qnames, conflict_sets)
     if tokens.contradicted:
@@ -247,13 +266,6 @@ def fold_variant_marker(
 
     pairs = conflict_pairs if conflict_pairs != None else variant_conflict_pairs(conflict_sets or [])
 
-    if parse_cache != None:
-        tree = parse_cache.get(marker)
-        if tree == None:
-            tree = pypackaging.markers.parse(marker)
-            parse_cache[marker] = tree
-    else:
-        tree = pypackaging.markers.parse(marker)
     stack = [[tree, 0, []]]
     for _ in range(2 * len(marker) + 1):
         frame = stack[-1]
@@ -272,7 +284,16 @@ def fold_variant_marker(
             # combine_markers) so variant tokens are checked together.
             stack[-1][2].extend(frame[2])
             continue
-        folded = _fold_variant_level(frame[2], true_tokens, false_tokens, pairs) if frame[2] else "T"
+        folded = (
+            _fold_variant_level(
+                frame[2],
+                true_tokens,
+                false_tokens,
+                pairs,
+                markers_env = markers_env,
+                open_token_sets = open_token_sets,
+            ) if frame[2] else "T"
+        )
         if not stack:
             return folded
         stack[-1][2].append(folded)

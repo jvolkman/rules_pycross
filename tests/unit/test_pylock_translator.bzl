@@ -7,10 +7,13 @@ load("@rules_testing//lib:util.bzl", "util")
 load("//pycross/private:lock_resolver.bzl", "resolve")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:pin_resolver.bzl", "resolve_pin_rules")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:pylock_lock_model.bzl", "translate_pylock")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:util.bzl", "resolution_marker_constraint_name")
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
 
 def _lock_model(
         projects = ["*"],
@@ -491,22 +494,17 @@ def _test_pylock_resolution_forks_impl(env, target):
     # Both versions should be present as separate packages
     env.expect.that_collection(result["packages"].keys()).contains_exactly(["greenlet@3.2.5", "greenlet@3.5.3"])
 
-    # Resolution marker expressions should be generated (with PDM selection markers stripped)
+    # Pinned specs should carry conditional fork markers (with PDM selection markers stripped)
     m_325 = 'python_version < "3.10" and python_version >= "3.9"'
     m_353 = 'python_version >= "3.10"'
-    c_325 = resolution_marker_constraint_name(m_325)
-    c_353 = resolution_marker_constraint_name(m_353)
-    res_exprs = result.get("resolution_marker_exprs", {})
-    env.expect.that_bool(c_325 in res_exprs).equals(True)
-    env.expect.that_bool(c_353 in res_exprs).equals(True)
-
-    env.expect.that_str(res_exprs[c_325]).equals(m_325)
-    env.expect.that_str(res_exprs[c_353]).equals(m_353)
-
-    # Pinned specs should be conditional
-    pins = result["pins"]["greenlet"]
-    env.expect.that_str(pins[c_325]).equals("greenlet@3.2.5")
-    env.expect.that_str(pins[c_353]).equals("greenlet@3.5.3")
+    env.expect.that_collection(result["pins"]["greenlet"]).contains_exactly([
+        {"marker": m_325, "target": "greenlet@3.2.5"},
+        {"marker": m_353, "target": "greenlet@3.5.3"},
+    ])
+    env.expect.that_dict(result["fork_markers"]).contains_exactly({
+        "greenlet@3.2.5": m_325,
+        "greenlet@3.5.3": m_353,
+    })
 
 def _test_pylock_resolution_forks(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -543,10 +541,10 @@ def _test_pylock_root_dependency_markers_impl(env, target):
     }
     result = translate_pylock(lock, project, _lock_model())
 
-    markers = result.get("root_dependency_markers", {})
-    env.expect.that_collection(markers.keys()).contains("foo")
-    env.expect.that_collection(markers.keys()).contains_none_of(["bar"])
-    env.expect.that_str(markers["foo"][0]).equals("sys_platform == \"linux\"")
+    env.expect.that_collection(result["pins"]["foo"]).contains_exactly([
+        {"marker": 'sys_platform == "linux"', "target": "foo@1.0"},
+    ])
+    env.expect.that_str(result["pins"]["bar"]).equals("bar@2.0")
 
 def _test_pylock_root_dependency_markers(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1040,26 +1038,21 @@ def _test_pylock_multiversion_fork_edges_and_unmarked_branch_impl(env, target):
     m_353 = 'python_version >= "3.10"'
     m_comp2 = 'sys_platform != "win32" or python_version >= "3.11"'
     m_compat1 = 'python_version ~= "3.10"'
-    c_325 = resolution_marker_constraint_name(m_325)
-    c_353 = resolution_marker_constraint_name(m_353)
-    c_comp2 = resolution_marker_constraint_name(m_comp2)
-    c_compat1 = resolution_marker_constraint_name(m_compat1)
-    res_exprs = result["resolution_marker_exprs"]
-    env.expect.that_str(res_exprs[c_325]).equals(m_325)
-    env.expect.that_str(res_exprs[c_353]).equals(m_353)
+    env.expect.that_str(result["fork_markers"]["greenlet@3.2.5"]).equals(m_325)
+    env.expect.that_str(result["fork_markers"]["greenlet@3.5.3"]).equals(m_353)
 
     # Compound `and` sibling synthesizes De Morgan complement on unmarked branch.
-    env.expect.that_str(res_exprs[c_comp2]).equals(m_comp2)
+    env.expect.that_str(result["fork_markers"]["compound-lib@2.0.0"]).equals(m_comp2)
 
     # Both base and base[extra] pins receive conditional fork entries.
-    env.expect.that_dict(result["pins"]["greenlet"]).contains_exactly({
-        c_325: "greenlet@3.2.5",
-        c_353: "greenlet@3.5.3",
-    })
-    env.expect.that_dict(result["pins"]["greenlet[extra1]"]).contains_exactly({
-        c_325: "greenlet[extra1]@3.2.5",
-        c_353: "greenlet[extra1]@3.5.3",
-    })
+    env.expect.that_collection(result["pins"]["greenlet"]).contains_exactly([
+        {"marker": m_325, "target": "greenlet@3.2.5"},
+        {"marker": m_353, "target": "greenlet@3.5.3"},
+    ])
+    env.expect.that_collection(result["pins"]["greenlet[extra1]"]).contains_exactly([
+        {"marker": m_325, "target": "greenlet[extra1]@3.2.5"},
+        {"marker": m_353, "target": "greenlet[extra1]@3.5.3"},
+    ])
 
     # app emits both forked greenlet edges gated by their markers, propagates the target package's
     # own marker onto explicit-version and single-version edges, and drops the pruned explicit
@@ -1073,11 +1066,11 @@ def _test_pylock_multiversion_fork_edges_and_unmarked_branch_impl(env, target):
         "pywin32@306": 'sys_platform == "win32"',
     })
 
-    # Non-invertible `~=` sibling keeps unmarked fallback under "".
-    env.expect.that_dict(result["pins"]["compat-lib"]).contains_exactly({
-        c_compat1: "compat-lib@1.0.0",
-        "": "compat-lib@2.0.0",
-    })
+    # Non-invertible `~=` sibling keeps unmarked fallback.
+    env.expect.that_collection(result["pins"]["compat-lib"]).contains_exactly([
+        {"fallback": True, "target": "compat-lib@2.0.0"},
+        {"marker": m_compat1, "target": "compat-lib@1.0.0"},
+    ])
 
     # Unreachable `not in` package did not trigger orphan hub linking.
     env.expect.that_collection(result["packages"].keys()).contains_none_of(["unrelated-negated@1.0.0"])
@@ -1144,12 +1137,14 @@ def _test_pylock_lock_declared_groups_impl(env, target):
         "virtualenv",
     ])
     env.expect.that_collection(dev_res["testonly_pins"]).contains_exactly(["atomicwrites", "pytest"])
-    env.expect.that_collection(dev_res["root_dependency_markers"]["atomicwrites"]).contains_exactly(['sys_platform == "win32"'])
-    env.expect.that_bool("distlib" in dev_res["root_dependency_markers"]).equals(False)
-    env.expect.that_bool("virtualenv" in dev_res["root_dependency_markers"]).equals(False)
-    env.expect.that_collection(dev_res["root_dependency_markers"]["greenlet"]).contains_exactly([
-        'python_version < "3.10"',
-        'python_version >= "3.10"',
+    env.expect.that_collection(dev_res["pins"]["atomicwrites"]).contains_exactly([
+        {"marker": 'sys_platform == "win32"', "target": "atomicwrites@1.4.1"},
+    ])
+    env.expect.that_str(dev_res["pins"]["distlib"]).equals("distlib@0.4.4")
+    env.expect.that_str(dev_res["pins"]["virtualenv"]).equals("virtualenv@21.0.0")
+    env.expect.that_collection(dev_res["pins"]["greenlet"]).contains_exactly([
+        {"marker": 'python_version < "3.10"', "target": "greenlet@3.2.5"},
+        {"marker": 'python_version >= "3.10"', "target": "greenlet@3.5.3"},
     ])
 
     # 3. group:* alone excludes default-only pytz and greenlet@3.2.5.
@@ -1202,6 +1197,66 @@ def _test_pylock_lock_declared_groups(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_pylock_lock_declared_groups_impl)
 
+# --- test_pylock_marked_root_unmarked_fork_fallback ---
+
+# buildifier: disable=unused-variable
+def _test_pylock_marked_root_unmarked_fork_fallback_impl(env, target):
+    """Marked root dep targeting an unmarked fork sibling alongside a non-invertible sibling uses fallback_rules."""
+    project = {
+        "project": {
+            "name": "my-project",
+            "dependencies": ['compat-lib; sys_platform == "linux"'],
+        },
+    }
+    lock = {
+        "lock-version": "1.0",
+        "packages": [
+            {
+                "name": "compat-lib",
+                "version": "1.0.0",
+                "marker": 'python_version ~= "3.10"',
+                "wheels": [_whl("compat_lib-1.0.0-py3-none-any.whl", "c1")],
+            },
+            {
+                "name": "compat-lib",
+                "version": "2.0.0",
+                "wheels": [_whl("compat_lib-2.0.0-py3-none-any.whl", "c2")],
+            },
+        ],
+    }
+    result = translate_pylock(lock, project, _lock_model())
+    rules = result["pins"]["compat-lib"]
+    env.expect.that_collection(rules).contains_exactly([
+        {"marker": '(sys_platform == "linux") and (python_version ~= "3.10")', "target": "compat-lib@1.0.0"},
+        {"fallback": True, "marker": 'sys_platform == "linux"', "target": "compat-lib@2.0.0"},
+    ])
+
+    resolvers = {}
+    plan = compile_pin_plan(rules, {}, resolvers)
+    spec = resolvers[plan.resolver]
+    slot_for = lambda env_dict: plan.slots[int(resolve_pin_rules(
+        spec.rules,
+        spec.touched_sets,
+        spec.fallback,
+        env_dict,
+        fallback_rules = spec.fallback_rules,
+    ).value)]
+
+    env.expect.that_str(slot_for({"sys_platform": "linux", "python_version": "3.10", "extra": ""})).equals("compat-lib@1.0.0")
+    env.expect.that_str(slot_for({"sys_platform": "linux", "python_version": "3.9", "extra": ""})).equals("compat-lib@2.0.0")
+    win_res = resolve_pin_rules(
+        spec.rules,
+        spec.touched_sets,
+        spec.fallback,
+        {"sys_platform": "win32", "python_version": "3.9", "extra": ""},
+        fallback_rules = spec.fallback_rules,
+    )
+    env.expect.that_str(win_res.value).equals("_unavailable")
+
+def _test_pylock_marked_root_unmarked_fork_fallback(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_pylock_marked_root_unmarked_fork_fallback_impl)
+
 # --- Test suite ---
 
 def pylock_translator_test_suite(name):
@@ -1235,5 +1290,6 @@ def pylock_translator_test_suite(name):
             _test_pylock_transitive_include_group_and_index,
             _test_pylock_multiversion_fork_edges_and_unmarked_branch,
             _test_pylock_lock_declared_groups,
+            _test_pylock_marked_root_unmarked_fork_fallback,
         ],
     )

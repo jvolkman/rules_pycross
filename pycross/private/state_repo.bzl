@@ -34,6 +34,7 @@ load(
     "has_resolved_sdist",
     "is_universal_py3_wheel",
     "is_wheel_platform_specific",
+    "normalize_pin_rules",
     "parse_package_key",
     "underscore_name",
 )
@@ -41,7 +42,6 @@ load(":variant_util.bzl", "variant_item_qname", "variant_set_suffix")
 
 def _merge_package_entries(entries):
     merged = dict(entries[0])
-    merged.pop("availability_markers", None)
 
     for pkg_data in entries[1:]:
         for field in ("site_paths", "bin_paths", "data_paths", "include_paths", "sdist_file", "sdist_wheel_mods"):
@@ -84,9 +84,9 @@ def _merge_package_entries(entries):
 def merge_workspace_locks(member_locks, skip_variant_members = None):
     """Merge per-member resolved locks into a single workspace lock payload.
 
-    `availability_markers` and `resolution_marker_exprs` stay strictly per-member
-    (rendered in each thin repo's `_markers/BUILD.bazel`) and are intentionally
-    excluded from the merged workspace lock.
+    Per-member pin rules stay strictly in each thin repo (rendered into its
+    local `_markers/BUILD.bazel`) and are intentionally excluded from the merged
+    workspace lock.
 
     Args:
         member_locks: Ordered list of `(member_name, lock_dict)` pairs or a dict
@@ -144,9 +144,7 @@ def merge_workspace_locks(member_locks, skip_variant_members = None):
     packages = {}
     for pkg_key, entries in all_pkg_keys.items():
         if len(entries) <= 1:
-            entry = dict(entries[0])
-            entry.pop("availability_markers", None)
-            packages[pkg_key] = entry
+            packages[pkg_key] = dict(entries[0])
         else:
             packages[pkg_key] = _merge_package_entries(entries)
 
@@ -220,10 +218,9 @@ def slim_member_lock(
     """Build the minimal, version-free per-member manifest needed by `thin_package_repo`.
 
     Rewrites every pin target key to a version-free `slot_key` (`foo`, `foo@s0`,
-    `foo[extra]@s1`), keeps only pinned keys and their base packages, filters
-    `resolution_marker_exprs` to member-referenced constraints, and precomputes
-    version-free `hook_subdirs` from workspace overrides so routine version bumps
-    leave the member repo's inputs byte-identical.
+    `foo[extra]@s1`), keeps only pinned keys and their base packages, and
+    precomputes version-free `hook_subdirs` from workspace overrides so routine
+    version bumps leave the member repo's inputs byte-identical.
 
     Args:
         member_lock: Resolved lock dict for one workspace member.
@@ -251,13 +248,15 @@ def slim_member_lock(
             kept_pkg_keys[base_package_key(pin_val)] = True
             pins[pin_name] = cycle_node_key(pin_val, slots.get(pin_val, ""))
         else:
-            mapped = {}
-            for cname in sorted(pin_val.keys()):
-                pkg_key = pin_val[cname]
+            mapped_rules = []
+            for rule in pin_val:
+                pkg_key = rule["target"]
                 kept_pkg_keys[pkg_key] = True
                 kept_pkg_keys[base_package_key(pkg_key)] = True
-                mapped[cname] = cycle_node_key(pkg_key, slots.get(pkg_key, ""))
-            pins[pin_name] = mapped
+                mapped = dict(rule)
+                mapped["target"] = cycle_node_key(pkg_key, slots.get(pkg_key, ""))
+                mapped_rules.append(mapped)
+            pins[pin_name] = normalize_pin_rules(mapped_rules)
 
     member_packages = member_lock.get("packages", {})
     slim_packages = {}
@@ -274,8 +273,6 @@ def slim_member_lock(
         has_sdist = has_resolved_sdist(merged_pkg, merged_repo_map)
         if has_sdist:
             slim_pkg["sdist_file"] = True
-        if member_pkg.get("availability_markers"):
-            slim_pkg["availability_markers"] = member_pkg["availability_markers"]
         if not parts.extra and has_sdist and ws_overrides and spoke_hook_subdirs:
             pkg_name = pypackaging.utils.canonicalize_name(parts.name)
             matched_backends = merge_backend_overrides(ws_overrides, pkg_name, parts.version)
@@ -292,20 +289,6 @@ def slim_member_lock(
         "packages": slim_packages,
         "pins": pins,
     }
-    raw_res_exprs = member_lock.get("resolution_marker_exprs")
-    if raw_res_exprs:
-        referenced = {}
-        for pin_val in raw_pins.values():
-            if type(pin_val) != "dict":
-                continue
-            for cname in pin_val.keys():
-                if cname and cname in raw_res_exprs:
-                    referenced[cname] = True
-                    entry = raw_res_exprs[cname]
-                    if type(entry) == "dict" and entry.get("marker") in raw_res_exprs:
-                        referenced[entry["marker"]] = True
-        if referenced:
-            slim["resolution_marker_exprs"] = {c: raw_res_exprs[c] for c in sorted(referenced.keys())}
     for key in ("variants", "testonly_pins"):
         val = member_lock.get(key)
         if val:

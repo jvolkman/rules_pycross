@@ -15,6 +15,7 @@ load(":test_override_helpers.bzl", "override_helpers_test_suite")
 load(":test_parse_dependency_groups.bzl", "parse_dependency_groups_test_suite")
 load(":test_pdm_translator.bzl", "pdm_translator_test_suite")
 load(":test_pep508.bzl", "pep508_test_suite")
+load(":test_pin_resolver.bzl", "pin_resolver_test_suite")
 load(":test_poetry_translator.bzl", "poetry_translator_test_suite")
 load(":test_pylock_translator.bzl", "pylock_translator_test_suite")
 load(":test_pypi_file.bzl", "pypi_file_test_suite")
@@ -252,6 +253,8 @@ override_helpers_test_suite(name = "test_override_helpers")
 backends_test_suite(name = "test_backends")
 
 build_mode_test_suite(name = "test_build_mode")
+
+pin_resolver_test_suite(name = "test_pin_resolver")
 
 variant_resolver_test_suite(name = "test_variant_resolver")
 

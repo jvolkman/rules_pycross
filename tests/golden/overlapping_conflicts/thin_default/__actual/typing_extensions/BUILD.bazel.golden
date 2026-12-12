@@ -3,9 +3,10 @@ package(default_visibility = ["//typing_extensions:__pkg__"])
 alias(
     name = "pkg",
     actual = select({
-        "//_markers:is_extra_app_x_res_py312": "@golden_overlapping_conflicts__pkg_typing_extensions//:pkg_s0",
-        "@golden_overlapping_conflicts__state//:is_extra_app_y": "@golden_overlapping_conflicts__pkg_typing_extensions//:pkg_s1",
-        "//_variants:_unselected_all_1a2293e5": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_0": "@golden_overlapping_conflicts__pkg_typing_extensions//:pkg_s0",
+        "//_markers:_pin_e64216fa_1": "@golden_overlapping_conflicts__pkg_typing_extensions//:pkg_s1",
+        "//_markers:_pin_e64216fa_nv_0": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_nv_1": "//_variants:_no_variant_extra_app_x_group_app_g-a",
         "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
     }),
 )
@@ -13,9 +14,10 @@ alias(
 alias(
     name = "wheel",
     actual = select({
-        "//_markers:is_extra_app_x_res_py312": "@golden_overlapping_conflicts__pkg_typing_extensions//:wheel_s0",
-        "@golden_overlapping_conflicts__state//:is_extra_app_y": "@golden_overlapping_conflicts__pkg_typing_extensions//:wheel_s1",
-        "//_variants:_unselected_all_1a2293e5": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_0": "@golden_overlapping_conflicts__pkg_typing_extensions//:wheel_s0",
+        "//_markers:_pin_e64216fa_1": "@golden_overlapping_conflicts__pkg_typing_extensions//:wheel_s1",
+        "//_markers:_pin_e64216fa_nv_0": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_nv_1": "//_variants:_no_variant_extra_app_x_group_app_g-a",
         "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
     }),
 )
@@ -23,9 +25,10 @@ alias(
 alias(
     name = "dist_info",
     actual = select({
-        "//_markers:is_extra_app_x_res_py312": "@golden_overlapping_conflicts__pkg_typing_extensions//:dist_info_s0",
-        "@golden_overlapping_conflicts__state//:is_extra_app_y": "@golden_overlapping_conflicts__pkg_typing_extensions//:dist_info_s1",
-        "//_variants:_unselected_all_1a2293e5": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_0": "@golden_overlapping_conflicts__pkg_typing_extensions//:dist_info_s0",
+        "//_markers:_pin_e64216fa_1": "@golden_overlapping_conflicts__pkg_typing_extensions//:dist_info_s1",
+        "//_markers:_pin_e64216fa_nv_0": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_nv_1": "//_variants:_no_variant_extra_app_x_group_app_g-a",
         "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
     }),
 )
@@ -33,9 +36,10 @@ alias(
 alias(
     name = "maybe",
     actual = select({
-        "//_markers:is_extra_app_x_res_py312": "//__actual/typing_extensions:pkg",
-        "@golden_overlapping_conflicts__state//:is_extra_app_y": "//__actual/typing_extensions:pkg",
-        "//_variants:_unselected_all_1a2293e5": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_0": "//__actual/typing_extensions:pkg",
+        "//_markers:_pin_e64216fa_1": "//__actual/typing_extensions:pkg",
+        "//_markers:_pin_e64216fa_nv_0": "//_variants:_no_variant_extra_app_x_extra_app_y",
+        "//_markers:_pin_e64216fa_nv_1": "//_variants:_no_variant_extra_app_x_group_app_g-a",
         "//conditions:default": "//:_empty_library",
     }),
 )

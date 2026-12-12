@@ -3,10 +3,11 @@ package(default_visibility = ["//iniconfig:__pkg__"])
 alias(
     name = "pkg",
     actual = select({
-        "@golden_overlapping_conflicts__state//:is_extra_app_x": "@golden_overlapping_conflicts__pkg_iniconfig//:pkg_s1",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-a": "@golden_overlapping_conflicts__pkg_iniconfig//:pkg_s0",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-b": "@golden_overlapping_conflicts__pkg_iniconfig//:pkg_s1",
-        "//_variants:_unselected_all_840c96e5": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_0": "@golden_overlapping_conflicts__pkg_iniconfig//:pkg_s0",
+        "//_markers:_pin_5c5dbaba_1": "@golden_overlapping_conflicts__pkg_iniconfig//:pkg_s1",
+        "//_markers:_pin_5c5dbaba_nv_0": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_nv_1": "//_variants:_no_variant_group_app_g-a_group_app_g-b",
+        "//_markers:_pin_5c5dbaba_nv_2": "//_variants:_no_variant_extra_app_x_extra_app_y",
         "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
     }),
 )
@@ -14,10 +15,11 @@ alias(
 alias(
     name = "wheel",
     actual = select({
-        "@golden_overlapping_conflicts__state//:is_extra_app_x": "@golden_overlapping_conflicts__pkg_iniconfig//:wheel_s1",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-a": "@golden_overlapping_conflicts__pkg_iniconfig//:wheel_s0",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-b": "@golden_overlapping_conflicts__pkg_iniconfig//:wheel_s1",
-        "//_variants:_unselected_all_840c96e5": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_0": "@golden_overlapping_conflicts__pkg_iniconfig//:wheel_s0",
+        "//_markers:_pin_5c5dbaba_1": "@golden_overlapping_conflicts__pkg_iniconfig//:wheel_s1",
+        "//_markers:_pin_5c5dbaba_nv_0": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_nv_1": "//_variants:_no_variant_group_app_g-a_group_app_g-b",
+        "//_markers:_pin_5c5dbaba_nv_2": "//_variants:_no_variant_extra_app_x_extra_app_y",
         "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
     }),
 )
@@ -25,10 +27,11 @@ alias(
 alias(
     name = "dist_info",
     actual = select({
-        "@golden_overlapping_conflicts__state//:is_extra_app_x": "@golden_overlapping_conflicts__pkg_iniconfig//:dist_info_s1",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-a": "@golden_overlapping_conflicts__pkg_iniconfig//:dist_info_s0",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-b": "@golden_overlapping_conflicts__pkg_iniconfig//:dist_info_s1",
-        "//_variants:_unselected_all_840c96e5": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_0": "@golden_overlapping_conflicts__pkg_iniconfig//:dist_info_s0",
+        "//_markers:_pin_5c5dbaba_1": "@golden_overlapping_conflicts__pkg_iniconfig//:dist_info_s1",
+        "//_markers:_pin_5c5dbaba_nv_0": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_nv_1": "//_variants:_no_variant_group_app_g-a_group_app_g-b",
+        "//_markers:_pin_5c5dbaba_nv_2": "//_variants:_no_variant_extra_app_x_extra_app_y",
         "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
     }),
 )
@@ -36,10 +39,11 @@ alias(
 alias(
     name = "maybe",
     actual = select({
-        "@golden_overlapping_conflicts__state//:is_extra_app_x": "//__actual/iniconfig:pkg",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-a": "//__actual/iniconfig:pkg",
-        "@golden_overlapping_conflicts__state//:is_group_app_g-b": "//__actual/iniconfig:pkg",
-        "//_variants:_unselected_all_840c96e5": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_0": "//__actual/iniconfig:pkg",
+        "//_markers:_pin_5c5dbaba_1": "//__actual/iniconfig:pkg",
+        "//_markers:_pin_5c5dbaba_nv_0": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_5c5dbaba_nv_1": "//_variants:_no_variant_group_app_g-a_group_app_g-b",
+        "//_markers:_pin_5c5dbaba_nv_2": "//_variants:_no_variant_extra_app_x_extra_app_y",
         "//conditions:default": "//:_empty_library",
     }),
 )

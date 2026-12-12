@@ -4,7 +4,7 @@ This document describes the internal JSON format used by `rules_pycross` to repr
 
 ## Overview
 
-The raw lock model is a JSON object containing information about packages, pins (top-level dependencies), testonly pins, and optional resolution-marker expressions, root dependency markers, and variants.
+The raw lock model is a JSON object containing information about packages, pins (top-level dependencies), testonly pins, and optional fork markers, flat-environment packages, and variants.
 
 ## Top-Level Fields
 
@@ -12,8 +12,7 @@ The raw lock model is a JSON object containing information about packages, pins 
 - `pins`: (Object) A dictionary mapping canonical package names to Pin values.
 - `testonly_pins`: (Array of Strings) Sorted list of pin names that are exclusively reachable from testonly dependency groups.
 - `variants`: (Array of VariantSet Objects, Optional) A list of variant sets (used by UV).
-- `resolution_marker_exprs`: (Object, Optional) A dictionary mapping constraint names for resolution-marker forks (or UV conflict edge splits) to PEP 508 marker expression strings, or to compound `{"variant": ..., "marker": ...}` objects combining a UV variant constraint with a marker constraint.
-- `root_dependency_markers`: (Object, Optional) A dictionary mapping root pin names (including extras) to lists of PEP 508 environment marker strings under which root projects request them. Only pins that are exclusively requested under markers appear here.
+- `fork_markers`: (Object, Optional) A dictionary mapping forked base package keys (`name@version[~tag]`) to their PEP 508 resolution-marker expression strings, used by `lock_resolver` when synthesizing `include_transitive` pins.
 - `env_packages`: (Object, Optional) A dictionary mapping package keys to PEP 508 environment marker strings (`""` when unconditional) for flat-environment locks (such as graphless `pylock.toml` files or PDM orphan-fallback exports) that are bundled per repo in `//:_env`.
 
 ---
@@ -75,14 +74,14 @@ Top-level pins identify the root dependencies of the project.
 
 - For **unconditional** dependencies, the pin value is a simple string (the Package Key).
   - Example: `"requests": "requests@2.31.0"`
-- For **conditional/conflicting** dependencies (variants), the pin value is an Object mapping constraint names to Package Keys.
+- For **conditional/conflicting** dependencies (variants, marker gates, or forks), the pin value is a list of rule objects with `target` and optional `variant`, `marker`, and `fallback` fields.
   - Example:
 
     ```json
-    "torch": {
-      "extra_cpu": "torch@2.6.0",
-      "extra_cu124": "torch@2.7.0"
-    }
+    "torch": [
+      {"variant": "extra_app_cpu", "target": "torch@2.6.0"},
+      {"variant": "extra_app_cu124", "target": "torch@2.7.0"}
+    ]
     ```
 
 ---
