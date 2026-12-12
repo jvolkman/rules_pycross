@@ -17,7 +17,10 @@ load("//pycross/private:variant_resolver.bzl", "variant_state")
 # buildifier: disable=bzl-visibility
 load("//pycross/private:variant_util.bzl", "merge_variant_state")
 
-_ProbeInfo = provider(fields = ["value", "mm_0", "mm_1", "mm_2"])
+_ProbeInfo = provider(
+    doc = "Test probe provider capturing resolved slot and mm_slot states.",
+    fields = ["value", "mm_0", "mm_1", "mm_2"],
+)
 
 def _probe_impl(ctx):
     return [
