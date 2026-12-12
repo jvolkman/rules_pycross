@@ -12,8 +12,9 @@ pycross_target_platform(
 )
 
 # Compound config_settings for platform_machine values that differ by OS.
-# Python's platform.machine() returns "aarch64" on Linux but "arm64" on macOS
-# for the same @platforms//cpu:aarch64 constraint.
+# Python's platform.machine() returns "aarch64" on Linux, "arm64" on macOS, and
+# "ARM64" on Windows for @platforms//cpu:aarch64, and "AMD64" on Windows for
+# @platforms//cpu:x86_64.
 config_setting(
     name = "is_linux_aarch64",
     constraint_values = [
@@ -35,6 +36,14 @@ config_setting(
     constraint_values = [
         "@platforms//os:windows",
         "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "is_windows_x86_64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
     ],
 )
 

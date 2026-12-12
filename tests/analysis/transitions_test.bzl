@@ -426,6 +426,34 @@ def _test_transitions_resets_pep508_env_impl(env, target):
     # resets both --platforms and pep508_* settings to match the native host env.
     env.expect.that_dict(cross_exec).contains_exactly(info.native_markers)
 
+def _test_windows_x86_64_platform_machine(name):
+    native.platform(
+        name = name + "_win_x86_64",
+        constraint_values = [
+            "@platforms//os:windows",
+            "@platforms//cpu:x86_64",
+        ],
+    )
+    util.helper_target(_pep508_env_observer, name = name + "_observer")
+    util.helper_target(
+        _pep508_round_trip,
+        name = name + "_subject",
+        cross_dep = name + "_observer",
+        cross_platform = ":" + name + "_win_x86_64",
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_windows_x86_64_platform_machine_impl,
+    )
+
+def _test_windows_x86_64_platform_machine_impl(env, target):
+    cross_target = target[_Pep508RoundTripInfo].cross_pair.target_markers
+    env.expect.that_str(cross_target["sys_platform"]).equals("win32")
+    env.expect.that_str(cross_target["os_name"]).equals("nt")
+    env.expect.that_str(cross_target["platform_system"]).equals("Windows")
+    env.expect.that_str(cross_target["platform_machine"]).equals("AMD64")
+
 def transitions_test_suite(name):
     test_suite(
         name = name,
@@ -435,5 +463,6 @@ def transitions_test_suite(name):
             _test_transitions_cross_resets_cc_flags,
             _test_transitions_cross_matches_host_config,
             _test_transitions_resets_pep508_env,
+            _test_windows_x86_64_platform_machine,
         ],
     )

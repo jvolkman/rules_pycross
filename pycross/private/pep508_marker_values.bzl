@@ -51,21 +51,18 @@ PLATFORM_SYSTEM_VALUES = {
 }
 
 # Maps platform constraints to PEP 508 platform_machine values.
-# Synced with rules_python's pep508_env.bzl platform_machine_select_map,
-# with one important difference: aarch64 handling.
 #
-# Python's platform.machine() reports different values for aarch64 depending
-# on the OS: "aarch64" on Linux/Android, "arm64" on macOS/iOS, "ARM64" on
-# Windows. We use compound config_settings (OS + CPU) from
-# //pycross/private:BUILD.bazel to resolve the correct value.
-# rules_python maps aarch64 uniformly to "aarch64" regardless of OS.
-#
-# All other architectures have consistent names across OSes.
+# Python's platform.machine() differs by OS for both aarch64 and x86_64:
+#   - aarch64: "aarch64" on Linux, "arm64" on macOS, "ARM64" on Windows
+#   - x86_64:  "x86_64" on Linux/macOS, "AMD64" on Windows
+# We use compound config_settings (OS + CPU) from //pycross/private:BUILD.bazel
+# to resolve the exact CPython value.
 PLATFORM_MACHINE_VALUES = {
-    # OS-specific aarch64 handling (more correct than rules_python).
+    # OS-specific platform_machine values where Windows/macOS differ from Linux.
     "@rules_pycross//pycross/private:is_linux_aarch64": "aarch64",
     "@rules_pycross//pycross/private:is_macos_aarch64": "arm64",
     "@rules_pycross//pycross/private:is_windows_aarch64": "ARM64",
+    "@rules_pycross//pycross/private:is_windows_x86_64": "AMD64",
     # Fallback for other OSes on aarch64 (e.g., FreeBSD, Android, iOS).
     "@platforms//cpu:aarch64": "aarch64",
     # All other CPUs.
