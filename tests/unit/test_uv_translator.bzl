@@ -3449,6 +3449,81 @@ def _test_uv_third_party_depends_on_local_member(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_uv_third_party_depends_on_local_member_impl)
 
+# buildifier: disable=unused-variable
+def _test_uv_no_binary_and_no_build_impl(env, target):
+    """[tool.uv] no-binary / no-build settings populate default per-package build_mode."""
+    lock = _lock([
+        _pkg("app", "0.1.0", source = {"virtual": "."}, deps = [_dep("pysqlite3", "0.6.2"), _dep("pyyaml", "6.0.2")]),
+        dict(
+            _pkg(
+                "pysqlite3",
+                "0.6.2",
+                wheels = [_whl("pysqlite3-0.6.2-cp314-cp314-manylinux_2_28_x86_64.whl", "aa")],
+            ),
+            sdist = {"filename": "pysqlite3-0.6.2.tar.gz", "hash": "sha256:bb"},
+        ),
+        dict(
+            _pkg(
+                "pyyaml",
+                "6.0.2",
+                wheels = [_whl("PyYAML-6.0.2-cp314-cp314-manylinux_2_28_x86_64.whl", "cc")],
+            ),
+            sdist = {"filename": "pyyaml-6.0.2.tar.gz", "hash": "sha256:dd"},
+        ),
+    ])
+
+    # Package-scoped no-binary-package and no-build-package (normalized names).
+    proj = {
+        "project": {"name": "app"},
+        "tool": {"uv": {"no-binary-package": ["PySQLite3"], "no-build-package": ["PyYAML"]}},
+    }
+    res = translate_uv(proj, lock, _lock_model())
+    env.expect.that_str(res["packages"]["pysqlite3@0.6.2"].get("build_mode", "")).equals("always")
+    env.expect.that_str(res["packages"]["pyyaml@6.0.2"].get("build_mode", "")).equals("never")
+
+    # Workspace-wide no-binary = true applies to all non-local packages, and
+    # root_project_dict governs single-member repos.
+    root_no_bin = {"project": {"name": "root"}, "tool": {"uv": {"no-binary": True}}}
+    member_plain = {"project": {"name": "app"}}
+    res_all = translate_uv(member_plain, lock, _lock_model(projects = ["app"]), root_project_dict = root_no_bin)
+    env.expect.that_str(res_all["packages"]["pysqlite3@0.6.2"].get("build_mode", "")).equals("always")
+    env.expect.that_str(res_all["packages"]["pyyaml@6.0.2"].get("build_mode", "")).equals("always")
+
+    # Workspace-wide no-build = true applies to all non-local packages.
+    root_no_build = {"project": {"name": "app"}, "tool": {"uv": {"no-build": True}}}
+    res_no_build = translate_uv(root_no_build, lock, _lock_model())
+    env.expect.that_str(res_no_build["packages"]["pysqlite3@0.6.2"].get("build_mode", "")).equals("never")
+    env.expect.that_str(res_no_build["packages"]["pyyaml@6.0.2"].get("build_mode", "")).equals("never")
+
+def _test_uv_no_binary_and_no_build(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_uv_no_binary_and_no_build_impl)
+
+def _uv_conflicting_build_mode_fail_impl(_ctx):
+    lock = _lock([
+        _pkg("app", "0.1.0", source = {"virtual": "."}, deps = [_dep("foo", "1.0.0")]),
+        _pkg("foo", "1.0.0", wheels = [_whl("foo-1.0.0-py3-none-any.whl", "aa")]),
+    ])
+    proj = {
+        "project": {"name": "app"},
+        "tool": {"uv": {"no-binary-package": ["foo"], "no-build-package": ["Foo"]}},
+    }
+    translate_uv(proj, lock, _lock_model())
+    return []
+
+_uv_conflicting_build_mode_fail = rule(implementation = _uv_conflicting_build_mode_fail_impl)
+
+def _test_uv_conflicting_no_binary_and_no_build_fails(name):
+    util.helper_target(_uv_conflicting_build_mode_fail, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("has both no-binary and no-build enabled in [tool.uv]"),
+        ),
+    )
+
 # --- Test suite ---
 
 def uv_translator_test_suite(name):
@@ -3518,5 +3593,7 @@ def uv_translator_test_suite(name):
             _test_uv_workspace_cache_and_resolve_workspace_parity,
             _test_uv_local_member_extra_hoisting,
             _test_uv_third_party_depends_on_local_member,
+            _test_uv_no_binary_and_no_build,
+            _test_uv_conflicting_no_binary_and_no_build_fails,
         ],
     )

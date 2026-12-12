@@ -38,6 +38,7 @@ A Package object represents a specific version of a Python package and its depen
 - `files`: (Array of File Objects) List of files (wheels, sdists) available for this package.
 - `source_dir`: (String, Optional) Subdirectory within the source (e.g., for git dependencies).
 - `source`: (String, Optional) Human-readable source identifier (e.g., index or git URL) present on source-disambiguated (`~tag`) packages.
+- `build_mode`: (String, Optional) Default build mode derived from project configuration (e.g., `"always"` from `[tool.uv] no-binary` / `no-binary-package`, or `"never"` from `[tool.uv] no-build` / `no-build-package`); explicit `package(build_mode = ...)` annotations override it.
 
 ---
 

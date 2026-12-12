@@ -13,6 +13,46 @@ from typing import Iterable
 from typing import Optional
 
 _LINUX_PLAT_RE = re.compile(r"^(musllinux|manylinux)_(\d+)_(\d+)_\w+$")
+_PLATFORM_VERSION_RE = re.compile(r"^(musllinux|manylinux|macosx)_(\d+)_(\d+)_\w+$")
+
+
+def _max_platform_versions(tags: Iterable[str]) -> dict:
+    """Return the highest `(major, minor)` version seen per platform family."""
+    best = {}
+    for tag in tags:
+        platform = tag.rsplit("-", 1)[-1]
+        m = _PLATFORM_VERSION_RE.match(platform)
+        if not m:
+            continue
+        kind, version = m.group(1), (int(m.group(2)), int(m.group(3)))
+        if kind not in best or version > best[kind]:
+            best[kind] = version
+    return best
+
+
+def incompatibility_hint(output_tags: Iterable[str], expected_tags: Iterable[str]) -> Optional[str]:
+    """Return an actionable hint when a wheel's platform version exceeds the target environment."""
+    built = _max_platform_versions(output_tags)
+    expected = _max_platform_versions(expected_tags)
+
+    for kind, label, setting, toolchain_hint in (
+        ("manylinux", "glibc", "glibc_version", "Register a hermetic C/C++ toolchain targeting an older glibc, or "),
+        ("musllinux", "musl", "musl_version", "Register a hermetic C/C++ toolchain targeting an older musl, or "),
+        ("macosx", "macOS", "macos_version", ""),
+    ):
+        if kind not in built or kind not in expected:
+            continue
+        if built[kind] <= expected[kind]:
+            continue
+        built_ver = f"{built[kind][0]}.{built[kind][1]}"
+        expected_ver = f"{expected[kind][0]}.{expected[kind][1]}"
+        return (
+            f"Hint: The built wheel requires {label} {built_ver}, which is newer than the target "
+            f"environment's {label} {expected_ver}. {toolchain_hint}set "
+            f'pycross.configure_toolchains({setting} = "{built_ver}") or pass '
+            f"--@rules_pycross//pycross/settings:{setting}={built_ver}."
+        )
+    return None
 
 
 def auditwheel_plat_from_tags(compatibility_tags: Iterable[str]) -> Optional[str]:
@@ -160,6 +200,9 @@ def main() -> None:
                     f"Target environment expects one of: {sample or '<none>'}",
                     file=sys.stderr,
                 )
+                hint = incompatibility_hint(output_tags, expected_tags)
+                if hint:
+                    print(hint, file=sys.stderr)
                 sys.exit(1)
 
             print(f"Target compatibility check successful for: {output_wheel_file.name}")

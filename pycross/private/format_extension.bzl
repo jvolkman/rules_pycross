@@ -120,7 +120,8 @@ PACKAGE_ATTRS = dict(
             "`auto` (the default): use a matching wheel if there is one, otherwise build the sdist. " +
             "`always`: always build from source. " +
             "`never`: never build the sdist; fail if no wheel matches (a `build_target` is still used). " +
-            "Unset (`\"\"`) inherits from the `*` entry."
+            "Unset (`\"\"`) inherits from the `*` entry, then project defaults (such as `[tool.uv]` " +
+            "`no-binary` / `no-binary-package` / `no-build` / `no-build-package`), then `auto`."
         ),
         values = ["", "auto", "always", "never"],
         default = "",

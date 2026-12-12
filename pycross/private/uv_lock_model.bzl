@@ -8,7 +8,7 @@ Handles UV-specific features: workspace members, conflicts/variants,
 resolution markers, git sources, and editable packages.
 """
 
-load(":lock_common.bzl", "read_toml_cached")
+load(":lock_common.bzl", "read_toml_cached", "sibling_project_file")
 load(
     ":translator_graph.bzl",
     "build_lock_graph",
@@ -195,7 +195,49 @@ def _parse_sdist_file(sdist, source, package_name, package_version, registry):
         return _parse_file_info(sdist, package_name, package_version, registry)
     return None
 
-def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_identities):
+def _parse_uv_build_modes(project_dict):
+    """Parse `[tool.uv]` `no-binary` / `no-build` settings into a default build_mode policy."""
+    uv_cfg = project_dict.get("tool", {}).get("uv", {})
+    no_binary_all = uv_cfg.get("no-binary", False)
+    no_build_all = uv_cfg.get("no-build", False)
+    no_binary_list = uv_cfg.get("no-binary-package", [])
+    no_build_list = uv_cfg.get("no-build-package", [])
+
+    if type(no_binary_all) != "bool":
+        fail("[tool.uv] no-binary must be a boolean, got {}".format(repr(no_binary_all)))
+    if type(no_build_all) != "bool":
+        fail("[tool.uv] no-build must be a boolean, got {}".format(repr(no_build_all)))
+    if type(no_binary_list) != "list":
+        fail("[tool.uv] no-binary-package must be a list of package names, got {}".format(repr(no_binary_list)))
+    if type(no_build_list) != "list":
+        fail("[tool.uv] no-build-package must be a list of package names, got {}".format(repr(no_build_list)))
+    if no_binary_all and no_build_all:
+        fail("[tool.uv] cannot set both no-binary = true and no-build = true")
+
+    no_binary_pkgs = {canonicalize_name(p): True for p in no_binary_list}
+    no_build_pkgs = {canonicalize_name(p): True for p in no_build_list}
+    return struct(
+        no_binary_all = no_binary_all,
+        no_build_all = no_build_all,
+        no_binary_pkgs = no_binary_pkgs,
+        no_build_pkgs = no_build_pkgs,
+    )
+
+def _uv_package_build_mode(package_name, build_modes):
+    """Return the default `build_mode` (`""`, `"always"`, or `"never"`) for a package from `[tool.uv]`."""
+    if not build_modes:
+        return ""
+    no_binary = build_modes.no_binary_all or package_name in build_modes.no_binary_pkgs
+    no_build = build_modes.no_build_all or package_name in build_modes.no_build_pkgs
+    if no_binary and no_build:
+        fail("Package '{}' has both no-binary and no-build enabled in [tool.uv]".format(package_name))
+    if no_binary:
+        return "always"
+    if no_build:
+        return "never"
+    return ""
+
+def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_identities, build_modes = None):
     """Parse `uv.lock` `[[package]]` entries and scan `resolution-markers` forks in one pass."""
     packages = []
     fork_versions = {}  # {canonical_name: {(version, tag): [marker_expr, ...]}}
@@ -262,6 +304,10 @@ def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_ide
         }
         if source_dir:
             base_pkg["source_dir"] = source_dir
+        if not is_local:
+            pkg_build_mode = _uv_package_build_mode(package_name, build_modes)
+            if pkg_build_mode:
+                base_pkg["build_mode"] = pkg_build_mode
         packages.append(base_pkg)
 
         # Extra packages (UV's optional-dependencies within the lock package)
@@ -305,7 +351,7 @@ def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_ide
 
     return packages, fork_constraints, fork_constraints_by_key, resolution_marker_exprs
 
-def _build_uv_workspace_base(lock_dict):
+def _build_uv_workspace_base(lock_dict, root_project_dict = None):
     """Parse workspace-invariant UV lock structures and build the lock graph once."""
     lock_version = lock_dict.get("version", 0)
     if lock_version != 1:
@@ -316,6 +362,7 @@ def _build_uv_workspace_base(lock_dict):
     packages_list = lock_dict.get("package", distributions_list)
     uv_conflicts = lock_dict.get("conflicts", [])
 
+    build_modes = _parse_uv_build_modes(root_project_dict or {})
     base_conflicts = parse_uv_conflicts_base(uv_conflicts)
     source_tags, pkg_identities = _compute_source_tags(packages_list)
     packages, fork_constraints, fork_constraints_by_key, base_resolution_marker_exprs = _parse_lock_packages(
@@ -323,6 +370,7 @@ def _build_uv_workspace_base(lock_dict):
         base_conflicts.token_replacements,
         source_tags,
         pkg_identities,
+        build_modes = build_modes,
     )
     graph = build_lock_graph(
         packages,
@@ -387,7 +435,7 @@ def _find_target_projects(base_workspace_members, packages_by_canon_name, projec
 
     return workspace_members, target_projects
 
-def translate_uv(project_dict, lock_dict, lock_model, workspace_cache = None):
+def translate_uv(project_dict, lock_dict, lock_model, workspace_cache = None, root_project_dict = None):
     """Translates UV project and lock data to raw_lock_data dict.
 
     This is a pure function with no I/O, suitable for direct testing.
@@ -399,19 +447,23 @@ def translate_uv(project_dict, lock_dict, lock_model, workspace_cache = None):
         workspace_cache: Optional dict shared across repos in the same workspace
             to reuse parsed lock packages, conflict metadata, parsed marker ASTs,
             and the lock graph.
+        root_project_dict: Optional parsed workspace-root pyproject.toml as a dict
+            (used for workspace-wide `[tool.uv]` settings such as `no-binary` /
+            `no-build`); defaults to `project_dict`.
 
     Returns:
         A dict in raw_lock.json format.
     """
+    effective_root_project = root_project_dict if root_project_dict != None else project_dict
     if workspace_cache != None:
         base = workspace_cache.get("uv_base")
         if base == None:
-            base = _build_uv_workspace_base(lock_dict)
+            base = _build_uv_workspace_base(lock_dict, root_project_dict = effective_root_project)
             workspace_cache["uv_base"] = base
             workspace_cache["shared_packages"] = True
         marker_parse_cache = workspace_cache.setdefault("marker_parse_cache", {})
     else:
-        base = _build_uv_workspace_base(lock_dict)
+        base = _build_uv_workspace_base(lock_dict, root_project_dict = effective_root_project)
         marker_parse_cache = {}
 
     uv_default_groups = project_dict.get("tool", {}).get("uv", {}).get("default-groups", [])
@@ -614,4 +666,11 @@ def discover_uv_all_members(mctx, lock_file_label, toml_cache = None):
 def repo_create_uv_model(rctx, extra_project_files, lock_file, lock_model, toml_cache = None, workspace_cache = None):
     """Run the UV translator in pure Starlark."""
     project_dict, lock_dict = read_project_and_lock(rctx, extra_project_files, lock_file, lock_model, "uv.lock", toml_cache)
-    return translate_uv(project_dict, lock_dict, lock_model, workspace_cache = workspace_cache)
+    root_project_dict = read_toml_cached(rctx, sibling_project_file(lock_file), toml_cache) or project_dict
+    return translate_uv(
+        project_dict,
+        lock_dict,
+        lock_model,
+        workspace_cache = workspace_cache,
+        root_project_dict = root_project_dict,
+    )

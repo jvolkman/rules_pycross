@@ -217,6 +217,7 @@ def _apply_annotation(ann, pkg_index):
         ignore_dependencies = ignore_deps,
         extra_dependencies = extra_deps,
         passthrough = passthrough,
+        explicit_build_mode = ann.get("build_mode") or "",
     )
 
 def _collect_package_annotations(annotations_data, pkg_index):
@@ -372,7 +373,8 @@ def _create_package_resolver(pkg_key, pkg, ann, context):
             all_dependency_keys.append(dep_key)
 
     passthrough = ann.passthrough if ann else None
-    build_mode = passthrough["build_mode"] if passthrough else "auto"
+    explicit_build_mode = ann.explicit_build_mode if ann else ""
+    build_mode = explicit_build_mode or pkg.get("build_mode") or "auto"
     always_build = build_mode == "always"
     build_target = passthrough["build_target"] if passthrough else None
 
@@ -409,6 +411,7 @@ def _create_package_resolver(pkg_key, pkg, ann, context):
     }
     for field, (default, _) in PASSTHROUGH_PACKAGE_ATTRS.items():
         resolved_pkg[field] = passthrough[field] if passthrough else _default_value(default)
+    resolved_pkg["build_mode"] = build_mode
     if pkg.get("source_dir"):
         resolved_pkg["source_dir"] = pkg["source_dir"]
 

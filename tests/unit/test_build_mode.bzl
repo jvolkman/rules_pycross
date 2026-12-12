@@ -42,25 +42,28 @@ def _pkg_tag(**kwargs):
     fields.update(kwargs)
     return struct(**fields)
 
-def _resolve_with_tags(pkg_tag, wildcard_tag = None):
+def _resolve_with_tags(pkg_tag, wildcard_tag = None, lock_build_mode = None):
+    foo_pkg = {
+        "name": "foo",
+        "version": "1.0",
+        "dependencies": [],
+        "files": [
+            {"name": "foo-1.0-py3-none-any.whl", "sha256": "aaaa"},
+            {"name": "foo-1.0.tar.gz", "sha256": "bbbb"},
+        ],
+    }
+    if lock_build_mode:
+        foo_pkg["build_mode"] = lock_build_mode
     lock_model_data = {
-        "packages": {
-            "foo@1.0": {
-                "name": "foo",
-                "version": "1.0",
-                "dependencies": [],
-                "files": [
-                    {"name": "foo-1.0-py3-none-any.whl", "sha256": "aaaa"},
-                    {"name": "foo-1.0.tar.gz", "sha256": "bbbb"},
-                ],
-            },
-        },
+        "packages": {"foo@1.0": foo_pkg},
         "pins": {"foo": "foo@1.0"},
     }
-    annotations = {"foo": package_tag_to_dict_for_testing(pkg_tag)}
+    annotations = {}
+    if pkg_tag != None:
+        annotations["foo"] = package_tag_to_dict_for_testing(pkg_tag)
     if wildcard_tag != None:
         annotations["*"] = package_tag_to_dict_for_testing(wildcard_tag)
-    return resolve(lock_model_data, annotations_data = annotations).packages["foo@1.0"]
+    return resolve(lock_model_data, annotations_data = annotations or None).packages["foo@1.0"]
 
 def _subject(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -318,6 +321,36 @@ def _test_wildcard_ws_wheel_zero_match_fails(name):
         ),
     )
 
+# buildifier: disable=unused-variable
+def _test_lock_default_build_mode_precedence_impl(env, target):
+    # Lock/project default build_mode ("always") clears wheel_candidates when no annotation overrides it.
+    pkg_default = _resolve_with_tags(None, lock_build_mode = "always")
+    env.expect.that_str(pkg_default["build_mode"]).equals("always")
+    env.expect.that_int(len(pkg_default["wheel_candidates"])).equals(0)
+
+    # An annotation setting another attr (leaving build_mode unset) preserves the lock default.
+    pkg_other_attr = _resolve_with_tags(
+        _pkg_tag(build_tools_repo = "build_tools"),
+        wildcard_tag = _pkg_tag(site_hooks = ["import foo"]),
+        lock_build_mode = "always",
+    )
+    env.expect.that_str(pkg_other_attr["build_mode"]).equals("always")
+    env.expect.that_int(len(pkg_other_attr["wheel_candidates"])).equals(0)
+
+    # Explicit package(build_mode = "auto") overrides the lock default and keeps wheels.
+    pkg_override = _resolve_with_tags(_pkg_tag(build_mode = "auto"), lock_build_mode = "always")
+    env.expect.that_str(pkg_override["build_mode"]).equals("auto")
+    env.expect.that_int(len(pkg_override["wheel_candidates"])).equals(1)
+
+    # Explicit wildcard package(name = "*", build_mode = "never") also overrides the lock default.
+    pkg_wc_override = _resolve_with_tags(None, wildcard_tag = _pkg_tag(build_mode = "never"), lock_build_mode = "always")
+    env.expect.that_str(pkg_wc_override["build_mode"]).equals("never")
+    env.expect.that_int(len(pkg_wc_override["wheel_candidates"])).equals(1)
+
+def _test_lock_default_build_mode_precedence(name):
+    _subject(name)
+    analysis_test(name = name, target = name + "_subject", impl = _test_lock_default_build_mode_precedence_impl)
+
 def build_mode_test_suite(name):
     test_suite(
         name = name,
@@ -325,6 +358,7 @@ def build_mode_test_suite(name):
             _test_default_is_auto,
             _test_specific_inherits_wildcard,
             _test_specific_auto_opts_out,
+            _test_lock_default_build_mode_precedence,
             _test_never_disallows_sdist,
             _test_never_build_target_exempt,
             _test_wheel_tag_collection_and_desugaring,

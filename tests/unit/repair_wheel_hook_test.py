@@ -318,5 +318,92 @@ class AuditwheelPlatTest(unittest.TestCase):
         self.assertEqual(seen_env.get("AUDITWHEEL_PLAT"), "musllinux_1_1_x86_64")
 
 
+class IncompatibilityHintTest(unittest.TestCase):
+    def test_glibc_version_hint(self):
+        from pycross.private.build.tools.repair_wheel_hook import incompatibility_hint
+
+        hint = incompatibility_hint(
+            ["cp314-cp314-manylinux_2_34_x86_64"],
+            ["cp314-cp314-manylinux_2_28_x86_64", "cp314-cp314-manylinux_2_17_x86_64"],
+        )
+        self.assertIsNotNone(hint)
+        self.assertIn("glibc 2.34", hint)
+        self.assertIn("glibc 2.28", hint)
+        self.assertIn('glibc_version = "2.34"', hint)
+        self.assertIn("--@rules_pycross//pycross/settings:glibc_version=2.34", hint)
+
+    def test_musl_and_macos_hints(self):
+        from pycross.private.build.tools.repair_wheel_hook import incompatibility_hint
+
+        musl_hint = incompatibility_hint(
+            ["cp314-cp314-musllinux_1_2_x86_64"],
+            ["cp314-cp314-musllinux_1_1_x86_64"],
+        )
+        self.assertIsNotNone(musl_hint)
+        self.assertIn('musl_version = "1.2"', musl_hint)
+
+        macos_hint = incompatibility_hint(
+            ["cp314-cp314-macosx_15_0_arm64"],
+            ["cp314-cp314-macosx_14_0_arm64"],
+        )
+        self.assertIsNotNone(macos_hint)
+        self.assertIn('macos_version = "15.0"', macos_hint)
+
+    def test_no_hint_for_other_mismatches(self):
+        from pycross.private.build.tools.repair_wheel_hook import incompatibility_hint
+
+        # Different platform family (manylinux vs musllinux) or older/equal version -> no version hint.
+        self.assertIsNone(
+            incompatibility_hint(
+                ["cp314-cp314-manylinux_2_34_x86_64"],
+                ["cp314-cp314-musllinux_1_2_x86_64"],
+            )
+        )
+        self.assertIsNone(
+            incompatibility_hint(
+                ["cp314-cp314-manylinux_2_28_aarch64"],
+                ["cp314-cp314-manylinux_2_28_x86_64"],
+            )
+        )
+
+    @patch("subprocess.check_call")
+    def test_main_prints_glibc_hint_on_tag_mismatch(self, mock_check_call):
+        import io
+        import json
+
+        temp_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temp_dir)
+        wheel_dir = temp_dir / "in"
+        wheel_dir.mkdir()
+        out_dir = temp_dir / "out"
+        out_dir.mkdir()
+        (wheel_dir / "foo-1.0-cp314-cp314-linux_x86_64.whl").write_bytes(b"")
+        target_env = temp_dir / "target.json"
+        target_env.write_text(json.dumps({"compatibility_tags": ["cp314-cp314-manylinux_2_28_x86_64"]}))
+
+        def fake_repair(cmd, env):
+            (out_dir / "foo-1.0-cp314-cp314-manylinux_2_34_x86_64.whl").write_bytes(b"")
+
+        mock_check_call.side_effect = fake_repair
+
+        from pycross.private.build.tools.repair_wheel_hook import main
+
+        stderr = io.StringIO()
+        argv = [
+            "repair_wheel_hook",
+            "--wheel-dir",
+            str(wheel_dir),
+            "--out-wheel-dir",
+            str(out_dir),
+            "--target-environment",
+            str(target_env),
+        ]
+        with patch("sys.argv", argv), patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit) as cm:
+                main()
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertIn("glibc_version=2.34", stderr.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
