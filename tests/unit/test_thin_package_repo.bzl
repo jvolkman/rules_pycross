@@ -1521,6 +1521,13 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
     )
     s0 = member_pin_slot_label(r.base_plan.resolver, 0)
     res = r.build
+
+    # Single-slot non-variant marker pins keep direct :pkg / :[dev] unconditional while
+    # gating :maybe, :[dev]_maybe, and direct extra aggregation on :pkg.
+    pkg_block = res.split('name = "pkg"')[1].split("\n)")[0]
+    env.expect.that_str(pkg_block).contains('actual = "@ws__pkg_tomli//:pkg",')
+    env.expect.that_str(pkg_block).contains('"{}": [\n            "@ws__pkg_tomli//:[dev]",'.format(s0))
+
     maybe_block = res.split('name = "maybe"')[1].split("\n)")[0]
     env.expect.that_str(maybe_block).contains('"{}": ":pkg"'.format(s0))
     env.expect.that_str(maybe_block).contains('"//conditions:default": "//:_empty_library"')
@@ -1530,7 +1537,8 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
     env.expect.that_str(extra_maybe_block).contains('"{}": ":[dev]"'.format(s0))
     env.expect.that_bool("testonly = True," in extra_maybe_block).equals(False)
 
-    # Transitioned partial-fork pin emits :maybe in actual_build wrapped by transitioning proxy (with testonly = True).
+    # Transitioned single-slot non-variant pin points :pkg directly to the spoke and
+    # emits :maybe in actual_build wrapped by a transitioning proxy (with testonly = True).
     trans_partial = _pin_build(
         target_name = "tomli",
         pin_val = [{"target": "tomli", "marker": "python_version < '3.11'"}],
@@ -1538,11 +1546,26 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
         target_platform = "@my//platform:linux",
         testonly = True,
     )
+    env.expect.that_str(trans_partial.build).contains('actual = "@ws__pkg_tomli//:pkg",')
     env.expect.that_str(trans_partial.build).contains('actual = "//__actual/tomli:maybe"')
     trans_maybe_block = trans_partial.build.split('name = "maybe"')[1].split("\n)")[0]
     env.expect.that_str(trans_maybe_block).contains("testonly = True,")
     env.expect.that_str(trans_partial.actual_build).contains('name = "maybe"')
-    env.expect.that_str(trans_partial.actual_build).contains('"{}": "//__actual/tomli:pkg"'.format(s0))
+    env.expect.that_str(trans_partial.actual_build).contains('"{}": "@ws__pkg_tomli//:pkg"'.format(s0))
+
+    # Variant-bearing single-slot pins still gate :pkg via __actual/triton:pkg select().
+    trans_variant = _pin_build(
+        target_name = "triton",
+        pin_val = [{"target": "triton", "variant": "extra_gpu"}],
+        workspace_name = "ws",
+        sets_by_qname = {"extra_gpu": ["cpu_gpu"]},
+        target_platform = "@my//platform:linux",
+        testonly = True,
+    )
+    tv_s0 = member_pin_slot_label(trans_variant.base_plan.resolver, 0)
+    env.expect.that_str(trans_variant.build).contains('actual = "//__actual/triton:pkg",')
+    env.expect.that_str(trans_variant.actual_build).contains('"{}": "@ws__pkg_triton//:pkg"'.format(tv_s0))
+    env.expect.that_str(trans_variant.actual_build).contains('"{}": "//__actual/triton:pkg"'.format(tv_s0))
 
 def _test_partial_fork_maybe_and_testonly(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

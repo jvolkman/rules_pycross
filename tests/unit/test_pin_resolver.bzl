@@ -15,7 +15,7 @@ load("//pycross/private:providers.bzl", "PinResolutionInfo", "VariantStateInfo")
 load("//pycross/private:variant_resolver.bzl", "variant_state")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:variant_util.bzl", "merge_variant_state")
+load("//pycross/private:variant_util.bzl", "has_variant_token", "merge_variant_state")
 
 _ProbeInfo = provider(
     doc = "Test probe provider capturing resolved slot and mm_slot states.",
@@ -222,6 +222,19 @@ def _test_resolve_pin_rules_multiset_and_fallbacks_impl(env, target):
         fallback_rules = [["extra != '__variant_a'", "1"]],
     ).value).equals("_no_variant_a_b")
 
+    # Normalized `-variant-` spelling (from markers.to_string) is classified identically.
+    env.expect.that_bool(has_variant_token("extra == '__variant_extra_a'")).equals(True)
+    env.expect.that_bool(has_variant_token('extra != "-variant-extra-a"')).equals(True)
+    env.expect.that_bool(has_variant_token("sys_platform == 'linux'")).equals(False)
+    env.expect.that_str(resolve_pin_rules(
+        [["a", "", "0"]],
+        ["a_b"],
+        "",
+        {"sys_platform": "linux", "extra": ""},
+        open_ab,
+        fallback_rules = [['extra != "-variant-a"', "1"]],
+    ).value).equals("_no_variant_a_b")
+
     # 5. mm_slots under _no_variant with two open sets and negative variant_plain rules:
     # - slot 0 (variant a + extra == __variant_c) and slot 1 (a and c) are satisfiable
     # - slot 2 (extra != a and extra != b) contradicts open set [a, b] -> excluded
@@ -278,12 +291,16 @@ _ambiguous_resolver_subject = rule(
 
 def _test_resolve_pin_rules_ambiguous_fails_impl(env, target):
     env.expect.that_target(target).failures().contains_predicate(
-        matching.contains("Ambiguous pin resolution for //pkg:ambig: matched multiple slots 0, 1"),
+        matching.contains(
+            "Ambiguous pin resolution for //pkg:ambig: matched multiple slots 0, 1 (slot 0: (variant=a); slot 1: (variant=a))",
+        ),
     )
 
 def _test_resolve_pin_rules_plain_ambiguous_fails_impl(env, target):
     env.expect.that_target(target).failures().contains_predicate(
-        matching.contains("Ambiguous pin resolution for //pkg:ambig_plain: matched multiple slots 0, 1"),
+        matching.contains(
+            'Ambiguous pin resolution for //pkg:ambig_plain: matched multiple slots 0, 1 (slot 0: (marker="sys_platform == \'linux\'"); slot 1: (unconditional))',
+        ),
     )
 
 def _test_resolve_pin_rules_ambiguous_fails(name):

@@ -51,6 +51,24 @@ def excluded_variant_items(conflict_sets, selected):
 
 _VARIANT_TOKEN_PREFIX = "-variant-"  # `__variant_<qname>` after PEP 685 normalization
 
+def has_variant_token(marker):
+    """Return True if `marker` references an internal conflict variant token.
+
+    Checks both the raw `__variant_` spelling and the PEP 685 canonicalized
+    `-variant-` spelling so classification stays consistent even if a marker
+    round-trips through `pypackaging.markers.to_string`.
+
+    Args:
+        marker: PEP 508 marker string (or empty/None).
+
+    Returns:
+        True if `marker` mentions an internal conflict variant token, else False.
+    """
+    if not marker:
+        return False
+    marker_lower = marker.lower()
+    return "__variant_" in marker_lower or _VARIANT_TOKEN_PREFIX in marker_lower
+
 def _extract_variant_token(item):
     """Return `(normalized_token, is_positive)` for an `extra ==/!= '__variant_...'` item, or None.
 
@@ -242,8 +260,7 @@ def fold_variant_marker(
     """
     if not marker:
         return "T"
-    marker_lower = marker.lower()
-    has_variant_tok = "__variant_" in marker_lower or _VARIANT_TOKEN_PREFIX in marker_lower
+    has_variant_tok = has_variant_token(marker)
     if not has_variant_tok and markers_env == None:
         return "N"
 

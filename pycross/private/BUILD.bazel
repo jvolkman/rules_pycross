@@ -426,6 +426,7 @@ bzl_library(
     deps = [
         ":fnmatch",
         ":util",
+        ":variant_util",
         "@pypackaging.bzl//:pypackaging",
     ],
 )

@@ -9,6 +9,7 @@ load(
     "state_unselected_label",
 )
 load("//pycross/private:util.bzl", "hex_hash8", "normalize_pin_rules", "pin_target_keys")
+load("//pycross/private:variant_util.bzl", "has_variant_token")
 load(":common.bzl", "NO_MATCH_ERROR_TARGET", "NO_VARIANT_PREFIX")
 
 def _resolve_target_label(label_fn_or_prefix, key):
@@ -94,7 +95,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
     for r in normalized:
         slot_idx = target_to_idx[r["target"]]
         marker = r.get("marker", "")
-        if "__variant_" in marker:
+        if has_variant_token(marker):
             has_variant_marker = True
         if r.get("fallback"):
             if marker:
@@ -180,6 +181,34 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
         fallback = fallback,
         has_variants = uses_variants,
     )
+
+def direct_pin_plan(plan):
+    """Return the plan used for direct `:pkg`, `:wheel`, `:dist_info`, `:[extra]`, and hook targets.
+
+    Single-slot non-variant marker pins (such as `tomli; python_version < '3.11'`
+    or `win-only; sys_platform == 'win32'`) keep their direct targets unconditional
+    so explicit `BUILD` dependencies keep working when a compatible wheel or sdist
+    exists, while `:maybe`, `all_requirements`, `modules_mapping`, and direct-extra
+    aggregation on `:pkg` still gate on `plan.resolver`.
+
+    Args:
+        plan: Compiled `pin_plan` struct from `compile_pin_plan`, or None.
+
+    Returns:
+        `plan` unchanged, or an unconditional single-slot plan for `plan.slots[0]`.
+    """
+    if plan == None or plan.unconditional != None:
+        return plan
+    if len(plan.slots) == 1 and not plan.has_variants:
+        return struct(
+            unconditional = plan.slots[0],
+            slots = plan.slots,
+            resolver = None,
+            touched_sets = [],
+            fallback = "",
+            has_variants = False,
+        )
+    return plan
 
 def target_select(plan, label_fn_or_prefix, slot_filter = None, fallback_target = NO_MATCH_ERROR_TARGET):
     """Render a target label or `select({...})` from a compiled `pin_plan`.

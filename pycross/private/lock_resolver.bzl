@@ -13,6 +13,7 @@ load(
     "parse_package_key",
     "pin_target_keys",
 )
+load(":variant_util.bzl", "has_variant_token")
 
 # Declarative spec for package() annotation fields passed through to resolved packages:
 #   field_name -> (default, mode)
@@ -644,7 +645,7 @@ def _add_ungated_fallbacks(pins):
     for pin_name, pin in pins.items():
         if type(pin) != "list" or not pin:
             continue
-        if any([not r.get("variant") and "__variant_" not in r.get("marker", "") for r in pin]):
+        if any([not r.get("variant") and not has_variant_token(r.get("marker", "")) for r in pin]):
             continue
         keys = pin_target_keys(pin)
         if len(keys) == 1:

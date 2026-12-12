@@ -17,7 +17,7 @@ Bazel `select()` ambiguity is impossible by construction.
 load("@pypackaging.bzl", "pypackaging")
 load(":pep508_marker_values.bzl", "collect_markers", "marker_value_attrs")
 load(":providers.bzl", "PinResolutionInfo", "VariantStateInfo")
-load(":variant_util.bzl", "fold_variant_marker", "variant_active_tokens", "variant_conflict_pairs")
+load(":variant_util.bzl", "fold_variant_marker", "has_variant_token", "variant_active_tokens", "variant_conflict_pairs")
 
 def _eval_marker(marker, env, parsed_cache):
     if not marker:
@@ -28,10 +28,42 @@ def _eval_marker(marker, env, parsed_cache):
         parsed_cache[marker] = parsed
     return pypackaging.markers.evaluate(parsed, env)
 
+def _format_rule(variant, marker, is_fallback = False):
+    parts = []
+    if variant:
+        parts.append("variant=" + variant)
+    if marker:
+        parts.append("marker=" + repr(marker))
+    if is_fallback:
+        parts.append("fallback=True")
+    return "(" + (", ".join(parts) if parts else "unconditional") + ")"
+
+def _record_slot(slots_dict, slot, rule_desc):
+    existing = slots_dict.get(slot)
+    if existing == None:
+        slots_dict[slot] = [rule_desc]
+    elif rule_desc not in existing:
+        existing.append(rule_desc)
+
+def _merge_slots(first, second):
+    merged = {k: list(v) for k, v in first.items()}
+    for k, descs in second.items():
+        for d in descs:
+            _record_slot(merged, k, d)
+    return merged
+
 def _single_slot(slots_dict, label):
     keys = sorted(slots_dict.keys())
     if len(keys) > 1:
-        fail("Ambiguous pin resolution for {}: matched multiple slots {}".format(label, ", ".join(keys)))
+        details = [
+            "slot {}: {}".format(k, ", ".join(slots_dict[k]))
+            for k in keys
+        ]
+        fail("Ambiguous pin resolution for {}: matched multiple slots {} ({})".format(
+            label,
+            ", ".join(keys),
+            "; ".join(details),
+        ))
     return keys[0]
 
 def resolve_pin_rules(
@@ -72,22 +104,24 @@ def resolve_pin_rules(
             continue
         if not _eval_marker(marker, markers_env, parsed_cache):
             continue
+        desc = _format_rule(variant, marker)
         if variant:
-            variant_slots[slot] = True
-        elif "__variant_" in marker:
-            variant_plain_slots[slot] = True
+            _record_slot(variant_slots, slot, desc)
+        elif has_variant_token(marker):
+            _record_slot(variant_plain_slots, slot, desc)
         else:
-            conflict_free_slots[slot] = True
+            _record_slot(conflict_free_slots, slot, desc)
 
     cf_fallback_slots = {}
     vp_fallback_slots = {}
     for marker, slot in fallback_rules:
         if not _eval_marker(marker, markers_env, parsed_cache):
             continue
-        if "__variant_" in marker:
-            vp_fallback_slots[slot] = True
+        desc = _format_rule("", marker, is_fallback = True)
+        if has_variant_token(marker):
+            _record_slot(vp_fallback_slots, slot, desc)
         else:
-            cf_fallback_slots[slot] = True
+            _record_slot(cf_fallback_slots, slot, desc)
 
     live_variants = {v: True for v, _m, _s in rules if v and v not in excluded_items}
     open_touched = [
@@ -108,13 +142,11 @@ def resolve_pin_rules(
         else:
             value = "_no_variant_" + open_touched[0]
     else:
-        plain_slots = dict(conflict_free_slots)
-        plain_slots.update(variant_plain_slots)
+        plain_slots = _merge_slots(conflict_free_slots, variant_plain_slots)
         if plain_slots:
             value = _single_slot(plain_slots, label)
         else:
-            all_fb_slots = dict(cf_fallback_slots)
-            all_fb_slots.update(vp_fallback_slots)
+            all_fb_slots = _merge_slots(cf_fallback_slots, vp_fallback_slots)
             if all_fb_slots:
                 value = _single_slot(all_fb_slots, label)
             elif fallback:
@@ -152,7 +184,7 @@ def resolve_pin_rules(
                 if not marker:
                     mm_slots[slot] = True
                     continue
-                if "__variant_" not in marker:
+                if not has_variant_token(marker):
                     if _eval_marker(marker, markers_env, parsed_cache):
                         mm_slots[slot] = True
                     continue
@@ -178,7 +210,7 @@ def resolve_pin_rules(
                     open_token_sets = v_open_sets,
                 ) != "F":
                     mm_slots[slot] = True
-            elif "__variant_" in marker:
+            elif has_variant_token(marker):
                 if fold_variant_marker(
                     marker,
                     conflict_pairs = pairs,
@@ -194,7 +226,7 @@ def resolve_pin_rules(
         for marker, slot in fallback_rules:
             if slot in mm_slots:
                 continue
-            if "__variant_" in marker:
+            if has_variant_token(marker):
                 if fold_variant_marker(
                     marker,
                     conflict_pairs = pairs,

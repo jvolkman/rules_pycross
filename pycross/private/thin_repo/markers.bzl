@@ -18,6 +18,7 @@ load(
     "state_variant_state_label",
 )
 load("//pycross/private:util.bzl", "marker_evaluator_name")
+load("//pycross/private:variant_util.bzl", "has_variant_token")
 
 def _render_pep508_evaluator(lines, eval_name, expr, setting_name, variant_state_lbl):
     lines.extend([
@@ -25,7 +26,7 @@ def _render_pep508_evaluator(lines, eval_name, expr, setting_name, variant_state
         "    name = {},".format(json.encode(eval_name)),
         "    expr = {},".format(json.encode(expr)),
     ])
-    if variant_state_lbl and expr and "__variant_" in expr:
+    if variant_state_lbl and has_variant_token(expr):
         lines.append("    variants = [{}],".format(json.encode(variant_state_lbl)))
     lines.extend([")", ""])
     lines.extend(flag_setting(setting_name, ":" + eval_name, "true"))
@@ -47,7 +48,7 @@ def _render_pin_resolver(lines, spec, variant_state_lbl):
         lines.append("    ],")
     if spec.fallback:
         lines.append("    fallback = {},".format(json.encode(spec.fallback)))
-    if getattr(spec, "fallback_rules", ()):
+    if spec.fallback_rules:
         lines.append("    fallback_rules = [")
         for fb_rule in spec.fallback_rules:
             lines.append("        {},".format(json.encode(json.encode(fb_rule))))

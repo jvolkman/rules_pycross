@@ -427,20 +427,20 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
     Args:
         graph: Struct returned by `build_lock_graph`.
         root_edges: List of structs with `pin_name`, `specifier`, `constraint`,
-            `is_testonly`, `marker`, and optional `source_id` / `is_fallback`.
+            `is_testonly`, `marker`, and optional `source_id`.
         strict_dependencies: If True, fail when a root edge matches no package.
         fold_pin_marker: Optional `fn(constraint, marker)` returning a folded
             marker string or `None` to prune an unsatisfiable edge.
 
     Returns:
         List of non-local edge structs with `pin_name`, `pkg_key`, `constraint`,
-        `is_testonly`, `marker`, `from_local`, and `is_fallback`.
+        `is_testonly`, `marker`, and `from_local`.
     """
     distinct_packages = graph.distinct_packages
     packages_by_name = graph.packages_by_name
     resolved_deps = graph.resolved_deps
 
-    # Queue entries: (pin_name, pkg_key, constraint, is_testonly, marker, from_local, is_fallback, path)
+    # Queue entries: (pin_name, pkg_key, constraint, is_testonly, marker, from_local, path)
     queue = []
     for edge in root_edges:
         pin_name = edge.pin_name
@@ -449,7 +449,6 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
         is_testonly = edge.is_testonly
         marker = edge.marker
         source_id = getattr(edge, "source_id", "")
-        is_fallback = getattr(edge, "is_fallback", False)
 
         has_candidates = bool(packages_by_name.get(pin_name)) or (
             "[" in pin_name and bool(packages_by_name.get(pin_name.split("[")[0]))
@@ -476,7 +475,7 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
             # Keep `pin_name` even on base fallback so lock_resolver synthesizes
             # `name[extra]` when no separate extra package exists.
             pkg_key = format_package_key(pin_name, cand["version"], tag = cand.get("tag", ""))
-            queue.append((pin_name, pkg_key, constraint, is_testonly, folded_marker, False, is_fallback, ()))
+            queue.append((pin_name, pkg_key, constraint, is_testonly, folded_marker, False, ()))
 
     expanded = []
     expanded_local = {}  # (local_key, constraint, marker) -> is_testonly
@@ -485,7 +484,7 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
     for _ in range(max_steps):
         if head >= len(queue):
             break
-        pin_name, pkg_key, constraint, is_testonly, marker, from_local, is_fallback, path = queue[head]
+        pin_name, pkg_key, constraint, is_testonly, marker, from_local, path = queue[head]
         head += 1
 
         local_key = _local_pkg_key(distinct_packages, pin_name, pkg_key)
@@ -497,7 +496,6 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
                 is_testonly = is_testonly,
                 marker = marker,
                 from_local = from_local,
-                is_fallback = is_fallback,
             ))
             continue
 
@@ -521,7 +519,7 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
                 combined = fold_pin_marker(constraint, combined)
                 if combined == None:
                     continue
-            queue.append((dep_pin_name, dep_key, constraint, is_testonly, combined, True, False, next_path))
+            queue.append((dep_pin_name, dep_key, constraint, is_testonly, combined, True, next_path))
 
     if head < len(queue):
         fail("Local package expansion exceeded step bound")
@@ -671,7 +669,6 @@ def resolve_lock_graph(
                         constraint = "",
                         is_testonly = is_testonly,
                         marker = combine_markers(marker, fork_marker),
-                        is_fallback = not fork_marker,
                     ))
         else:
             for marker in edge_markers:
@@ -681,7 +678,6 @@ def resolve_lock_graph(
                     constraint = "",
                     is_testonly = is_testonly,
                     marker = marker,
-                    is_fallback = False,
                 ))
 
     expanded_edges = expand_root_edges(
@@ -703,8 +699,6 @@ def resolve_lock_graph(
         rule = {"target": edge.pkg_key}
         if eff_marker:
             rule["marker"] = eff_marker
-        if edge.is_fallback:
-            rule["fallback"] = True
         pinned_rules.setdefault(edge.pin_name, []).append(rule)
 
         record_edge_testonly(

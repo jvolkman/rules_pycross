@@ -21,6 +21,7 @@ load(
     ":variant_util.bzl",
     "excluded_variant_items",
     "fold_variant_marker",
+    "has_variant_token",
     "variant_active_tokens",
     "variant_conflict_pairs",
     "variant_item_qname",
@@ -338,7 +339,7 @@ def make_pin_marker_folder(conflicts, repo_pins, parse_cache = None, tokens_cach
         fold_cache = {}
 
     def _fold(constraint, marker):
-        if not marker or "__variant_" not in marker:
+        if not has_variant_token(marker):
             return marker
         ev = _fold_with_cache(
             marker,
@@ -401,7 +402,7 @@ def resolve_uv_pins(
         fork_marker = fork_markers.get(base_package_key(edge.pkg_key), "")
         if fork_marker and fork_marker != eff_marker:
             eff_marker = combine_markers(eff_marker, fork_marker)
-            if "__variant_" in eff_marker:
+            if has_variant_token(eff_marker):
                 ev = _fold_with_cache(
                     eff_marker,
                     edge.constraint,
