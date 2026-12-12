@@ -19,6 +19,7 @@ bzl_library(
         "//pycross/private:providers",
         "@bazel_skylib//lib:paths",
         "@pypackaging.bzl//:pypackaging",
+        "@rules_pycross_internal_config//:provider_adapters",
         "@rules_python//python:py_info_bzl",
     ],
 )

@@ -1,6 +1,7 @@
 """Shared attribute dictionaries and utilities for pycross build rules."""
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("@rules_pycross_internal_config//:provider_adapters.bzl", "EXTRA_PY_INFO_PROVIDERS")
 load("@rules_python//python:py_info.bzl", "PyInfo")
 load("//pycross/private:deferred_failure.bzl", "register_failure_action")
 load(
@@ -53,6 +54,8 @@ def resolve_path_tools(ctx):
         ))
     return result
 
+_PY_DEP_PROVIDERS = [[PyInfo]] + [[p] for p in EXTRA_PY_INFO_PROVIDERS]
+
 COMMON_BUILD_ATTRS = {
     "sdist": attr.label(
         mandatory = True,
@@ -64,12 +67,12 @@ COMMON_BUILD_ATTRS = {
     ),
     "deps": attr.label_list(
         doc = "Runtime dependencies of the package, available on the build's Python path.",
-        providers = [PyInfo],
+        providers = _PY_DEP_PROVIDERS,
         cfg = pycross_exec_platform_transition,
     ),
     "build_deps": attr.label_list(
         doc = "Build-time Python packages (e.g. `build-system.requires`), available on the build's Python path.",
-        providers = [PyInfo],
+        providers = _PY_DEP_PROVIDERS,
         cfg = pycross_exec_platform_transition,
     ),
     "build_requires": attr.string_list(

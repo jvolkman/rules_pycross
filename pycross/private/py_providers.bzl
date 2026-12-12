@@ -1,5 +1,6 @@
 """Rule-only helpers for merging rules_python PyInfo and DefaultInfo providers."""
 
+load("@rules_python//python:py_info.bzl", "PyInfo")
 load("@rules_python//python/api:api.bzl", "py_common")
 
 # Attrs that consuming rules must include for merge_py_providers to work.
@@ -41,8 +42,12 @@ def merge_py_providers(
     api = py_common.get(ctx)
     builder = api.PyInfoBuilder()
 
-    # Merge all dep PyInfos as transitive.
-    builder.merge_targets(deps)
+    # Merge all dep PyInfos as transitive. Filter to targets carrying
+    # rules_python's PyInfo so deps from alternate rulesets (whose providers
+    # are merged by registered provider adapters) still merge DefaultInfo
+    # runfiles cleanly without failing PyInfoBuilder.
+    py_deps = [d for d in deps if PyInfo in d]
+    builder.merge_targets(py_deps)
 
     # Add our own direct content.
     builder.transitive_sources.add(direct_sources)

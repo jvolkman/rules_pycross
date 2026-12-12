@@ -1,6 +1,7 @@
 """Supported tags rule and provider."""
 
 load("@pypackaging.bzl", "pypackaging")
+load("@rules_pycross_internal_config//:provider_adapters.bzl", "EXTRA_LIBC_FLAGS")
 load(":lock_attrs.bzl", "DEFAULT_GLIBC_VERSION", "DEFAULT_MACOS_VERSION", "DEFAULT_MUSL_VERSION")
 load(":pep508_marker_values.bzl", "Pep508EnvInfo", "collect_markers", "flag_value", "marker_value_attrs")
 
@@ -67,14 +68,23 @@ def _pycross_target_platform_impl(ctx):
         platforms = []
 
         if sys_platform == "linux":
-            if ctx.attr.libc == "glibc":
+            libc = ctx.attr.libc
+            if libc != "musl":
+                for extra_libc_flag in ctx.attr._extra_libc_flags:
+                    val = flag_value(extra_libc_flag)
+                    if val == "musl":
+                        libc = "musl"
+                        break
+                    if not libc and val == "glibc":
+                        libc = "glibc"
+            if libc == "glibc":
                 # Defensive fallback; should not be needed since the string_flag
                 # default is populated from configure_toolchains().
                 max_glibc = flag_value(ctx.attr._glibc_version) or DEFAULT_GLIBC_VERSION
                 version = max_glibc.split(".")
                 minor = version[1] if len(version) > 1 else "17"
                 platforms.append("manylinux_{}_{}_{}".format(version[0], minor, arch))
-            elif ctx.attr.libc == "musl":
+            elif libc == "musl":
                 # Defensive fallback; see comment above.
                 max_musl = flag_value(ctx.attr._musl_version) or DEFAULT_MUSL_VERSION
                 version = max_musl.split(".")
@@ -158,6 +168,7 @@ pycross_target_platform = rule(
         "_glibc_version": attr.label(default = "@rules_pycross//pycross/settings:glibc_version"),
         "_macos_version": attr.label(default = "@rules_pycross//pycross/settings:macos_version"),
         "_musl_version": attr.label(default = "@rules_pycross//pycross/settings:musl_version"),
+        "_extra_libc_flags": attr.label_list(default = EXTRA_LIBC_FLAGS),
     } | marker_value_attrs(),
     provides = [PycrossTargetPlatformInfo],
 )

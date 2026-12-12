@@ -2,6 +2,7 @@
 
 load("@bazel_tools//tools/build_defs/repo:utils.bzl", "read_user_netrc", "use_netrc")
 load("@pypackaging.bzl", "pypackaging")
+load("@rules_pycross_internal_config//:wheel_hooks.bzl", "WHEEL_METADATA_HOOKS")
 load("//pycross/private:internal_repo.bzl", "exec_internal_tool")
 load("//pycross/private:pypi_file.bzl", "DEFAULT_INDEX", "resolve_pypi_file", "warn_unverified_download")
 
@@ -19,7 +20,8 @@ def _render_wheel_file_build(
         site_paths = None,
         bin_paths = None,
         data_paths = None,
-        include_paths = None):
+        include_paths = None,
+        wheel_metadata_hooks = None):
     eff_wheel_target = wheel_target or filename
     eff_site_paths = site_paths if site_paths else inspection_data.get("site_paths", [])
     eff_bin_paths = bin_paths if bin_paths else inspection_data.get("bin_paths", [])
@@ -28,6 +30,18 @@ def _render_wheel_file_build(
     parsed = pypackaging.utils.parse_wheel_filename(filename)
     package_name = parsed.name
     package_version = parsed.version.version_str
+
+    hooks = WHEEL_METADATA_HOOKS if wheel_metadata_hooks == None else wheel_metadata_hooks
+    adapter_metadata = {}
+    for hook_name in sorted(hooks.keys()):
+        hook_data = hooks[hook_name](
+            inspection_data,
+            install_exclude_globs = install_exclude_globs or [],
+            package_name = package_name,
+            package_version = package_version,
+        )
+        if hook_data:
+            adapter_metadata[hook_name] = hook_data
 
     lines = [
         'load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library", "pycross_wheel_metadata")',
@@ -43,8 +57,10 @@ def _render_wheel_file_build(
         "    bin_paths = {},".format(json.encode(eff_bin_paths)),
         "    data_paths = {},".format(json.encode(eff_data_paths)),
         "    include_paths = {},".format(json.encode(eff_include_paths)),
-        ")",
     ]
+    if adapter_metadata:
+        lines.append("    adapter_metadata_json = {},".format(json.encode(json.encode(adapter_metadata))))
+    lines.append(")")
 
     for target_name, precompile_mode in _INSTALL_VARIANTS:
         lines.extend([
@@ -138,15 +154,18 @@ def _pycross_wheel_file_impl(rctx):
         inspect_wheel_arg = src_wheel_arg
 
     # Inspect the wheel for site_paths, bin_paths, data_paths, and include_paths
+    inspect_args = [
+        "--wheel",
+        inspect_wheel_arg,
+        "--output",
+        "inspection.json",
+    ]
+    if WHEEL_METADATA_HOOKS:
+        inspect_args.append("--include-raw-files")
     exec_internal_tool(
         rctx,
         rctx.attr._inspect_tool,
-        [
-            "--wheel",
-            inspect_wheel_arg,
-            "--output",
-            "inspection.json",
-        ],
+        inspect_args,
     )
     inspection_data = json.decode(rctx.read("inspection.json"))
 

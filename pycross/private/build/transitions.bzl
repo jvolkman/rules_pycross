@@ -18,6 +18,7 @@ while preserving all other settings (including the Python version flag).
 """
 
 load("@rules_pycross_internal_config//:defaults.bzl", "glibc_version", "macos_version", "musl_version")
+load("@rules_pycross_internal_config//:provider_adapters.bzl", "EXTRA_EXEC_TRANSITION_CROSS_RESET")
 load(
     "//pycross/private:pep508_marker_values.bzl",
     "DEFAULT_PEP508_IMPLEMENTATION_NAME",
@@ -60,6 +61,9 @@ def _pycross_exec_platform_transition_impl(settings, _attr):
     return {
         "//command_line_option:platforms": [settings["//command_line_option:host_platform"]],
         _PY_LINUX_LIBC_SETTING: "glibc" if is_cross else settings[_PY_LINUX_LIBC_SETTING],
+    } | {
+        flag: val if is_cross else settings[flag]
+        for flag, val in EXTRA_EXEC_TRANSITION_CROSS_RESET.items()
     } | _EXEC_TARGET_SETTINGS | {
         target_opt: settings[host_opt if is_cross else target_opt]
         for target_opt, host_opt in _CROSS_HOST_OPTION_MAP.items()
@@ -71,9 +75,9 @@ pycross_exec_platform_transition = transition(
         "//command_line_option:platforms",
         "//command_line_option:host_platform",
         _PY_LINUX_LIBC_SETTING,
-    ] + _EXEC_TARGET_SETTINGS.keys() + _CROSS_HOST_OPTION_MAP.keys() + _CROSS_HOST_OPTION_MAP.values(),
+    ] + EXTRA_EXEC_TRANSITION_CROSS_RESET.keys() + _EXEC_TARGET_SETTINGS.keys() + _CROSS_HOST_OPTION_MAP.keys() + _CROSS_HOST_OPTION_MAP.values(),
     outputs = [
         "//command_line_option:platforms",
         _PY_LINUX_LIBC_SETTING,
-    ] + _EXEC_TARGET_SETTINGS.keys() + _CROSS_HOST_OPTION_MAP.keys(),
+    ] + EXTRA_EXEC_TRANSITION_CROSS_RESET.keys() + _EXEC_TARGET_SETTINGS.keys() + _CROSS_HOST_OPTION_MAP.keys(),
 )

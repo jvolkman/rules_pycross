@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//lib:paths.bzl", "paths")
 load("@pypackaging.bzl", "pypackaging")
+load("@rules_pycross_internal_config//:provider_adapters.bzl", "EXTRA_PY_INFO_PROVIDERS")
 load("@rules_python//python:py_info.bzl", "PyInfo")
 load("//pycross/private:providers.bzl", "PycrossPackageInfo")
 
@@ -65,7 +66,15 @@ def collect_py_import_paths(ctx, targets):
             script_dirs = list[str],  # execroot bin directories of installed wheels
         )
     """
-    py_infos = [dep[PyInfo] for dep in targets if PyInfo in dep]
+    py_infos = []
+    for dep in targets:
+        if PyInfo in dep:
+            py_infos.append(dep[PyInfo])
+        else:
+            for extra_provider in EXTRA_PY_INFO_PROVIDERS:
+                if extra_provider in dep:
+                    py_infos.append(dep[extra_provider])
+                    break
     if not py_infos:
         return struct(paths = [], sources = depset(), script_dirs = [])
 

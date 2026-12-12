@@ -2,6 +2,13 @@
 
 load("@bazel_skylib//lib:paths.bzl", "paths")
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+load(
+    "@rules_pycross_internal_config//:provider_adapters.bzl",
+    "EXTRA_PRECOMPILE_FLAGS",
+    "EXTRA_PY_INFO_PROVIDERS",
+    "EXTRA_WHEEL_ATTRS",
+    "PROVIDER_ADAPTERS",
+)
 load("@rules_python//python:py_info.bzl", "PyInfo")
 
 # buildifier: disable=bzl-visibility
@@ -81,6 +88,12 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
         effective_precompile = "disabled"
     elif ctx.attr.precompile == "auto":
         effective_precompile = "enabled" if flag_precompile == "enabled" else "disabled"
+        if effective_precompile == "disabled" and flag_precompile == "auto":
+            for extra_flag in ctx.attr._extra_precompile_flags:
+                val = str(extra_flag[BuildSettingInfo].value)
+                if val in ("enabled", "force_enabled", "pycache", "True", "true"):
+                    effective_precompile = "enabled"
+                    break
     else:
         effective_precompile = ctx.attr.precompile
 
@@ -328,6 +341,9 @@ def _pycross_wheel_library_impl(ctx):
     if not include_paths and wheel_pkg_info:
         include_paths = wheel_pkg_info.include_paths
 
+    adapter_metadata_json = getattr(wheel_pkg_info, "adapter_metadata_json", "") if wheel_pkg_info else ""
+    adapter_metadata_by_name = json.decode(adapter_metadata_json) if adapter_metadata_json else {}
+
     exclude_globs = ctx.attr.install_exclude_globs
     if exclude_globs:
         compiled_globs = [compile_glob(p) for p in exclude_globs]
@@ -426,15 +442,34 @@ def _pycross_wheel_library_impl(ctx):
                 bin_paths = bin_paths,
                 data_paths = data_paths,
                 include_paths = include_paths,
+                adapter_metadata_json = adapter_metadata_json,
             ),
         )
 
+    for adapter_name, adapter in PROVIDER_ADAPTERS.items():
+        if hasattr(adapter, "wheel_providers"):
+            providers.extend(adapter.wheel_providers(
+                ctx = ctx,
+                out = out,
+                imp = imp,
+                dist_info_dir = dist_info_dir,
+                package_name = package_name,
+                package_version = package_version,
+                adapter_metadata = adapter_metadata_by_name.get(adapter_name, {}),
+                install_exclude_globs = exclude_globs,
+                site_paths_exact = site_paths_exact,
+                deps = ctx.attr.deps,
+                is_unsupported = PycrossUnsupportedWheelInfo in ctx.attr.wheel,
+            ))
+
     return providers
+
+_DEP_PROVIDERS = [[DefaultInfo, PyInfo]] + [[DefaultInfo, p] for p in EXTRA_PY_INFO_PROVIDERS]
 
 _WHEEL_LIBRARY_ATTRS = dict({
     "deps": attr.label_list(
         doc = "A list of this wheel's Python library dependencies.",
-        providers = [DefaultInfo, PyInfo],
+        providers = _DEP_PROVIDERS,
     ),
     "wheel": attr.label(
         doc = "The wheel file.",
@@ -484,13 +519,16 @@ _WHEEL_LIBRARY_ATTRS = dict({
     "_precompile": attr.label(
         default = Label("@rules_python//python/config_settings:precompile"),
     ),
+    "_extra_precompile_flags": attr.label_list(
+        default = EXTRA_PRECOMPILE_FLAGS,
+    ),
     "_precompile_invalidation_mode": attr.label(
         default = Label("//pycross/settings:precompile_invalidation_mode"),
     ),
     "_venvs_site_packages": attr.label(
         default = Label("@rules_python//python/config_settings:venvs_site_packages"),
     ),
-}, **PY_COMMON_ATTRS)
+}, **dict(PY_COMMON_ATTRS, **EXTRA_WHEEL_ATTRS))
 
 def make_wheel_library_rule(cfg = None):
     """Create the `pycross_wheel_library` rule, optionally with an incoming transition.
@@ -539,6 +577,7 @@ def _pycross_wheel_metadata_impl(ctx):
             bin_paths = ctx.attr.bin_paths or (upstream.bin_paths if upstream else []),
             data_paths = ctx.attr.data_paths or (upstream.data_paths if upstream else []),
             include_paths = ctx.attr.include_paths or (upstream.include_paths if upstream else []),
+            adapter_metadata_json = ctx.attr.adapter_metadata_json or (getattr(upstream, "adapter_metadata_json", "") if upstream else ""),
         ),
     ]
     if PycrossUnsupportedWheelInfo in ctx.attr.wheel:
@@ -563,6 +602,10 @@ pycross_wheel_metadata = rule(
         "bin_paths": attr.string_list(doc = "The list of bin paths provided by this wheel."),
         "data_paths": attr.string_list(doc = "The list of data paths provided by this wheel."),
         "include_paths": attr.string_list(doc = "The list of include paths provided by this wheel."),
+        "adapter_metadata_json": attr.string(
+            default = "",
+            doc = "Optional JSON-encoded per-adapter metadata dict keyed by adapter name.",
+        ),
     },
 )
 

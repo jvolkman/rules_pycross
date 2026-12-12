@@ -24,6 +24,7 @@ PycrossPackageInfo = provider(
         "bin_paths": "list of strings: The bin paths provided by this package.",
         "data_paths": "list of strings: The data paths provided by this package.",
         "include_paths": "list of strings: The include paths provided by this package.",
+        "adapter_metadata_json": "string: Optional JSON-encoded per-adapter metadata dict keyed by adapter name.",
     },
 )
 

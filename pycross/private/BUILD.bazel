@@ -192,6 +192,7 @@ bzl_library(
         ":util",
         "@bazel_skylib//lib:paths",
         "@bazel_skylib//rules:common_settings",
+        "@rules_pycross_internal_config//:provider_adapters",
         "@rules_python//python:py_info_bzl",
     ],
 )
@@ -235,6 +236,7 @@ bzl_library(
         ":pypi_file",
         "@bazel_tools//tools/build_defs/repo:utils.bzl",
         "@pypackaging.bzl//:pypackaging",
+        "@rules_pycross_internal_config//:wheel_hooks",
     ],
 )
 
@@ -254,6 +256,7 @@ bzl_library(
         ":deferred_failure",
         ":providers",
         ":py_providers",
+        "@rules_pycross_internal_config//:provider_adapters",
         "@rules_python//python:py_info_bzl",
     ],
 )
@@ -311,6 +314,7 @@ bzl_library(
         "@pycross_backends//:registry",
         "@pycross_backends//:sdist_dispatch",
         "@pypackaging.bzl//:pypackaging",
+        "@rules_pycross_internal_config//:wheel_hooks",
     ],
 )
 
@@ -327,6 +331,7 @@ bzl_library(
     name = "py_providers",
     srcs = ["py_providers.bzl"],
     deps = [
+        "@rules_python//python:py_info_bzl",
         "@rules_python//python/api:api_bzl",
     ],
 )
@@ -401,6 +406,7 @@ bzl_library(
         ":lock_attrs",
         ":pep508_marker_values",
         "@pypackaging.bzl//:pypackaging",
+        "@rules_pycross_internal_config//:provider_adapters",
     ],
 )
 

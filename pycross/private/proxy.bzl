@@ -14,6 +14,12 @@ Both library and file proxy rules also have transitioning variants that analyze
 the `actual` target under a platform or flag transition.
 """
 
+load(
+    "@rules_pycross_internal_config//:provider_adapters.bzl",
+    "EXTRA_PROXY_ATTRS",
+    "EXTRA_PY_INFO_PROVIDERS",
+    "PROVIDER_ADAPTERS",
+)
 load("@rules_python//python:py_info.bzl", "PyInfo")
 load(":deferred_failure.bzl", "register_failure_action", "unsupported_wheel_message")
 load(
@@ -83,15 +89,25 @@ def _pycross_library_proxy_impl(ctx):
 
     if actual == None:
         if len(deps) == 1:
-            return [
+            providers = [
                 DefaultInfo(runfiles = deps[0][DefaultInfo].default_runfiles),
-                deps[0][PyInfo],
+                deps[0][PyInfo] if PyInfo in deps[0] else PyInfo(transitive_sources = depset()),
             ]
-        merged = merge_py_providers(ctx, deps, uses_shared_libraries = False)
-        return [
-            DefaultInfo(runfiles = merged.runfiles),
-            merged.py_info,
-        ]
+        else:
+            merged = merge_py_providers(ctx, deps, uses_shared_libraries = False)
+            providers = [
+                DefaultInfo(runfiles = merged.runfiles),
+                merged.py_info,
+            ]
+        for adapter in PROVIDER_ADAPTERS.values():
+            if hasattr(adapter, "proxy_providers"):
+                providers.extend(adapter.proxy_providers(
+                    ctx = ctx,
+                    actual = None,
+                    deps = deps,
+                    is_unsupported = False,
+                ))
+        return providers
 
     # When actual is the generic no_match_error sentinel (empty `package`),
     # replace it with a failure action naming this proxy's package. Also emit
@@ -100,13 +116,22 @@ def _pycross_library_proxy_impl(ctx):
     # cleanly instead of failing during analysis.
     if PycrossUnsupportedWheelInfo in actual and not actual[PycrossUnsupportedWheelInfo].package:
         out, out_dir, pkg_id = _register_unsupported_proxy_failure(ctx, include_dir = True)
-        return [
+        providers = [
             DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out])),
             PyInfo(transitive_sources = depset()),
             PycrossExtractedWheelInfo(site_packages = out_dir),
             PycrossUnsupportedWheelInfo(package = pkg_id),
             OutputGroupInfo(dist_info = depset([out])),
         ]
+        for adapter in PROVIDER_ADAPTERS.values():
+            if hasattr(adapter, "proxy_providers"):
+                providers.extend(adapter.proxy_providers(
+                    ctx = ctx,
+                    actual = actual,
+                    deps = deps,
+                    is_unsupported = True,
+                ))
+        return providers
 
     if deps:
         # Merge PyInfo from actual + deps using the standard pycross merge utility.
@@ -116,7 +141,7 @@ def _pycross_library_proxy_impl(ctx):
     else:
         # Fast path for thin-repo and deps-free proxies: forward providers directly
         # without instantiating PyInfoBuilder or wrapping depsets.
-        py_info = actual[PyInfo]
+        py_info = actual[PyInfo] if PyInfo in actual else PyInfo(transitive_sources = depset())
         runfiles = actual[DefaultInfo].default_runfiles
 
     providers = [
@@ -138,6 +163,15 @@ def _pycross_library_proxy_impl(ctx):
     # Forward OutputGroupInfo (e.g., dist_info) if present.
     if OutputGroupInfo in actual:
         providers.append(actual[OutputGroupInfo])
+
+    for adapter in PROVIDER_ADAPTERS.values():
+        if hasattr(adapter, "proxy_providers"):
+            providers.extend(adapter.proxy_providers(
+                ctx = ctx,
+                actual = actual,
+                deps = deps,
+                is_unsupported = False,
+            ))
 
     return providers
 
@@ -172,21 +206,22 @@ def make_library_proxy_rule(
         actual_doc = "The primary target to forward providers from. When omitted, only merges `deps`."
     else:
         actual_doc = "The primary target to forward providers from."
+    py_providers = [[PyInfo]] + [[p] for p in EXTRA_PY_INFO_PROVIDERS]
     actual_kwargs = {
-        "providers": [PyInfo],
+        "providers": py_providers,
         "doc": actual_doc,
     }
     if cfg != None or not supports_deps:
         actual_kwargs["mandatory"] = True
     if cfg != None:
         actual_kwargs["cfg"] = cfg
-    attrs = {
+    attrs = dict({
         "actual": attr.label(**actual_kwargs),
-    }
+    }, **EXTRA_PROXY_ATTRS)
     if supports_deps:
         attrs["deps"] = attr.label_list(
             default = [],
-            providers = [PyInfo],
+            providers = py_providers,
             doc = "Additional dependencies to merge into the PyInfo provider.",
         )
         attrs["package"] = attr.string(
@@ -285,9 +320,9 @@ def make_file_proxy_rule(cfg = None, platform_mandatory = False, doc = None):
     }
     if cfg != None:
         actual_kwargs["cfg"] = cfg
-    attrs = {
+    attrs = dict({
         "actual": attr.label(**actual_kwargs),
-    }
+    }, **EXTRA_PROXY_ATTRS)
     if cfg != None:
         attrs["platform"] = attr.label(
             mandatory = platform_mandatory,

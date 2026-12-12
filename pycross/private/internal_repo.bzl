@@ -5,10 +5,52 @@ load(":lock_attrs.bzl", "CONFIGURE_TOOLCHAINS_ATTRS")
 INTERNAL_REPO_NAME = "rules_pycross_internal"
 
 _python_bzl = """\
+load("@rules_pycross_internal_config//:provider_adapters.bzl", "EXTRA_INTERNAL_TOOL_CONFIG_SETTINGS")
 load("@rules_python//python:defs.bzl", _py_library = "py_library")
 load("{python_defs}", _py_binary = "py_binary", _py_test = "py_test")
 
 _GLIBC = {{"@rules_python//python/config_settings:py_linux_libc": "glibc"}}
+
+def _reset_settings_impl(settings, attr):
+    _ = (settings, attr)
+    return dict(EXTRA_INTERNAL_TOOL_CONFIG_SETTINGS)
+
+_reset_settings_transition = transition(
+    implementation = _reset_settings_impl,
+    inputs = [],
+    outputs = sorted(EXTRA_INTERNAL_TOOL_CONFIG_SETTINGS.keys()),
+) if EXTRA_INTERNAL_TOOL_CONFIG_SETTINGS else None
+
+def _internal_tool_wrapper_impl(ctx):
+    actual = ctx.attr.actual
+    src_exe = actual[DefaultInfo].files_to_run.executable
+    out = ctx.actions.declare_file(ctx.attr.name + (".exe" if src_exe.extension == "exe" else ""))
+    ctx.actions.symlink(
+        output = out,
+        target_file = src_exe,
+        is_executable = True,
+    )
+    runfiles = ctx.runfiles().merge(actual[DefaultInfo].default_runfiles)
+    return [
+        DefaultInfo(
+            executable = out,
+            files = depset([out], transitive = [actual[DefaultInfo].files]),
+            runfiles = runfiles,
+        ),
+    ]
+
+_internal_tool_wrapper = rule(
+    implementation = _internal_tool_wrapper_impl,
+    attrs = {{
+        "actual": attr.label(
+            executable = True,
+            cfg = "target",
+            mandatory = True,
+        ),
+    }},
+    cfg = _reset_settings_transition,
+    executable = True,
+) if EXTRA_INTERNAL_TOOL_CONFIG_SETTINGS else None
 
 def py_binary(name, config_settings = None, legacy_create_init = 0, **kwargs):
     # Internal tools run on the (glibc) exec host, even for musl targets,
@@ -16,6 +58,24 @@ def py_binary(name, config_settings = None, legacy_create_init = 0, **kwargs):
     # when legacy_create_init is left at -1).
     settings = dict(_GLIBC)
     settings.update(config_settings or {{}})
+    if _internal_tool_wrapper:
+        raw_name = name + "_pycross_raw"
+        visibility = kwargs.pop("visibility", None)
+        if "main" not in kwargs:
+            kwargs["main"] = name + ".py"
+        _py_binary(
+            name = raw_name,
+            config_settings = settings,
+            legacy_create_init = legacy_create_init,
+            visibility = ["//visibility:private"],
+            **kwargs
+        )
+        _internal_tool_wrapper(
+            name = name,
+            actual = ":" + raw_name,
+            visibility = visibility,
+        )
+        return
     _py_binary(
         name = name,
         config_settings = settings,
@@ -154,34 +214,121 @@ pycross_internal_repo = repository_rule(
     },
 )
 
+def _provider_adapters_bzl(provider_adapters):
+    if not provider_adapters:
+        return """\
+\"\"\"Generated provider adapter registry (none registered).\"\"\"
+
+PROVIDER_ADAPTERS = {}
+EXTRA_WHEEL_ATTRS = {}
+EXTRA_PROXY_ATTRS = {}
+EXTRA_EXEC_TRANSITION_CROSS_RESET = {}
+EXTRA_INTERNAL_TOOL_CONFIG_SETTINGS = {}
+EXTRA_LIBC_FLAGS = []
+EXTRA_PRECOMPILE_FLAGS = []
+EXTRA_PY_INFO_PROVIDERS = []
+"""
+    lines = ['"""Generated provider adapter registry."""', ""]
+    entries = []
+    for name in sorted(provider_adapters.keys()):
+        alias = "_adapter_" + name.replace("-", "_")
+        lines.append('load("{}", {} = "ADAPTER")'.format(provider_adapters[name], alias))
+        entries.append("{}: {}".format(json.encode(name), alias))
+    lines.extend([
+        "",
+        "PROVIDER_ADAPTERS = {{{}}}".format(", ".join(entries)),
+        "",
+        "def _merge_dict(field):",
+        "    out = {}",
+        "    for a in PROVIDER_ADAPTERS.values():",
+        "        out.update(getattr(a, field, {}))",
+        "    return out",
+        "",
+        "def _merge_list(field):",
+        "    out = []",
+        "    for a in PROVIDER_ADAPTERS.values():",
+        "        out.extend(getattr(a, field, []))",
+        "    return out",
+        "",
+        'EXTRA_WHEEL_ATTRS = _merge_dict("extra_wheel_attrs")',
+        'EXTRA_PROXY_ATTRS = _merge_dict("extra_proxy_attrs")',
+        'EXTRA_EXEC_TRANSITION_CROSS_RESET = _merge_dict("exec_transition_cross_reset")',
+        'EXTRA_INTERNAL_TOOL_CONFIG_SETTINGS = _merge_dict("internal_tool_config_settings")',
+        'EXTRA_LIBC_FLAGS = _merge_list("extra_libc_flags")',
+        'EXTRA_PRECOMPILE_FLAGS = _merge_list("extra_precompile_flags")',
+        'EXTRA_PY_INFO_PROVIDERS = _merge_list("extra_py_info_providers")',
+        "",
+    ])
+    return "\n".join(lines)
+
+def _wheel_hooks_bzl(wheel_metadata_hooks):
+    if not wheel_metadata_hooks:
+        return """\
+\"\"\"Generated repo-time wheel metadata hook registry (none registered).\"\"\"
+
+WHEEL_METADATA_HOOKS = {}
+"""
+    lines = ['"""Generated repo-time wheel metadata hook registry."""', ""]
+    entries = []
+    for name in sorted(wheel_metadata_hooks.keys()):
+        alias = "_hook_" + name.replace("-", "_")
+        lines.append('load("{}", {} = "derive_wheel_metadata")'.format(wheel_metadata_hooks[name], alias))
+        entries.append("{}: {}".format(json.encode(name), alias))
+    lines.extend([
+        "",
+        "WHEEL_METADATA_HOOKS = {{{}}}".format(", ".join(entries)),
+        "",
+    ])
+    return "\n".join(lines)
+
 def _pycross_internal_config_repo_impl(rctx):
     rctx.file("BUILD.bazel", """\
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 
-exports_files(["defaults.bzl"])
+exports_files(["defaults.bzl", "provider_adapters.bzl", "wheel_hooks.bzl"])
 
 bzl_library(
     name = "defaults",
     srcs = ["defaults.bzl"],
     visibility = ["//visibility:public"],
 )
+
+bzl_library(
+    name = "provider_adapters",
+    srcs = ["provider_adapters.bzl"],
+    visibility = ["//visibility:public"],
+)
+
+bzl_library(
+    name = "wheel_hooks",
+    srcs = ["wheel_hooks.bzl"],
+    visibility = ["//visibility:public"],
+)
 """)
     rctx.file("defaults.bzl", _defaults_bzl(rctx))
+    rctx.file("provider_adapters.bzl", _provider_adapters_bzl(rctx.attr.provider_adapters))
+    rctx.file("wheel_hooks.bzl", _wheel_hooks_bzl(rctx.attr.wheel_metadata_hooks))
     if hasattr(rctx, "repo_metadata"):
         return rctx.repo_metadata(reproducible = True)
     return None
 
 pycross_internal_config_repo = repository_rule(
     implementation = _pycross_internal_config_repo_impl,
-    attrs = CONFIGURE_TOOLCHAINS_ATTRS,
+    attrs = dict(
+        CONFIGURE_TOOLCHAINS_ATTRS,
+        provider_adapters = attr.string_dict(default = {}),
+        wheel_metadata_hooks = attr.string_dict(default = {}),
+    ),
 )
 
-def create_internal_repo(toolchains_attrs, **kwargs):
+def create_internal_repo(toolchains_attrs, provider_adapters = {}, wheel_metadata_hooks = {}, **kwargs):
     pycross_internal_repo(
         name = INTERNAL_REPO_NAME,
         **kwargs
     )
     pycross_internal_config_repo(
         name = "rules_pycross_internal_config",
+        provider_adapters = provider_adapters,
+        wheel_metadata_hooks = wheel_metadata_hooks,
         **toolchains_attrs
     )

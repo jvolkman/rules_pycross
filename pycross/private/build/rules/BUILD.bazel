@@ -14,6 +14,7 @@ bzl_library(
         "//pycross/private/build/actions:pep517_action",
         "//pycross/private/build/actions:repair_action",
         "@rules_cc//cc/common",
+        "@rules_pycross_internal_config//:provider_adapters",
         "@rules_python//python:py_info_bzl",
     ],
 )

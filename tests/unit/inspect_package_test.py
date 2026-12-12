@@ -1506,6 +1506,58 @@ class InspectPackageTest(unittest.TestCase):
         self.assertFalse((self.temp_path / "escape").exists())
         self.assertFalse((extract_root / "abs").exists())
 
+    def test_wheel_include_raw_files(self):
+        """include_raw_files exposes raw site/data files and console_scripts only when requested."""
+        wheel_path = self.create_zip(
+            "demo_pkg-1.0.0-py3-none-any.whl",
+            {
+                "demo_pkg/__init__.py": "",
+                "demo_pkg/core.py": "",
+                "demo_pkg-1.0.0.data/data/share/demo/info.txt": "hi",
+                "demo_pkg-1.0.0.dist-info/METADATA": "Name: demo-pkg\nVersion: 1.0.0\n",
+                "demo_pkg-1.0.0.dist-info/entry_points.txt": (
+                    "[console_scripts]\n"
+                    "demo-cli = demo_pkg.core:main [extra]\n"
+                    "[gui_scripts]\n"
+                    "demo-gui = demo_pkg.core:gui\n"
+                ),
+            },
+        )
+        default_res = inspect_wheel(wheel_path)
+        self.assertNotIn("raw_site_files", default_res)
+        self.assertNotIn("raw_data_files", default_res)
+        self.assertNotIn("console_scripts", default_res)
+
+        raw_res = inspect_wheel(wheel_path, include_raw_files=True)
+        self.assertEqual(
+            raw_res["raw_site_files"],
+            [
+                "demo_pkg-1.0.0.dist-info/METADATA",
+                "demo_pkg-1.0.0.dist-info/entry_points.txt",
+                "demo_pkg/__init__.py",
+                "demo_pkg/core.py",
+            ],
+        )
+        self.assertEqual(raw_res["raw_data_files"], ["share/demo/info.txt"])
+        self.assertEqual(raw_res["console_scripts"], ["demo-cli=demo_pkg.core:main"])
+
+    def test_sdist_include_raw_files_console_scripts(self):
+        """inspect_sdist emits console_scripts from [project.scripts] when include_raw_files is set."""
+        sdist_path = self.create_tarball(
+            "demo_sdist-1.0.0.tar.gz",
+            {
+                "demo_sdist-1.0.0/pyproject.toml": (
+                    '[project]\nname = "demo-sdist"\n[project.scripts]\nmy-tool = "demo_sdist.cli:run [dev]"\n'
+                ),
+                "demo_sdist-1.0.0/demo_sdist/__init__.py": "",
+            },
+        )
+        default_res = inspect_sdist(sdist_path)
+        self.assertNotIn("console_scripts", default_res)
+
+        raw_res = inspect_sdist(sdist_path, include_raw_files=True)
+        self.assertEqual(raw_res["console_scripts"], ["my-tool=demo_sdist.cli:run"])
+
 
 if __name__ == "__main__":
     unittest.main()

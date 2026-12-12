@@ -61,6 +61,7 @@ bzl_library(
     deps = [
         "//pycross/private:pep508_marker_values",  # keep
         "@rules_pycross_internal_config//:defaults",
+        "@rules_pycross_internal_config//:provider_adapters",
     ],
 )
 

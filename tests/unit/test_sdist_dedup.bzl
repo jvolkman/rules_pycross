@@ -304,6 +304,25 @@ def _test_wheel_file_build_metadata_paths_impl(env, target):
     env.expect.that_str(overridden).contains('package_name = "cowsay",')
     env.expect.that_str(overridden).contains('package_version = "6.1",')
     env.expect.that_str(overridden).contains('site_paths = ["custom_cowsay"],')
+    env.expect.that_bool("adapter_metadata_json" in overridden).equals(False)
+
+    # wheel_metadata_hooks emits namespaced adapter_metadata_json on pycross_wheel_metadata.
+    with_hook = render_wheel_file_build_for_testing(
+        filename = "foo-1.0.0-py3-none-any.whl",
+        inspection_data = {"site_paths": ["foo"], "raw_site_files": ["foo/__init__.py"]},
+        install_exclude_globs = ["tests/**"],
+        wheel_metadata_hooks = {
+            "demo": lambda data, *, install_exclude_globs, package_name, package_version: {
+                "pkg": package_name,
+                "ver": package_version,
+                "excluded": install_exclude_globs,
+                "files": data.get("raw_site_files", []),
+            },
+        },
+    )
+    env.expect.that_str(with_hook).contains("adapter_metadata_json = ")
+    env.expect.that_str(with_hook).contains('\\"demo\\"')
+    env.expect.that_str(with_hook).contains('\\"foo/__init__.py\\"')
 
 def _test_wheel_file_build_metadata_paths(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

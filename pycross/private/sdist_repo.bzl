@@ -6,6 +6,7 @@ The common logic is factored into _sdist_repo_common() so it can be called befor
 load("@pycross_backends//:registry.bzl", "BACKEND_CONFIGS", "BACKEND_TO_RULE", "DEFAULT_BACKEND")
 load("@pycross_backends//:sdist_dispatch.bzl", "SDIST_HOOKS", "SDIST_HOOK_FILES")
 load("@pypackaging.bzl", "pypackaging")
+load("@rules_pycross_internal_config//:wheel_hooks.bzl", "WHEEL_METADATA_HOOKS")
 load("//pycross/private:internal_repo.bzl", "exec_internal_tool")
 load("//pycross/private:util.bzl", "extract_pep508_name", "parse_package_key", "underscore_name")
 
@@ -70,7 +71,7 @@ def _resolve_backend(backend_to_rule, default_backend, pyproject_backend, build_
 
     return best_rule if best_rule else default_backend
 
-def _render_build_content(macro_attrs, backend_macro, rule_bzl, site_paths, bin_paths, extra_build_snippets = None):
+def _render_build_content(macro_attrs, backend_macro, rule_bzl, site_paths, bin_paths, extra_build_snippets = None, adapter_metadata_json = ""):
     """Render the BUILD.bazel content string for an sdist repo.
 
     Args:
@@ -80,6 +81,7 @@ def _render_build_content(macro_attrs, backend_macro, rule_bzl, site_paths, bin_
         site_paths: The site-packages paths for the package.
         bin_paths: The bin paths for the package.
         extra_build_snippets: Optional list of raw BUILD file content strings.
+        adapter_metadata_json: Optional JSON-encoded per-adapter metadata dict.
 
     Returns:
         The rendered BUILD.bazel file content.
@@ -88,6 +90,7 @@ def _render_build_content(macro_attrs, backend_macro, rule_bzl, site_paths, bin_
     for key, val in sorted(macro_attrs.items()):
         attr_lines.append("    {} = {},".format(key, val))
 
+    adapter_attr = "    adapter_metadata_json = {},\n".format(json.encode(adapter_metadata_json)) if adapter_metadata_json else ""
     build_content = """\nload("{rule_bzl}", "{backend_macro}")
 load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_metadata")
 
@@ -105,13 +108,14 @@ pycross_wheel_metadata(
     site_paths = {site_paths},
     site_paths_exact = False,
     bin_paths = {bin_paths},
-)
+{adapter_attr})
 """.format(
         rule_bzl = rule_bzl,
         backend_macro = backend_macro,
         attrs = "\n".join(attr_lines),
         site_paths = site_paths,
         bin_paths = bin_paths,
+        adapter_attr = adapter_attr,
     )
 
     if extra_build_snippets:
@@ -120,7 +124,7 @@ pycross_wheel_metadata(
 
     return build_content
 
-def _render_build_file(rctx, macro_attrs, backend_macro, site_paths, bin_paths, extra_build_snippets = None, backend_configs = None):
+def _render_build_file(rctx, macro_attrs, backend_macro, site_paths, bin_paths, extra_build_snippets = None, backend_configs = None, adapter_metadata_json = ""):
     """Render the BUILD.bazel file for an sdist repo.
 
     Args:
@@ -131,6 +135,7 @@ def _render_build_file(rctx, macro_attrs, backend_macro, site_paths, bin_paths, 
         bin_paths: The bin paths for the package.
         extra_build_snippets: Optional list of raw BUILD file content strings.
         backend_configs: Optional backend config registry override (defaults to `BACKEND_CONFIGS`).
+        adapter_metadata_json: Optional JSON-encoded per-adapter metadata dict.
     """
     configs = backend_configs if backend_configs != None else BACKEND_CONFIGS
     config = configs.get(backend_macro)
@@ -145,6 +150,7 @@ def _render_build_file(rctx, macro_attrs, backend_macro, site_paths, bin_paths, 
         site_paths,
         bin_paths,
         extra_build_snippets = extra_build_snippets,
+        adapter_metadata_json = adapter_metadata_json,
     )
 
     rctx.file("BUILD.bazel", build_content)
@@ -400,6 +406,8 @@ def _sdist_repo_common(rctx):
         inspect_args.extend(["--extract-files-dir", str(hook_files_dir)])
         for pattern in extract_patterns:
             inspect_args.extend(["--extract-file", pattern])
+    if WHEEL_METADATA_HOOKS:
+        inspect_args.append("--include-raw-files")
 
     exec_internal_tool(
         rctx,
@@ -420,6 +428,17 @@ def _sdist_repo_common(rctx):
     config = _compute_sdist_build_config(rctx.attr, metadata)
     site_paths = config.site_paths
     bin_paths = config.bin_paths
+    adapter_metadata = {}
+    for hook_name in sorted(WHEEL_METADATA_HOOKS.keys()):
+        hook_data = WHEEL_METADATA_HOOKS[hook_name](
+            metadata,
+            install_exclude_globs = [],
+            package_name = "",
+            package_version = "",
+        )
+        if hook_data:
+            adapter_metadata[hook_name] = hook_data
+    adapter_metadata_json = json.encode(adapter_metadata) if adapter_metadata else ""
 
     rctx.file("inspection.json", json.encode({
         "site_paths": site_paths,
@@ -443,7 +462,7 @@ def _sdist_repo_common(rctx):
         bin_paths = bin_paths,
         applied_override_config = config.applied_override_config,
         hook_files_dir = hook_files_dir,
-        render = lambda macro_attrs, backend_macro, extra_build_snippets = None: _render_build_file(rctx, macro_attrs, backend_macro, site_paths, bin_paths, extra_build_snippets),
+        render = lambda macro_attrs, backend_macro, extra_build_snippets = None: _render_build_file(rctx, macro_attrs, backend_macro, site_paths, bin_paths, extra_build_snippets, adapter_metadata_json = adapter_metadata_json),
     )
 
 # -- Default (generic) sdist repo rule --

@@ -7,8 +7,18 @@ load(":lock_attrs.bzl", "CONFIGURE_TOOLCHAINS_ATTRS")
 def _pycross_impl(module_ctx):
     interpreter_tag = None
     toolchains_tag = None
+    provider_adapters = {}
+    wheel_metadata_hooks = {}
 
     for module in module_ctx.modules:
+        for tag in module.tags.register_provider_adapter:
+            if tag.name not in provider_adapters or module.is_root:
+                provider_adapters[tag.name] = str(tag.adapter_bzl)
+                if tag.wheel_metadata_hook_bzl:
+                    wheel_metadata_hooks[tag.name] = str(tag.wheel_metadata_hook_bzl)
+                elif tag.name in wheel_metadata_hooks:
+                    wheel_metadata_hooks.pop(tag.name)
+
         if module.name != "rules_pycross" and not module.is_root:
             continue
 
@@ -47,6 +57,8 @@ def _pycross_impl(module_ctx):
 
     create_internal_repo(
         toolchains_attrs = toolchains_attrs,
+        provider_adapters = provider_adapters,
+        wheel_metadata_hooks = wheel_metadata_hooks,
         python_interpreter_target = python_interpreter_target,
         python_defs_file = python_defs_file,
     )
@@ -73,6 +85,22 @@ pycross = module_extension(
         "configure_toolchains": tag_class(
             doc = "Restrict the Python versions and set platform version constraints.",
             attrs = CONFIGURE_TOOLCHAINS_ATTRS,
+        ),
+        "register_provider_adapter": tag_class(
+            doc = "Register a provider adapter (e.g. for an alternate Python ruleset) to emit/merge extra providers on wheel libraries and proxies.",
+            attrs = {
+                "name": attr.string(
+                    mandatory = True,
+                    doc = "Unique adapter name (e.g. 'rules_py').",
+                ),
+                "adapter_bzl": attr.label(
+                    mandatory = True,
+                    doc = "Label of a .bzl file exporting `ADAPTER`.",
+                ),
+                "wheel_metadata_hook_bzl": attr.label(
+                    doc = "Optional label of a lightweight .bzl file exporting `derive_wheel_metadata` for repo-time wheel/sdist metadata derivation.",
+                ),
+            },
         ),
     },
 )

@@ -11,6 +11,7 @@ pycross = use_extension("@rules_pycross//pycross/extensions:pycross.bzl", "pycro
 pycross.configure_interpreter(<a href="#pycross.configure_interpreter-python_defs_file">python_defs_file</a>, <a href="#pycross.configure_interpreter-python_interpreter_target">python_interpreter_target</a>)
 pycross.configure_toolchains(<a href="#pycross.configure_toolchains-glibc_version">glibc_version</a>, <a href="#pycross.configure_toolchains-macos_version">macos_version</a>, <a href="#pycross.configure_toolchains-musl_version">musl_version</a>, <a href="#pycross.configure_toolchains-platforms">platforms</a>, <a href="#pycross.configure_toolchains-python_versions">python_versions</a>,
                              <a href="#pycross.configure_toolchains-register_toolchains">register_toolchains</a>)
+pycross.register_provider_adapter(<a href="#pycross.register_provider_adapter-name">name</a>, <a href="#pycross.register_provider_adapter-adapter_bzl">adapter_bzl</a>, <a href="#pycross.register_provider_adapter-wheel_metadata_hook_bzl">wheel_metadata_hook_bzl</a>)
 </pre>
 
 Configure rules_pycross.
@@ -47,5 +48,19 @@ Restrict the Python versions and set platform version constraints.
 | <a id="pycross.configure_toolchains-platforms"></a>platforms |  Deprecated: no-op kept for backwards compatibility. Target platforms are determined by Bazel's `--platforms` flag and registered `rules_python` toolchains.   | List of strings | optional |  `[]`  |
 | <a id="pycross.configure_toolchains-python_versions"></a>python_versions |  The list of Python versions to support in by default in Pycross builds. These strings will be X.Y or X.Y.Z depending on how versions were registered with rules_python. By default all registered versions are supported.   | List of strings | optional |  `[]`  |
 | <a id="pycross.configure_toolchains-register_toolchains"></a>register_toolchains |  Register toolchains for all rules_python-registered interpreters.   | Boolean | optional |  `True`  |
+
+<a id="pycross.register_provider_adapter"></a>
+
+### register_provider_adapter
+
+Register a provider adapter (e.g. for an alternate Python ruleset) to emit/merge extra providers on wheel libraries and proxies.
+
+**Attributes**
+
+| Name  | Description | Type | Mandatory | Default |
+| :------------- | :------------- | :------------- | :------------- | :------------- |
+| <a id="pycross.register_provider_adapter-name"></a>name |  Unique adapter name (e.g. 'rules_py').   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="pycross.register_provider_adapter-adapter_bzl"></a>adapter_bzl |  Label of a .bzl file exporting `ADAPTER`.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |
+| <a id="pycross.register_provider_adapter-wheel_metadata_hook_bzl"></a>wheel_metadata_hook_bzl |  Optional label of a lightweight .bzl file exporting `derive_wheel_metadata` for repo-time wheel/sdist metadata derivation.   | <a href="https://bazel.build/concepts/labels">Label</a> | optional |  `None`  |
 
 

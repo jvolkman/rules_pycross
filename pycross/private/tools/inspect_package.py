@@ -245,6 +245,31 @@ def _parse_entry_points(content: str) -> set[str]:
     return scripts
 
 
+def _parse_console_scripts(content: str) -> list[str]:
+    """Extract `[console_scripts]` entries normalized to `name=module:func`."""
+    scripts: dict[str, str] = {}
+    in_section = False
+    for raw_line in content.splitlines():
+        line = raw_line.split(";", 1)[0].split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_section = line[1:-1].strip() == "console_scripts"
+            continue
+        if not in_section or "=" not in line:
+            continue
+        name, target = line.split("=", 1)
+        name = name.strip()
+        if ":" not in target:
+            continue
+        module, func_and_extras = target.split(":", 1)
+        module = module.strip()
+        func = func_and_extras.split("[", 1)[0].strip()
+        if name and module and func:
+            scripts[name] = f"{name}={module}:{func}"
+    return sorted(scripts.values())
+
+
 def _resolve_top_level_paths(
     all_files: set[str],
     top_level_dirs: set[str],
@@ -770,8 +795,12 @@ def find_installed_site_paths(lib_dir: Path) -> list[str]:
     return _classify_site_paths(all_files, top_level_dirs, root_files, read_file)
 
 
-def _find_wheel_paths(wheel_path: Path) -> tuple[list[str], list[str], list[str], list[str]]:
+def _find_wheel_paths(
+    wheel_path: Path,
+) -> tuple[list[str], list[str], list[str], list[str], list[str], list[str], list[str]]:
     all_files: set[str] = set()
+    raw_site_files: set[str] = set()
+    raw_data_files: set[str] = set()
     top_level_dirs: set[str] = set()
     root_files: set[str] = set()
 
@@ -787,6 +816,8 @@ def _find_wheel_paths(wheel_path: Path) -> tuple[list[str], list[str], list[str]
         for name in z.namelist():
             parts = name.split("/")
             if parts[0].endswith(".dist-info"):
+                if not name.endswith("/"):
+                    raw_site_files.add(name)
                 if entry_points_member is None and len(parts) == 2 and parts[1] == "entry_points.txt":
                     entry_points_member = name
                 continue
@@ -799,12 +830,15 @@ def _find_wheel_paths(wheel_path: Path) -> tuple[list[str], list[str], list[str]
                     bin_paths.add(top_level_name)
                 elif scheme == "data":
                     data_paths.add(top_level_name)
+                    if not name.endswith("/"):
+                        raw_data_files.add("/".join(parts[2:]))
                 elif scheme == "headers":
                     include_paths.add(top_level_name)
                 elif scheme in ("purelib", "platlib"):
                     if not name.endswith("/"):
                         adjusted_name = "/".join(parts[2:])
                         all_files.add(adjusted_name)
+                        raw_site_files.add(adjusted_name)
                         members[adjusted_name] = name
                     if len(parts) >= 4:
                         top_level_dirs.add(parts[2])
@@ -816,6 +850,7 @@ def _find_wheel_paths(wheel_path: Path) -> tuple[list[str], list[str], list[str]
                 continue
             if not name.endswith("/"):
                 all_files.add(name)
+                raw_site_files.add(name)
                 members[name] = name
             if len(parts) >= 2:
                 top_level_dirs.add(parts[0])
@@ -827,10 +862,21 @@ def _find_wheel_paths(wheel_path: Path) -> tuple[list[str], list[str], list[str]
 
         site_paths = _classify_site_paths(all_files, top_level_dirs, root_files, read_file)
 
+        console_scripts: list[str] = []
         if entry_points_member is not None:
-            bin_paths.update(_parse_entry_points(z.read(entry_points_member).decode("utf-8")))
+            ep_content = z.read(entry_points_member).decode("utf-8")
+            bin_paths.update(_parse_entry_points(ep_content))
+            console_scripts = _parse_console_scripts(ep_content)
 
-    return site_paths, sorted(bin_paths), sorted(data_paths), sorted(include_paths)
+    return (
+        site_paths,
+        sorted(bin_paths),
+        sorted(data_paths),
+        sorted(include_paths),
+        sorted(raw_site_files),
+        sorted(raw_data_files),
+        console_scripts,
+    )
 
 
 def inspect_sdist(
@@ -839,6 +885,7 @@ def inspect_sdist(
     pre_build_patches: list[Path] | None = None,
     extract_files_dir: Optional[Path] = None,
     extract_file_patterns: Sequence[str] = (),
+    include_raw_files: bool = False,
 ) -> dict:
     if pre_build_patches:
         content, site_paths = _inspect_patched_sdist(
@@ -873,11 +920,20 @@ def inspect_sdist(
     build_system = pyproject.get("build-system", {})
     project = pyproject.get("project", {})
     bin_paths: set[str] = set()
+    console_scripts: list[str] = []
     if isinstance(project, dict):
         for table_name in ("scripts", "gui-scripts"):
             scripts = project.get(table_name)
             if isinstance(scripts, dict):
                 bin_paths.update(scripts.keys())
+                if include_raw_files and table_name == "scripts":
+                    for script_name, target in sorted(scripts.items()):
+                        if isinstance(target, str) and ":" in target:
+                            module, func_and_extras = target.split(":", 1)
+                            module = module.strip()
+                            func = func_and_extras.split("[", 1)[0].strip()
+                            if script_name.strip() and module and func:
+                                console_scripts.append(f"{script_name.strip()}={module}:{func}")
 
     result = {
         "build_backend": build_system.get("build-backend", PEP517_DEFAULT_BACKEND),
@@ -888,20 +944,35 @@ def inspect_sdist(
         "data_paths": [],
         "include_paths": [],
     }
+    if include_raw_files:
+        result["console_scripts"] = sorted(console_scripts)
     if warnings:
         result["warnings"] = warnings
     return result
 
 
-def inspect_wheel(wheel_path: Path) -> dict:
-    site_paths, bin_paths, data_paths, include_paths = _find_wheel_paths(wheel_path)
+def inspect_wheel(wheel_path: Path, include_raw_files: bool = False) -> dict:
+    (
+        site_paths,
+        bin_paths,
+        data_paths,
+        include_paths,
+        raw_site_files,
+        raw_data_files,
+        console_scripts,
+    ) = _find_wheel_paths(wheel_path)
 
-    return {
+    result: dict = {
         "site_paths": site_paths,
         "bin_paths": bin_paths,
         "data_paths": data_paths,
         "include_paths": include_paths,
     }
+    if include_raw_files:
+        result["raw_site_files"] = raw_site_files
+        result["raw_data_files"] = raw_data_files
+        result["console_scripts"] = console_scripts
+    return result
 
 
 def main():
@@ -933,6 +1004,12 @@ def main():
         default=[],
         help="Pattern of sdist files (relative to archive root, supports **/ prefix) to extract into --extract-files-dir.",
     )
+    parser.add_argument(
+        "--include-raw-files",
+        action="store_true",
+        default=False,
+        help="Include raw_site_files, raw_data_files, and console_scripts for repo-time wheel metadata hooks.",
+    )
     args = parser.parse_args()
 
     if args.sdist:
@@ -942,9 +1019,10 @@ def main():
             pre_build_patches=args.pre_build_patches,
             extract_files_dir=args.extract_files_dir,
             extract_file_patterns=args.extract_files,
+            include_raw_files=args.include_raw_files,
         )
     elif args.wheel:
-        data = inspect_wheel(args.wheel)
+        data = inspect_wheel(args.wheel, include_raw_files=args.include_raw_files)
     else:
         print("Must specify either --sdist or --wheel", file=sys.stderr)
         sys.exit(1)
