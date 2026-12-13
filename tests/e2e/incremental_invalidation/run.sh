@@ -4,12 +4,12 @@ set -euo pipefail
 # Verifies O(1) incremental repository invalidation and re-fetching on a
 # single-package version bump (#443): bumping six 1.16.0 -> 1.17.0 regenerates
 # ONLY @uv__pkg_six and creates/fetches ONLY the new global wheel repo
-# pypi_six_1_17_0_*, leaving:
+# w_six_*, leaving:
 #   - @uv (thin member facade)
 #   - @uv__state (workspace variant state, reset.bzl, _backend/)
 #   - @uv__pkg_python_dateutil (upstream spoke depending directly on six)
 #   - @uv__pkg_cowsay (sibling spoke)
-#   - their global wheel repos (pypi_cowsay_*, pypi_python_dateutil_*)
+#   - their global wheel repos (w_cowsay_*, w_python_dateutil_*)
 # with identical fingerprints and zero Starlark repository re-fetches.
 # Note: because global wheel repos keep versioned names for cross-workspace
 # deduplication and --repo_contents_cache sharing, Bazel's extension-wide
@@ -144,11 +144,16 @@ def find_single(entries, substr):
     assert len(matches) == 1, f"Expected single repo matching {substr!r} in {sorted(entries)}, got {matches}"
     return matches[0]
 
-cowsay_whl = find_single(before, "pypi_cowsay_6_1_")
-dateutil_whl = find_single(before, "pypi_python_dateutil_2_9_0_post0_")
-six_v1_whl = find_single(before, "pypi_six_1_16_0_")
-six_v2_whl = find_single(after, "pypi_six_1_17_0_")
-assert six_v2_whl not in before, f"Expected {six_v2_whl} to be newly created after bump"
+cowsay_whl = find_single(before, "w_cowsay_")
+dateutil_whl = find_single(before, "w_python_dateutil_")
+six_v1_whl = find_single(before, "w_six_")
+new_six_whls = [
+    k for k in after
+    if k.startswith(prefix + "w_six_") and k not in before
+]
+assert len(new_six_whls) == 1, f"Expected single new w_six_* repo in {sorted(after)}, got {new_six_whls}"
+six_v2_whl = new_six_whls[0]
+assert six_v2_whl != six_v1_whl, f"Expected new six wheel repo distinct from {six_v1_whl}"
 
 unchanged_repos = [
     prefix + "uv",
@@ -167,17 +172,17 @@ assert six_spoke in before and six_spoke in after, f"Missing bumped spoke {six_s
 assert before[six_spoke] != after[six_spoke], f"Expected bumped spoke {six_spoke} fingerprint to change!"
 
 # Ensure ONLY @uv__pkg_six changed among workspace repos, and ONLY six's new
-# wheel repo was created among global pypi_* repos.
+# wheel repo was created among global w_* repos.
 all_uv_repos = {k for k in set(before) | set(after) if k.startswith(prefix + "uv")}
 actual_changed_uv = {k for k in all_uv_repos if before.get(k) != after.get(k)}
 assert actual_changed_uv == {six_spoke}, (
     f"Unexpected workspace repo invalidation set: actual={sorted(actual_changed_uv)}, expected={[six_spoke]}"
 )
 
-all_pypi_repos = {k for k in set(before) | set(after) if k.startswith(prefix + "pypi_")}
-actual_changed_pypi = {k for k in all_pypi_repos if before.get(k) != after.get(k)}
-assert actual_changed_pypi == {six_v2_whl}, (
-    f"Unexpected pypi_* repo changes: actual={sorted(actual_changed_pypi)}, expected={[six_v2_whl]} (six_v1={six_v1_whl})"
+all_wheel_repos = {k for k in set(before) | set(after) if k.startswith(prefix + "w_")}
+actual_changed_wheels = {k for k in all_wheel_repos if before.get(k) != after.get(k)}
+assert actual_changed_wheels == {six_v2_whl}, (
+    f"Unexpected w_* repo changes: actual={sorted(actual_changed_wheels)}, expected={[six_v2_whl]} (six_v1={six_v1_whl})"
 )
 
 with gzip.open(profile_path, "rt", encoding="utf-8") as fh:
@@ -208,6 +213,6 @@ assert not unexpected_fetches, (
 print(
     f"Verified O(1) incremental repo invalidation: "
     f"fetched={sorted(starlark_fetched_repos)}, unchanged={len(unchanged_repos)} repos "
-    f"(including @uv, @uv__state, upstream @uv__pkg_python_dateutil, and global pypi_* wheel repos)"
+    f"(including @uv, @uv__state, upstream @uv__pkg_python_dateutil, and global w_* wheel repos)"
 )
 PY

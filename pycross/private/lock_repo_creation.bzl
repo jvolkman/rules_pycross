@@ -45,6 +45,7 @@ load(
     "parse_package_key",
     "sanitize_name",
     "sdist_builds_disallowed",
+    "underscore_name",
 )
 load("//pycross/private:variant_util.bzl", "split_variant_tokens", "variant_item_qname", "variant_set_suffix")
 load("//pycross/private:wheel_file.bzl", "pycross_wheel_file")
@@ -165,12 +166,15 @@ def _wheel_mods_key(wheel_mods):
         return None
     return tuple([(attr_name, tuple(norm[attr_name])) for attr_name in _WHEEL_MOD_ATTRS if attr_name in norm])
 
-def _wheel_mods_suffix(wheel_mods):
-    """Return `_w_<hash8>` when `wheel_mods` is non-empty, else empty string."""
-    norm = _normalize_wheel_mods(wheel_mods)
-    if not norm:
-        return ""
-    return "_w_" + hex_hash8(json.encode(norm))
+def _wheel_repo_pkg_name(filename):
+    """Extract the sanitized canonical package name prefix from a wheel filename."""
+    stem = filename[:-4] if filename.endswith(".whl") else filename
+    return sanitize_name(underscore_name(stem.split("-")[0]))
+
+def _wheel_repo_name(filename, digest):
+    """Return a compact wheel repository name `w_<pkg>_<digest>` (or `w_<digest>`)."""
+    pkg = _wheel_repo_pkg_name(filename)
+    return "w_{}_{}".format(pkg, digest) if pkg else "w_{}".format(digest)
 
 def _remote_file_dedup_key(key, file, index_tuple, wheel_mods = None):
     """Return the cross-workspace deduplication key for a remote file.
@@ -189,12 +193,27 @@ def _remote_file_dedup_key(key, file, index_tuple, wheel_mods = None):
     return (key, eff_indexes, mods_key)
 
 def _remote_file_repo_name(key, file, indexes, wheel_mods = None):
-    """Return the Bazel repository name for a remote file."""
+    """Return the Bazel repository name for a remote file.
+
+    Wheel repos host installed `site-packages` on `sys.path`, so keep their names
+    compact (`w_<pkg>_<hash8>`) rather than embedding full wheel filenames and
+    platform tags, which bloat `PYTHONPATH` and Windows paths.
+    """
+    if file["name"].endswith(".whl"):
+        eff_indexes = () if (file.get("urls") or file.get("index") or not indexes) else tuple(indexes)
+        norm_mods = _normalize_wheel_mods(wheel_mods)
+        digest = hex_hash8(json.encode({
+            "k": key,
+            "i": list(eff_indexes),
+            "m": norm_mods,
+        }))
+        return _wheel_repo_name(file["name"], digest)
+
     base_repo = "pypi_{}".format(sanitize_name(key.replace("/", "_")))
     if not (file.get("urls") or file.get("index") or not indexes):
         idx_hash = "%x" % (hash("|".join(indexes)) & 0xffffffff)
         base_repo = "{}_idx_{}".format(base_repo, idx_hash)
-    return base_repo + _wheel_mods_suffix(wheel_mods)
+    return base_repo
 
 def _remote_file_dedup_key_and_repo_name(key, file, indexes, wheel_mods = None):
     """Return (dedup_key, repo_name) for a remote file."""
@@ -207,12 +226,12 @@ def _local_wheel_dedup_key_and_repo_name(label, filename, wheel_mods = None):
     """Return (dedup_key, repo_name) for a local wheel file."""
     mods_key = _wheel_mods_key(wheel_mods)
     dedup_key = ("local", label, mods_key) if mods_key != None else ("local", label)
-    repo_name = "pypi__local_{}_{}{}".format(
-        sanitize_name(filename),
-        hex_hash8(label),
-        _wheel_mods_suffix(wheel_mods),
-    )
-    return (dedup_key, repo_name)
+    norm_mods = _normalize_wheel_mods(wheel_mods)
+    digest = hex_hash8(json.encode({
+        "l": label,
+        "m": norm_mods,
+    }))
+    return (dedup_key, _wheel_repo_name(filename, digest))
 
 def _allocate_unique_repo_name(base_name, dedup_key, used_repo_names):
     """Return `base_name`, disambiguating with a deterministic suffix on hash collisions."""
@@ -508,6 +527,11 @@ def create_repos(
 
     all_remote_files = {}
     used_remote_file_repos = {}
+    for ws_name, ws in workspaces.items():
+        used_remote_file_repos[ws_name] = None
+        used_remote_file_repos[state_repo_name(ws_name)] = None
+        for repo in ws.repos:
+            used_remote_file_repos[repo.name] = None
 
     # Build per-workspace, per-package override configs from registered override files.
     override_configs = {}

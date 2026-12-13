@@ -10,8 +10,9 @@ bazel test "$@" //... --test_output=errors
 #   and cyc-x (Tier 2 install-only reset despite its variant-gated iniconfig dep)
 #   install once.
 # - Each iniconfig fork installs once.
-installs=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//...))' \
-  --output=text 2>/dev/null | grep "^  Outputs:")
+installs_aquery=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//...))' \
+  --output=text 2>/dev/null)
+installs=$(grep "^  Outputs:" <<<"$installs_aquery")
 
 assert_installs() {
   local pattern="$1"
@@ -25,13 +26,19 @@ assert_installs() {
   fi
 }
 
-assert_installs "pypi__local_above_1_0_0_[^/]*/install" 1
-assert_installs "pypi__local_cyc_p_1_0_0_[^/]*/install" 1
-assert_installs "pypi__local_cyc_q_1_0_0_[^/]*/install" 1
-assert_installs "pypi__local_cyc_y_1_0_0_[^/]*/install" 1
-assert_installs "pypi__local_cyc_x_1_0_0_[^/]*/install" 1
-assert_installs "pypi_iniconfig_1_1_1_[^/]*/install" 1
-assert_installs "pypi_iniconfig_2_0_0_[^/]*/install" 1
+assert_installs "w_above_[0-9a-f]\{8\}/i" 1
+assert_installs "w_cyc_p_[0-9a-f]\{8\}/i" 1
+assert_installs "w_cyc_q_[0-9a-f]\{8\}/i" 1
+assert_installs "w_cyc_y_[0-9a-f]\{8\}/i" 1
+assert_installs "w_cyc_x_[0-9a-f]\{8\}/i" 1
+assert_installs "w_iniconfig_[0-9a-f]\{8\}/i" 2
+for whl in "iniconfig-1\.1\.1-" "iniconfig-2\.0\.0-"; do
+  if ! grep -q "$whl" <<<"$installs_aquery"; then
+    echo "Expected wheel ${whl} in cycle+conflict installs, got:"
+    echo "$installs_aquery" | grep -E "^  (Inputs|Outputs):"
+    exit 1
+  fi
+done
 
 total=$(wc -l <<<"$installs" | tr -d ' ')
 if [[ "$total" != 7 ]]; then

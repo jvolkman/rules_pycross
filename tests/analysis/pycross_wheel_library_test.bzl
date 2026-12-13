@@ -1437,6 +1437,47 @@ def _test_pycross_wheel_library_match_install_exclude_globs_impl(env, target):
     action.argv().contains_at_least(["--match-install-exclude-glob", "*manylinux*", "*.so.debug"])
     action.argv().contains_at_least(["--match-install-exclude-glob", "*win*", "*.pdb"])
 
+def _test_pycross_wheel_library_out_dir(name):
+    util.helper_target(
+        pycross_wheel_library,
+        name = name + "_subject",
+        out_dir = "custom_out_dir_i",
+        wheel = "test-1.0-py3-none-any.whl",
+        package_name = "test",
+        package_version = "1.0",
+    )
+    util.helper_target(
+        pycross_wheel_library,
+        name = name + "_invalid",
+        out_dir = "bad/dir",
+        wheel = "test-1.0-py3-none-any.whl",
+    )
+    analysis_test(
+        name = name + "_ok",
+        target = ":" + name + "_subject",
+        impl = _test_pycross_wheel_library_out_dir_impl,
+    )
+    analysis_test(
+        name = name + "_invalid_fails",
+        target = ":" + name + "_invalid",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("out_dir must be a single path segment"),
+        ),
+    )
+    native.test_suite(
+        name = name,
+        tests = [":" + name + "_ok", ":" + name + "_invalid_fails"],
+    )
+
+def _test_pycross_wheel_library_out_dir_impl(env, target):
+    out = target[PycrossExtractedWheelInfo].site_packages
+    env.expect.that_str(out.basename).equals("custom_out_dir_i")
+    imports = target[PyInfo].imports.to_list()
+    env.expect.that_bool(any([imp.endswith("/custom_out_dir_i/site-packages") for imp in imports])).equals(True)
+    dist_info = target[OutputGroupInfo].dist_info.to_list()
+    env.expect.that_str(dist_info[0].short_path).contains("custom_out_dir_i.dist_info/entry_points.txt")
+
 def pycross_wheel_library_test_suite(name):
     test_suite(
         name = name,
@@ -1444,6 +1485,7 @@ def pycross_wheel_library_test_suite(name):
             _test_pycross_patch_wheel_basic,
             _test_pycross_patch_wheel_unsupported_passthrough,
             _test_pycross_wheel_library_match_install_exclude_globs,
+            _test_pycross_wheel_library_out_dir,
             _test_pycross_wheel_library_basic,
             _test_pycross_wheel_library_no_package_name,
             _test_pycross_wheel_library_no_match_deferred,

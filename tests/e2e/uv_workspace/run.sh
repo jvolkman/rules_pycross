@@ -11,7 +11,7 @@ installs=$(bazel aquery "$@" \
   'mnemonic("PycrossWheelInstall", deps(//:test_cross_repo + //:test_standalone_cross_repo))' \
   --output=text 2>/dev/null | grep "^  Outputs:")
 
-for pkg in "pypi_six_[^/]*/install" "pypi_attrs_[^/]*/install"; do
+for pkg in "w_six_[0-9a-f]\{8\}/i" "w_attrs_[0-9a-f]\{8\}/i"; do
   count=$(grep -c "${pkg} (TreeArtifact)" <<<"$installs" || true)
   if [[ "$count" != 1 ]]; then
     echo "Expected 1 shared install matching ${pkg} across workspaces, got ${count}:"
@@ -20,10 +20,9 @@ for pkg in "pypi_six_[^/]*/install" "pypi_attrs_[^/]*/install"; do
   fi
 done
 
-regex_custom=$(grep -c "pypi_regex_[^/]*_w_[0-9a-f]\{8\}/install (TreeArtifact)" <<<"$installs" || true)
-regex_total=$(grep -c "pypi_regex_[^/]*/install (TreeArtifact)" <<<"$installs" || true)
-if [[ "$regex_total" != 2 || "$regex_custom" != 1 ]]; then
-  echo "Expected 2 distinct regex installs (1 plain + 1 customized _w_), got total=${regex_total}, custom=${regex_custom}:"
+regex_total=$(grep -c "w_regex_[0-9a-f]\{8\}/i (TreeArtifact)" <<<"$installs" || true)
+if [[ "$regex_total" != 2 ]]; then
+  echo "Expected 2 distinct regex installs (1 plain + 1 customized), got total=${regex_total}:"
   echo "$installs"
   exit 1
 fi
