@@ -299,8 +299,11 @@ def _build_venv_symlinks(
     return venv_symlinks
 
 def _pycross_wheel_library_impl(ctx):
-    out = ctx.actions.declare_directory(ctx.attr.name)
-    entry_points = ctx.actions.declare_file(ctx.attr.name + ".dist_info/entry_points.txt")
+    out_dir = ctx.attr.out_dir or ctx.attr.name
+    if "/" in out_dir or "\\" in out_dir or out_dir in (".", ".."):
+        fail("out_dir must be a single path segment, got '{}'".format(out_dir))
+    out = ctx.actions.declare_directory(out_dir)
+    entry_points = ctx.actions.declare_file(out_dir + ".dist_info/entry_points.txt")
     dist_info_dir = None
     if ctx.attr.package_name and ctx.attr.package_version:
         dist_info_dir = "{}-{}.dist-info".format(
@@ -360,7 +363,7 @@ def _pycross_wheel_library_impl(ctx):
     imp = paths.join(
         ctx.label.workspace_name or ctx.workspace_name,  # Default to the local workspace.
         ctx.label.package,
-        ctx.label.name,
+        out_dir,
         "site-packages",  # we put lib files in this subdirectory.
     )
 
@@ -449,6 +452,9 @@ _WHEEL_LIBRARY_ATTRS = dict({
     "post_install_patches": attr.label_list(
         doc = "A list of patches to apply after installation.",
         allow_files = True,
+    ),
+    "out_dir": attr.string(
+        doc = "Optional output directory name for the installed wheel TreeArtifact (defaults to the target's `name`).",
     ),
     "package_name": attr.string(
         doc = "The name of the package. Used for providing PycrossPackageInfo.",

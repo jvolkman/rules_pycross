@@ -6,9 +6,9 @@ load("//pycross/private:internal_repo.bzl", "exec_internal_tool")
 load("//pycross/private:pypi_file.bzl", "DEFAULT_INDEX", "resolve_pypi_file", "warn_unverified_download")
 
 _INSTALL_VARIANTS = (
-    ("install", None),
-    ("install_precompile", "enabled"),
-    ("install_no_precompile", "disabled"),
+    ("install", "i", None),
+    ("install_precompile", "ip", "enabled"),
+    ("install_no_precompile", "in", "disabled"),
 )
 
 def _render_wheel_file_build(
@@ -46,11 +46,12 @@ def _render_wheel_file_build(
         ")",
     ]
 
-    for target_name, precompile_mode in _INSTALL_VARIANTS:
+    for target_name, out_dir, precompile_mode in _INSTALL_VARIANTS:
         lines.extend([
             "",
             "pycross_wheel_library(",
             "    name = {},".format(json.encode(target_name)),
+            "    out_dir = {},".format(json.encode(out_dir)),
             '    wheel = ":wheel",',
             "    package_name = {},".format(json.encode(package_name)),
             "    package_version = {},".format(json.encode(package_version)),

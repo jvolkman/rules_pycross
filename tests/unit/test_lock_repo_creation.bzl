@@ -68,9 +68,17 @@ def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
     fn = remote_file_dedup_key_and_repo_name_for_testing
     key = "pkg-1.0-py3-none-any.whl/deadbeef"
 
-    # Filename-only with no workspace indexes keeps the plain repo name.
+    # Filename-only wheel with no workspace indexes uses compact w_<pkg>_<hash8>.
     k_default, r_default = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [])
-    env.expect.that_str(r_default).equals("pypi_pkg_1_0_py3_none_any_whl_deadbeef")
+    env.expect.that_bool(r_default.startswith("w_pkg_")).equals(True)
+    env.expect.that_int(len(r_default)).equals(len("w_pkg_") + 8)
+
+    # Non-wheel remote files (sdists) keep pypi_<sanitized_key> (and _idx_ when workspace indexes apply).
+    sdist_key = "foo-1.0.tar.gz/deadbeef"
+    _ks_def, rs_def = fn(sdist_key, {"name": "foo-1.0.tar.gz"}, [])
+    _ks_idx, rs_idx = fn(sdist_key, {"name": "foo-1.0.tar.gz"}, ["https://a.example.com/simple/"])
+    env.expect.that_str(rs_def).equals("pypi_foo_1_0_tar_gz_deadbeef")
+    env.expect.that_str(rs_idx).contains("_idx_")
 
     # Different workspace pypi_indexes get distinct dedup keys and distinct repo names.
     k_idx_a, r_idx_a = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, ["https://a.example.com/simple/"])
@@ -98,9 +106,14 @@ def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
     env.expect.that_bool(k_pkg_idx == k_default).equals(True)
     env.expect.that_str(r_pkg_idx).equals(r_default)
 
-    # Punctuation-heavy keys (epochs, local versions, URL query chars) sanitize cleanly.
-    _k_punct, r_punct = fn("foo-1!2.0+cu121-cp312-cp312-linux_x86_64.whl/abcd", {"name": "foo-1!2.0+cu121-cp312-cp312-linux_x86_64.whl"}, [])
-    env.expect.that_str(r_punct).equals("pypi_foo_1_2_0_cu121_cp312_cp312_linux_x86_64_whl_abcd")
+    # Punctuation-heavy and multi-manylinux wheel filenames stay compact (w_<pkg>_<hash8>).
+    _k_punct, r_punct = fn(
+        "Foo.Bar-1!2.0+cu121-cp312-cp312-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl/abcd",
+        {"name": "Foo.Bar-1!2.0+cu121-cp312-cp312-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl"},
+        [],
+    )
+    env.expect.that_bool(r_punct.startswith("w_foo_bar_")).equals(True)
+    env.expect.that_int(len(r_punct)).equals(len("w_foo_bar_") + 8)
 
     # Wheel customizations fold into dedup keys and repo names, sharing identical mods (order-independent).
     k_mod_a, r_mod_a = fn(key, {"name": "pkg-1.0-py3-none-any.whl"}, [], wheel_mods = {"install_exclude_globs": ["b/**", "a/**"]})
@@ -119,10 +132,11 @@ def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
     env.expect.that_bool(k_mod_empty == k_default).equals(True)
     env.expect.that_str(r_mod_empty).equals(r_default)
     env.expect.that_bool(k_mod_a != k_mod_b).equals(True)
+    env.expect.that_bool(r_mod_a != r_default).equals(True)
     env.expect.that_bool(r_mod_a != r_mod_b).equals(True)
-    env.expect.that_str(r_mod_a).contains("_w_")
-    env.expect.that_str(r_idx_mod).contains("_idx_")
-    env.expect.that_str(r_idx_mod).contains("_w_")
+    env.expect.that_bool(r_mod_a.startswith("w_pkg_")).equals(True)
+    env.expect.that_bool(r_idx_mod != r_mod_a).equals(True)
+    env.expect.that_bool(r_idx_mod != r_idx_a).equals(True)
     env.expect.that_bool(k_idx_mod != k_mod_a).equals(True)
 
     # Local wheels deduplicate by (label, wheel_mods) and isolate distinct labels with the same filename.
@@ -133,7 +147,8 @@ def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
     lk_mod, lr_mod = local_fn("@@//a:pkg-1.0-py3-none-any.whl", "pkg-1.0-py3-none-any.whl", wheel_mods = {"site_paths": ["pkg"]})
     env.expect.that_bool(lk_a == lk_a2).equals(True)
     env.expect.that_str(lr_a).equals(lr_a2)
-    env.expect.that_bool(lr_a.startswith("pypi__local_")).equals(True)
+    env.expect.that_bool(lr_a.startswith("w_pkg_")).equals(True)
+    env.expect.that_int(len(lr_a)).equals(len("w_pkg_") + 8)
     env.expect.that_bool(lk_a != lk_b).equals(True)
     env.expect.that_bool(lr_a != lr_b).equals(True)
     env.expect.that_bool(lk_a != lk_mod).equals(True)
@@ -147,7 +162,7 @@ def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
     env.expect.that_str(rp_ab).equals(rp_ab_dup)
     env.expect.that_bool(kp_ab != kp_ba).equals(True)
     env.expect.that_bool(rp_ab != rp_ba).equals(True)
-    env.expect.that_str(rp_ab).contains("_w_")
+    env.expect.that_bool(rp_ab != r_default).equals(True)
 
     # _effective_wheel_mods unions package + candidate excludes, preserves patch order, and lets candidate paths override package defaults.
     eff = effective_wheel_mods_for_testing(

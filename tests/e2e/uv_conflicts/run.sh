@@ -108,7 +108,7 @@ bazel test "$@" //:test_config_settings_variant_b --@project//_variants=extra_va
 installs_aquery=$(bazel aquery "$@" 'mnemonic("PycrossWheelInstall", deps(//:test_config_settings_variant_a + //:test_config_settings_variant_b))' \
   --output=text 2>/dev/null)
 installs=$(grep "^  Outputs:" <<<"$installs_aquery")
-for pkg in "pypi_idna_3_7_[^/]*/install" "pypi_markupsafe_3_0_4_[^/]*/install" "pypi_jinja2_[^/]*/install"; do
+for pkg in "w_idna_[0-9a-f]\{8\}/i" "w_markupsafe_[0-9a-f]\{8\}/i" "w_jinja2_[0-9a-f]\{8\}/i"; do
   count=$(grep -c "${pkg} (TreeArtifact)" <<<"$installs" || true)
   if [[ "$count" != 1 ]]; then
     echo "Expected 1 install of ${pkg} across config_settings variants, got ${count}:"
@@ -172,7 +172,7 @@ for target in //:test_extras_cross_repo_beta //:test_extras_multi_beta; do
 done
 unselected_installs=$(bazel aquery "$@" "mnemonic(\"PycrossWheelInstall\", deps(//:test_extras_multi_unselected))" \
   --output=text 2>/dev/null | grep "^  Outputs:")
-if grep -qE "(__pkg_idna/|pypi_idna_)" <<<"$unselected_installs"; then
+if grep -qE "(__pkg_idna/|w_idna_)" <<<"$unselected_installs"; then
   echo "Unexpected idna install leaked into //:test_extras_multi_unselected:"
   echo "$unselected_installs"
   exit 1
@@ -183,7 +183,7 @@ fi
 cross_ws_installs=$(bazel aquery "$@" \
   'mnemonic("PycrossWheelInstall", deps(//:test_config_settings_variant_a + //:test_extras_cross_repo_alpha))' \
   --output=text 2>/dev/null | grep "^  Outputs:")
-idna_count=$(grep -c "pypi_idna_3_7_[^/]*/install (TreeArtifact)" <<<"$cross_ws_installs" || true)
+idna_count=$(grep -c "w_idna_[0-9a-f]\{8\}/i (TreeArtifact)" <<<"$cross_ws_installs" || true)
 if [[ "$idna_count" != 1 ]]; then
   echo "Expected 1 shared idna 3.7 install across variant workspaces, got ${idna_count}:"
   echo "$cross_ws_installs"
