@@ -10,7 +10,9 @@ load(
     "build_repo_name",
     "is_extras_proxy",
     "is_reserved_internal_repo_name",
-    "member_constraint_label",
+    "member_pin_mm_slot_label",
+    "member_pin_no_variant_label",
+    "member_pin_slot_label",
     "sdist_repo_name",
     "spoke_repo_name",
     "spoke_slot_label",
@@ -49,13 +51,16 @@ load("//pycross/private:spoke_repo.bzl", "build_spoke_payloads")
 load("//pycross/private:state_repo.bzl", "merge_workspace_locks", "slim_member_lock")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:util.bzl", "canonicalize_package_key", "parse_flag_arg", "record_resolution_marker")
+load("//pycross/private:util.bzl", "canonicalize_package_key", "parse_flag_arg")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:variant_util.bzl", "split_variant_tokens", "variant_set_suffix")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:metadata.bzl", "hook_subdir_build")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
 
 # buildifier: disable=unused-variable
 def _test_remote_file_dedup_key_and_repo_name_impl(env, target):
@@ -292,8 +297,9 @@ def _test_lock_contract_and_helpers_impl(env, target):
     env.expect.that_str(spoke_repo_name("uv", "my-pkg")).equals("uv__pkg_my_pkg")
     env.expect.that_str(build_repo_name("uv")).equals("uv__build")
     env.expect.that_str(state_constraint_label("uv__state", "extra_cpu")).equals("@uv__state//:is_extra_cpu")
-    env.expect.that_str(member_constraint_label("uv__state", "res_deadbeef", {"res_deadbeef": "sys_platform == 'linux'"})).equals("//_markers:is_res_deadbeef")
-    env.expect.that_str(member_constraint_label("uv__state", "extra_cpu", {"res_deadbeef": "sys_platform == 'linux'"})).equals("@uv__state//:is_extra_cpu")
+    env.expect.that_str(member_pin_slot_label("_pin_deadbeef", 0)).equals("//_markers:_pin_deadbeef_0")
+    env.expect.that_str(member_pin_no_variant_label("_pin_deadbeef", 1)).equals("//_markers:_pin_deadbeef_nv_1")
+    env.expect.that_str(member_pin_mm_slot_label("_pin_deadbeef", 0)).equals("//_markers:_pin_deadbeef_mm_0")
     env.expect.that_str(spoke_slot_label("uv", "my-pkg", "pkg")).equals("@uv__pkg_my_pkg//:pkg")
     env.expect.that_str(spoke_slot_label("uv", "my-pkg@s1", "wheel")).equals("@uv__pkg_my_pkg//:wheel_s1")
     env.expect.that_str(spoke_slot_label("uv", "my-pkg[opt]@s0", "raw")).equals("@uv__pkg_my_pkg//:_raw_[opt]_s0")
@@ -567,16 +573,16 @@ def _test_filter_and_slim_repo_overrides_impl(env, target):
     env.expect.that_bool("hook_subdirs" in slim_v1["packages"]["unresolved-sdist"]).equals(False)
     env.expect.that_bool("sdist_file" in slim_v1["packages"]["unresolved-sdist"]).equals(False)
 
-    grouped_pins = {
-        "jiter": {"base_target": {"": "jiter"}, "extras": {}},
-        "cryptography": {"base_target": {"": "cryptography"}, "extras": {}},
-        "other": {"base_target": {"": "other"}, "extras": {}},
+    resolvers = {}
+    base_plans = {
+        k: compile_pin_plan(k, {}, resolvers)
+        for k in ["jiter", "cryptography", "other"]
     }
-    cargo = hook_subdir_build(grouped_pins, slim_v1["packages"], "ws", subdir = "_cargo")
+    cargo = hook_subdir_build(base_plans, slim_v1["packages"], "ws", subdir = "_cargo")
     env.expect.that_bool(cargo != None).equals(True)
-    env.expect.that_str(cargo.build).contains('actual = "@ws__pkg_jiter//_cargo:pkg"')
-    env.expect.that_str(cargo.build).contains('actual = "@ws__pkg_cryptography//_cargo:pkg"')
-    env.expect.that_bool("ws__pkg_other" in cargo.build).equals(False)
+    env.expect.that_str(cargo).contains('actual = "@ws__pkg_jiter//_cargo:pkg"')
+    env.expect.that_str(cargo).contains('actual = "@ws__pkg_cryptography//_cargo:pkg"')
+    env.expect.that_bool("ws__pkg_other" in cargo).equals(False)
 
     # 5. Fallback hook packages_info filters strictly to packages matched by fallback_overrides
     #    so bumping an unrelated package leaves @<ws>__state inputs byte-identical.
@@ -598,29 +604,6 @@ def _test_filter_and_slim_repo_overrides(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_filter_and_slim_repo_overrides_impl)
 
-def _resolution_marker_collision_subject_impl(_ctx):
-    exprs = {}
-    record_resolution_marker(exprs, "res_deadbeef", "sys_platform == 'linux'")
-    record_resolution_marker(exprs, "res_deadbeef", "sys_platform == 'linux'")
-    record_resolution_marker(exprs, "res_deadbeef", "sys_platform == 'darwin'")
-    return []
-
-_resolution_marker_collision_subject = rule(implementation = _resolution_marker_collision_subject_impl)
-
-def _test_resolution_marker_collision_fails_impl(env, target):
-    env.expect.that_target(target).failures().contains_predicate(
-        matching.contains("Resolution marker constraint name collision for 'res_deadbeef'"),
-    )
-
-def _test_resolution_marker_collision_fails(name):
-    util.helper_target(_resolution_marker_collision_subject, name = name + "_subject")
-    analysis_test(
-        name = name,
-        target = name + "_subject",
-        impl = _test_resolution_marker_collision_fails_impl,
-        expect_failure = True,
-    )
-
 def lock_repo_creation_test_suite(name):
     test_suite(
         name = name,
@@ -633,6 +616,5 @@ def lock_repo_creation_test_suite(name):
             _test_lock_contract_rejects_empty_workspace_repo,
             _test_spoke_payload_passthrough_and_isolation,
             _test_filter_and_slim_repo_overrides,
-            _test_resolution_marker_collision_fails,
         ],
     )

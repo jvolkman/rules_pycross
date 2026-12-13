@@ -269,6 +269,7 @@ bzl_library(
         ":lock_contract",
         ":util",
         "//pycross/private/thin_repo:availability",
+        "//pycross/private/thin_repo:common",
         "//pycross/private/thin_repo:markers",
         "//pycross/private/thin_repo:metadata",
         "//pycross/private/thin_repo:modules_mapping_deps",
@@ -375,6 +376,17 @@ bzl_library(
     srcs = ["pep508_evaluator.bzl"],
     deps = [
         ":pep508_marker_values",
+        "@pypackaging.bzl//:pypackaging",
+    ],
+)
+
+bzl_library(
+    name = "pin_resolver",
+    srcs = ["pin_resolver.bzl"],
+    deps = [
+        ":pep508_marker_values",
+        ":providers",
+        ":variant_util",
         "@pypackaging.bzl//:pypackaging",
     ],
 )
@@ -558,6 +570,7 @@ bzl_library(
     name = "translator_util",
     srcs = ["translator_util.bzl"],
     deps = [
+        ":util",
         "@bazel_skylib//lib:paths",
         "@pypackaging.bzl//:pypackaging",
     ],

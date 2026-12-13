@@ -16,7 +16,6 @@ extras/pkg_win_only/BUILD.bazel.golden
 extras/state/BUILD.bazel.golden
 extras/state/_backend/BUILD.bazel.golden
 extras/thin/BUILD.bazel.golden
-extras/thin/__maybe/BUILD.bazel.golden
 extras/thin/_markers/BUILD.bazel.golden
 extras/thin/only_extra/BUILD.bazel.golden
 extras/thin/pkg_a/BUILD.bazel.golden

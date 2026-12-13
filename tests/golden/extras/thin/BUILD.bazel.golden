@@ -10,12 +10,16 @@ exports_files(["requirements.bzl"])
 pycross_modules_mapping(
     name = "modules_mapping",
     deps = [
-        "//__maybe:win_only",
         "@golden_extras__pkg_only_extra//:_raw_[opt]",
         "@golden_extras__pkg_pkg_a//:_raw",
         "@golden_extras__pkg_pkg_a//:_raw_[cli]",
         "@golden_extras__pkg_pkg_a//:_raw_[fast]",
-    ],
+    ] + select({
+        "//_markers:_pin_77cfc9f5_0": [
+            "@golden_extras__pkg_win_only//:_raw",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 alias(

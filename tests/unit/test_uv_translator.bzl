@@ -9,6 +9,9 @@ load("@toml.bzl//toml:toml.bzl", "decode")
 load("//pycross/private:lock_resolver.bzl", "resolve", "resolve_workspace")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:pin_resolver.bzl", "resolve_pin_rules")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:repo_slots.bzl", "assign_fork_slots")
 
 # buildifier: disable=bzl-visibility
@@ -21,7 +24,7 @@ load("//pycross/private:translator_project.bzl", "read_project_dict_for_testing"
 load("//pycross/private:translator_util.bzl", "is_external_member_path", "strip_sha256_prefix")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:util.bzl", "base_package_key", "format_package_key", "parse_package_key", "resolution_marker_constraint_name")
+load("//pycross/private:util.bzl", "base_package_key", "format_package_key", "parse_package_key", "pin_target_keys")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:uv_conflicts.bzl", "make_pin_marker_folder", "parse_uv_conflicts", "resolve_uv_pins")
@@ -34,6 +37,20 @@ load("//pycross/private:variant_util.bzl", "fold_variant_marker", "variant_activ
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:markers.bzl", "render_member_markers_build")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private/thin_repo:variants.bzl", "collect_variants")
+
+def _sets_by_qname(variants):
+    vinfo = collect_variants(variants)
+    res = {}
+    for set_suffix, vset in sorted(vinfo.sets.items()):
+        for qname in vset.qnames:
+            res.setdefault(qname, []).append(set_suffix)
+    return res
 
 def _lock_model(
         projects = ["*"],
@@ -372,9 +389,9 @@ def _test_uv_extra_variants_impl(env, target):
     names = ["{}_{}".format(item["kind"], item.get("name", "")) for item in vs["items"]]
     env.expect.that_collection(names).contains_at_least(["extra_cpu", "extra_cu124"])
 
-    # Pins should have variant keys
+    # Pins should have variant rules
     torch_pin = result["pins"]["torch"]
-    env.expect.that_collection(torch_pin.keys()).contains_at_least(["extra_my-app_cpu", "extra_my-app_cu124"])
+    env.expect.that_collection([r.get("variant", "") for r in torch_pin]).contains_at_least(["extra_my-app_cpu", "extra_my-app_cu124"])
 
     # The repo's own items get `<kind>_<name>` and `<kind>_<project>_<name>` flags.
     flags = {item["name"]: item["flags"] for item in vs["items"]}
@@ -487,18 +504,17 @@ def _test_uv_resolution_marker_fork_conditional_pins_impl(env, target):
     # Both versions should exist
     env.expect.that_collection(result["packages"].keys()).contains_at_least(["numpy@2.3.4", "numpy@2.3.3"])
 
-    # Pin should be conditional (a dict, not a bare string) with version-free content-hashed keys
-    c_linux = resolution_marker_constraint_name("sys_platform == 'linux'")
-    c_darwin = resolution_marker_constraint_name("sys_platform == 'darwin'")
+    # Pin should be conditional (a rule list, not a bare string) with marker expressions
     numpy_pin = result["pins"]["numpy"]
-    env.expect.that_int(len(numpy_pin)).equals(2)
-    env.expect.that_str(numpy_pin[c_linux]).equals("numpy@2.3.4")
-    env.expect.that_str(numpy_pin[c_darwin]).equals("numpy@2.3.3")
-
-    # resolution_marker_exprs should have the marker expressions
-    exprs = result["resolution_marker_exprs"]
-    env.expect.that_str(exprs[c_linux]).equals("sys_platform == 'linux'")
-    env.expect.that_str(exprs[c_darwin]).equals("sys_platform == 'darwin'")
+    env.expect.that_collection(numpy_pin).contains_exactly([
+        {"target": "numpy@2.3.4", "marker": "sys_platform == 'linux'"},
+        {"target": "numpy@2.3.3", "marker": "sys_platform == 'darwin'"},
+    ])
+    env.expect.that_dict(result["fork_markers"]).contains_exactly({
+        "numpy@2.3.4": "sys_platform == 'linux'",
+        "numpy@2.3.3": "sys_platform == 'darwin'",
+    })
+    env.expect.that_bool("resolution_marker_exprs" in result).equals(False)
 
 def _test_uv_resolution_marker_fork_conditional_pins(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -520,8 +536,8 @@ def _test_uv_resolution_marker_single_version_no_fork_impl(env, target):
     numpy_pin = result["pins"]["numpy"]
     env.expect.that_str(numpy_pin).equals("numpy@2.3.4")
 
-    # No resolution_marker_exprs should be present
-    env.expect.that_bool("resolution_marker_exprs" in result).equals(False)
+    # No fork_markers should be present
+    env.expect.that_bool("fork_markers" in result).equals(False)
 
 def _test_uv_resolution_marker_single_version_no_fork(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -547,14 +563,18 @@ def _test_uv_resolution_marker_multi_marker_or_impl(env, target):
         _pkg("numpy", "2.3.3", wheels = [_whl("numpy-2.3.3-cp312-cp312-macosx_11_0_arm64.whl", "a2")], markers = ["sys_platform == 'darwin'"]),
     ])
     result = translate_uv(project, lock, _lock_model())
-    exprs = result["resolution_marker_exprs"]
+    fork_markers = result["fork_markers"]
 
     # 2.3.4 should have its markers OR'd together
     or_expr = "(python_full_version >= '3.12' and sys_platform == 'linux') or (python_full_version < '3.12' and sys_platform == 'linux')"
-    env.expect.that_str(exprs[resolution_marker_constraint_name(or_expr)]).equals(or_expr)
+    env.expect.that_str(fork_markers["numpy@2.3.4"]).equals(or_expr)
 
     # 2.3.3 has a single marker, no parens needed
-    env.expect.that_str(exprs[resolution_marker_constraint_name("sys_platform == 'darwin'")]).equals("sys_platform == 'darwin'")
+    env.expect.that_str(fork_markers["numpy@2.3.3"]).equals("sys_platform == 'darwin'")
+    env.expect.that_collection(result["pins"]["numpy"]).contains_exactly([
+        {"target": "numpy@2.3.4", "marker": or_expr},
+        {"target": "numpy@2.3.3", "marker": "sys_platform == 'darwin'"},
+    ])
 
 def _test_uv_resolution_marker_multi_marker_or(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -579,24 +599,12 @@ def _test_uv_resolution_marker_fork_optional_group_impl(env, target):
     )
     result = translate_uv(project, lock, _lock_model(dependency_groups = ["default", "optional:science"]))
 
-    # Pin should have compound constraint names.
-    c_linux = resolution_marker_constraint_name("sys_platform == 'linux'")
-    c_darwin = resolution_marker_constraint_name("sys_platform == 'darwin'")
-    comp_linux = "extra_my-app_science_" + c_linux
-    comp_darwin = "extra_my-app_science_" + c_darwin
+    # Pin rules should carry both variant and marker.
     numpy_pin = result["pins"]["numpy"]
-    env.expect.that_int(len(numpy_pin)).equals(2)
-    env.expect.that_str(numpy_pin[comp_linux]).equals("numpy@2.3.4")
-    env.expect.that_str(numpy_pin[comp_darwin]).equals("numpy@2.3.3")
-
-    # Compound entries should store component info.
-    exprs = result["resolution_marker_exprs"]
-    compound_2_3_4 = exprs[comp_linux]
-    env.expect.that_str(compound_2_3_4["variant"]).equals("extra_my-app_science")
-    env.expect.that_str(compound_2_3_4["marker"]).equals(c_linux)
-
-    # Simple entries should still be strings.
-    env.expect.that_str(exprs[c_linux]).equals("sys_platform == 'linux'")
+    env.expect.that_collection(numpy_pin).contains_exactly([
+        {"target": "numpy@2.3.4", "variant": "extra_my-app_science", "marker": "sys_platform == 'linux'"},
+        {"target": "numpy@2.3.3", "variant": "extra_my-app_science", "marker": "sys_platform == 'darwin'"},
+    ])
 
 def _test_uv_resolution_marker_fork_optional_group(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -761,12 +769,13 @@ def _test_uv_root_dependency_markers_impl(env, target):
     ])
     result = translate_uv(project, lock, _lock_model())
 
-    # The unmarked base pin is available everywhere. The marked extra remains
-    # separate so its marker cannot make the extra available on other platforms.
-    markers = result["root_dependency_markers"]
-    env.expect.that_collection(markers.keys()).contains("foo[linux-extra]")
-    env.expect.that_collection(markers.keys()).contains_none_of(["foo"])
-    env.expect.that_str(markers["foo[linux-extra]"][0]).equals("sys_platform == \"linux\"")
+    # The unmarked base pin is available everywhere (bare string). The marked extra
+    # carries its marker rule directly on its pin.
+    env.expect.that_str(result["pins"]["foo"]).equals("foo@1.0")
+    env.expect.that_collection(result["pins"]["foo[linux-extra]"]).contains_exactly([
+        {"target": "foo[linux-extra]@1.0", "marker": 'sys_platform == "linux"'},
+    ])
+    env.expect.that_bool("root_dependency_markers" in result).equals(False)
 
 # --- test_local_member_dep_keeps_forks_extras_markers ---
 
@@ -789,14 +798,14 @@ def _test_uv_local_member_deps_keep_forks_impl(env, target):
     ], requires_python = ">=3.9")
     result = translate_uv(project, lock, _lock_model(projects = ["app"]))
 
-    env.expect.that_dict(result["pins"]["numpy"]).contains_exactly({
-        resolution_marker_constraint_name("python_full_version < '3.10'"): "numpy@1.26.4",
-        resolution_marker_constraint_name("python_full_version >= '3.10'"): "numpy@2.2.0",
-    })
+    env.expect.that_collection(result["pins"]["numpy"]).contains_exactly([
+        {"target": "numpy@1.26.4", "marker": "python_full_version < '3.10'"},
+        {"target": "numpy@2.2.0", "marker": "python_full_version >= '3.10'"},
+    ])
     env.expect.that_str(result["pins"]["foo[bar]"]).equals("foo[bar]@1.0")
-    env.expect.that_dict(result["root_dependency_markers"]).contains_at_least({
-        "uvloop": ["sys_platform != 'win32'"],
-    })
+    env.expect.that_collection(result["pins"]["uvloop"]).contains_exactly([
+        {"target": "uvloop@0.21.0", "marker": "sys_platform != 'win32'"},
+    ])
 
 def _test_uv_local_member_deps_keep_forks(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -862,16 +871,18 @@ def _test_uv_same_named_groups_across_members_impl(env, target):
 
     # Each member's pytest is pinned under its own (package-qualified) variant.
     pytest_pin = result["pins"]["pytest"]
-    env.expect.that_dict(pytest_pin).contains_exactly({
-        "group_app-a_test": "pytest@7.4.4",
-        "group_app-b_test": "pytest@9.2.0",
-    })
+    env.expect.that_collection(pytest_pin).contains_exactly([
+        {"target": "pytest@7.4.4", "variant": "group_app-a_test"},
+        {"target": "pytest@9.2.0", "variant": "group_app-b_test"},
+    ])
 
     # A repo for one member has a `group_test` flag for that member only.
     result_a = translate_uv(_project(name = "app-a"), lock, _lock_model(projects = ["app-a"], dependency_groups = ["group:test"]))
     flags_a = {item["package"]: item.get("flags") for item in result_a["variants"][0]["items"]}
     env.expect.that_dict(flags_a).contains_exactly({"app-a": ["group_test", "group_app-a_test"], "app-b": None})
-    env.expect.that_dict(result_a["pins"]["pytest"]).contains_exactly({"group_app-a_test": "pytest@7.4.4"})
+    env.expect.that_collection(result_a["pins"]["pytest"]).contains_exactly([
+        {"target": "pytest@7.4.4", "variant": "group_app-a_test"},
+    ])
 
 # buildifier: disable=unused-variable
 def _test_uv_auto_pin_impl(env, target):
@@ -1073,15 +1084,17 @@ def _test_uv_project_conflicts_impl(env, target):
     # A repo with both projects pins each project's version under its variant, and
     # has to select one with a flag (no repo pin).
     result = translate_uv(_project(name = "root"), lock, _lock_model())
-    env.expect.that_dict(result["pins"]["iniconfig"]).contains_exactly({
-        "package_a": "iniconfig@1.1.1",
-        "package_b": "iniconfig@2.0.0",
-    })
+    env.expect.that_collection(result["pins"]["iniconfig"]).contains_exactly([
+        {"target": "iniconfig@1.1.1", "variant": "package_a"},
+        {"target": "iniconfig@2.0.0", "variant": "package_b"},
+    ])
     env.expect.that_str(result["variants"][0].get("repo_pin", "")).equals("")
 
     # A repo with one project pins that project's variant.
     result = translate_uv(_project(name = "a"), lock, _lock_model(projects = ["a"]))
-    env.expect.that_dict(result["pins"]["iniconfig"]).contains_exactly({"package_a": "iniconfig@1.1.1"})
+    env.expect.that_collection(result["pins"]["iniconfig"]).contains_exactly([
+        {"target": "iniconfig@1.1.1", "variant": "package_a"},
+    ])
     env.expect.that_str(result["variants"][0].get("repo_pin", "")).equals("package_a")
 
 # buildifier: disable=unused-variable
@@ -1140,26 +1153,27 @@ def _test_uv_project_conflict_edge_split_impl(env, target):
     # Under project `a`, the `2.0.0` branch (`package_b or != package_a`) is
     # unsatisfiable and pruned, so `package_a` maps cleanly to `1.1.1`.
     result = translate_uv(_project(name = "a"), lock, _lock_model(projects = ["a"], dependency_groups = ["default", "group:plain"]))
-    env.expect.that_dict(result["pins"]["iniconfig"]).contains_exactly({"package_a": "iniconfig@1.1.1"})
-    env.expect.that_bool("resolution_marker_exprs" in result).equals(False)
+    env.expect.that_collection(result["pins"]["iniconfig"]).contains_exactly([
+        {"target": "iniconfig@1.1.1", "variant": "package_a"},
+    ])
 
-    # Under unconflicted project `c`, both versions are satisfiable and get
-    # distinct marker-hashed constraints; adding `group:linux_only` ORs in a
-    # second marker and produces a distinct hash so repos never collide on merge.
+    # Under unconflicted project `c`, both versions are satisfiable and preserve
+    # their exact marker expressions; adding `group:linux_only` adds its rules too.
     c_default = translate_uv(_project(name = "c"), lock, _lock_model(projects = ["c"], dependency_groups = ["default"]))
-    c_by_ver = {v: k for k, v in c_default["pins"]["iniconfig"].items()}
-    env.expect.that_collection(c_by_ver.keys()).contains_exactly(["iniconfig@1.1.1", "iniconfig@2.0.0"])
-    c_exprs = c_default["resolution_marker_exprs"]
-    env.expect.that_str(c_exprs[c_by_ver["iniconfig@1.1.1"]]).equals("extra == '__variant_package_a'")
-    env.expect.that_str(c_exprs[c_by_ver["iniconfig@2.0.0"]]).equals("extra == '__variant_package_b' or extra != '__variant_package_a'")
+    env.expect.that_collection(c_default["pins"]["iniconfig"]).contains_exactly([
+        {"target": "iniconfig@1.1.1", "marker": "extra == '__variant_package_a'"},
+        {"target": "iniconfig@2.0.0", "marker": "extra == '__variant_package_b' or extra != '__variant_package_a'"},
+    ])
 
     c_wider = translate_uv(_project(name = "c"), lock, _lock_model(projects = ["c"], dependency_groups = ["default", "group:linux_only"]))
-    wider_key = {v: k for k, v in c_wider["pins"]["iniconfig"].items()}["iniconfig@1.1.1"]
-    env.expect.that_bool(wider_key != c_by_ver["iniconfig@1.1.1"]).equals(True)
+    env.expect.that_collection(c_wider["pins"]["iniconfig"]).contains_at_least([
+        {"target": "iniconfig@1.1.1", "marker": "extra == '__variant_package_a'"},
+        {"target": "iniconfig@1.1.1", "marker": "extra == '__variant_package_a' and sys_platform == 'linux'"},
+    ])
 
 # buildifier: disable=unused-variable
 def _test_uv_project_conflict_redundant_edges_impl(env, target):
-    """An unconflicted member's split edge is kept on its own, dropped next to the set's variants."""
+    """An unconflicted member's split edges work on their own and resolve cleanly alongside variant rules."""
     lock = _lock(
         [
             _pkg("a", "0", source = {"virtual": "a"}, deps = [_dep("iniconfig", "1.1.1", marker = "extra == 'project-1-a'")]),
@@ -1174,68 +1188,94 @@ def _test_uv_project_conflict_redundant_edges_impl(env, target):
         conflicts = [[{"package": "a"}, {"package": "b"}]],
     )
 
-    # Only `c`: its split edges are the pin (valid with no variant selected).
+    # Only `c`: its split edges are plain marker rules (valid with no variant selected).
     result = translate_uv(_project(name = "c"), lock, _lock_model(projects = ["c"]))
-    env.expect.that_collection(result["pins"]["iniconfig"].values()).contains_exactly(["iniconfig@1.1.1", "iniconfig@2.0.0"])
-    env.expect.that_collection(result["pins"]["iniconfig"].keys()).not_contains("package_a")
+    env.expect.that_collection(pin_target_keys(result["pins"]["iniconfig"])).contains_exactly(["iniconfig@1.1.1", "iniconfig@2.0.0"])
+    env.expect.that_collection([r.get("variant", "") for r in result["pins"]["iniconfig"]]).not_contains("package_a")
 
-    # All members: the variant entries cover it, so unselected is a clean error.
+    # All members: variant rules take precedence over plain rules, and unselected hits _no_variant.
     result = translate_uv(_project(name = "root"), lock, _lock_model())
-    env.expect.that_dict(result["pins"]["iniconfig"]).contains_exactly({
-        "package_a": "iniconfig@1.1.1",
-        "package_b": "iniconfig@2.0.0",
-    })
+    resolvers = {}
+    plan = compile_pin_plan(result["pins"]["iniconfig"], _sets_by_qname(result["variants"]), resolvers)
+    spec = resolvers[plan.resolver]
+    s_ab = "package_a_package_b"
+    env.expect.that_str(
+        plan.slots[int(resolve_pin_rules(
+            spec.rules,
+            spec.touched_sets,
+            spec.fallback,
+            {"extra": ["", "__variant_package_a"]},
+            struct(sets = {s_ab: "package_a"}, active_items = {"package_a": True}, excluded_items = {"package_b": True}, open_sets = {}),
+        ).value)],
+    ).equals("iniconfig@1.1.1")
+    env.expect.that_str(
+        plan.slots[int(resolve_pin_rules(
+            spec.rules,
+            spec.touched_sets,
+            spec.fallback,
+            {"extra": ["", "__variant_package_b"]},
+            struct(sets = {s_ab: "package_b"}, active_items = {"package_b": True}, excluded_items = {"package_a": True}, open_sets = {}),
+        ).value)],
+    ).equals("iniconfig@2.0.0")
+    env.expect.that_str(
+        resolve_pin_rules(
+            spec.rules,
+            spec.touched_sets,
+            spec.fallback,
+            {"extra": ""},
+            struct(sets = {s_ab: ""}, active_items = {}, excluded_items = {}, open_sets = {s_ab: ["package_a", "package_b"]}),
+        ).value,
+    ).equals("_no_variant_" + s_ab)
 
 # buildifier: disable=unused-variable
 def _test_uv_project_conflict_asymmetric_edges_impl(env, target):
-    """When only some items of the set depend on the package, the edge entry is narrowed, not dropped."""
-    lock = _lock(
-        [
-            _pkg("a", "0", source = {"virtual": "a"}, deps = [_dep("iniconfig", "1.1.1", marker = "extra == 'project-1-a'")]),
-            _pkg("b", "0", source = {"virtual": "b"}),
-            _pkg("c", "0", source = {"virtual": "c"}, deps = [
-                _dep("iniconfig", "1.1.1", marker = "extra == 'project-1-a'"),
-                _dep("iniconfig", "2.3.1", marker = "extra == 'project-1-b' or extra != 'project-1-a'"),
-            ]),
-            _pkg("iniconfig", "1.1.1", wheels = [_whl("iniconfig-1.1.1-py2.py3-none-any.whl", "aaa")]),
-            _pkg("iniconfig", "2.3.1", wheels = [_whl("iniconfig-2.3.1-py3-none-any.whl", "bbb")]),
-        ],
-        conflicts = [[{"package": "a"}, {"package": "b"}]],
-    )
-    result = translate_uv(_project(name = "root"), lock, _lock_model())
-    pin = result["pins"]["iniconfig"]
-    exprs = result["resolution_marker_exprs"]
-    env.expect.that_str(pin["package_a"]).equals("iniconfig@1.1.1")
-
-    # `b` has no entry, so c's 2.3.1 edge stays, guarded only on the uncovered item `b`
-    # so it never collides with `package_a`.
-    narrowed = [k for k, v in pin.items() if v == "iniconfig@2.3.1"]
-    env.expect.that_collection(narrowed).has_size(1)
-    env.expect.that_str(exprs[narrowed[0]]).equals(
-        "(extra == '__variant_package_b') and (extra == '__variant_package_b' or extra != '__variant_package_a')",
-    )
-
-    # Double-quoted conflict markers are also detected and narrowed cleanly.
-    lock_dq = _lock(
-        [
-            _pkg("a", "0", source = {"virtual": "a"}, deps = [_dep("iniconfig", "1.1.1", marker = 'extra == "project-1-a"')]),
-            _pkg("b", "0", source = {"virtual": "b"}),
-            _pkg("c", "0", source = {"virtual": "c"}, deps = [
-                _dep("iniconfig", "1.1.1", marker = 'extra == "project-1-a"'),
-                _dep("iniconfig", "2.3.1", marker = 'extra != "project-1-a"'),
-            ]),
-            _pkg("iniconfig", "1.1.1", wheels = [_whl("iniconfig-1.1.1-py2.py3-none-any.whl", "aaa")]),
-            _pkg("iniconfig", "2.3.1", wheels = [_whl("iniconfig-2.3.1-py3-none-any.whl", "bbb")]),
-        ],
-        conflicts = [[{"package": "a"}, {"package": "b"}]],
-    )
-    result_dq = translate_uv(_project(name = "root"), lock_dq, _lock_model())
-    narrowed_dq = [k for k, v in result_dq["pins"]["iniconfig"].items() if v == "iniconfig@2.3.1"]
-    env.expect.that_collection(narrowed_dq).has_size(1)
-    env.expect.that_str(result_dq["resolution_marker_exprs"][narrowed_dq[0]]).contains("(extra == '__variant_package_b') and ")
-    edges_111 = [k for k, v in result_dq["pins"]["iniconfig"].items() if v == "iniconfig@1.1.1" and k != "package_a"]
-    for edge_key in edges_111:
-        env.expect.that_str(result_dq["resolution_marker_exprs"][edge_key]).contains("(extra == '__variant_package_b') and ")
+    """When only some items of the set have variant rules, analysis-time precedence resolves every variant cleanly."""
+    for quote in ("'", '"'):
+        lock = _lock(
+            [
+                _pkg("a", "0", source = {"virtual": "a"}, deps = [_dep("iniconfig", "1.1.1", marker = "extra == {q}project-1-a{q}".format(q = quote))]),
+                _pkg("b", "0", source = {"virtual": "b"}),
+                _pkg("c", "0", source = {"virtual": "c"}, deps = [
+                    _dep("iniconfig", "1.1.1", marker = "extra == {q}project-1-a{q}".format(q = quote)),
+                    _dep("iniconfig", "2.3.1", marker = "extra == {q}project-1-b{q} or extra != {q}project-1-a{q}".format(q = quote)),
+                ]),
+                _pkg("iniconfig", "1.1.1", wheels = [_whl("iniconfig-1.1.1-py2.py3-none-any.whl", "aaa")]),
+                _pkg("iniconfig", "2.3.1", wheels = [_whl("iniconfig-2.3.1-py3-none-any.whl", "bbb")]),
+            ],
+            conflicts = [[{"package": "a"}, {"package": "b"}]],
+        )
+        result = translate_uv(_project(name = "root"), lock, _lock_model())
+        resolvers = {}
+        plan = compile_pin_plan(result["pins"]["iniconfig"], _sets_by_qname(result["variants"]), resolvers)
+        spec = resolvers[plan.resolver]
+        s_ab = "package_a_package_b"
+        env.expect.that_str(
+            plan.slots[int(resolve_pin_rules(
+                spec.rules,
+                spec.touched_sets,
+                spec.fallback,
+                {"extra": ["", "__variant_package_a"]},
+                struct(sets = {s_ab: "package_a"}, active_items = {"package_a": True}, excluded_items = {"package_b": True}, open_sets = {}),
+            ).value)],
+        ).equals("iniconfig@1.1.1")
+        env.expect.that_str(
+            plan.slots[int(resolve_pin_rules(
+                spec.rules,
+                spec.touched_sets,
+                spec.fallback,
+                {"extra": ["", "__variant_package_b"]},
+                struct(sets = {s_ab: "package_b"}, active_items = {"package_b": True}, excluded_items = {"package_a": True}, open_sets = {}),
+            ).value)],
+        ).equals("iniconfig@2.3.1")
+        env.expect.that_str(
+            resolve_pin_rules(
+                spec.rules,
+                spec.touched_sets,
+                spec.fallback,
+                {"extra": ""},
+                struct(sets = {s_ab: ""}, active_items = {}, excluded_items = {}, open_sets = {s_ab: ["package_a", "package_b"]}),
+            ).value,
+        ).equals("_no_variant_" + s_ab)
 
 def _test_uv_project_conflict_asymmetric_edges(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1316,9 +1356,13 @@ def _test_uv_local_version_exact_matching_impl(env, target):
 
     # Root pins: 2.12.0 -> torch@2.12.0 (not +cpu), 2.12.0+cpu -> torch@2.12.0+cpu
     env.expect.that_str(result["pins"]["helper"]).equals("helper@1.0.0")
-    env.expect.that_str(result["pins"]["torch"]["extra_my-app_cuda"]).equals("torch@2.12.0")
-    env.expect.that_str(result["pins"]["torch"]["extra_my-app_cpu"]).equals("torch@2.12.0+cpu")
-    env.expect.that_str(result["pins"]["torch[opt]"]["extra_my-app_cuda"]).equals("torch[opt]@2.12.0")
+    env.expect.that_collection(result["pins"]["torch"]).contains_exactly([
+        {"target": "torch@2.12.0", "variant": "extra_my-app_cuda"},
+        {"target": "torch@2.12.0+cpu", "variant": "extra_my-app_cpu"},
+    ])
+    env.expect.that_collection(result["pins"]["torch[opt]"]).contains_exactly([
+        {"target": "torch[opt]@2.12.0", "variant": "extra_my-app_cuda"},
+    ])
 
     # Package dependency edge with explicit version 2.12.0 resolves to 2.12.0 (not 2.12.0+cpu)
     helper_deps = result["packages"]["helper@1.0.0"]["dependencies"]
@@ -1756,16 +1800,13 @@ def _test_uv_issue_1510_verbatim_lock_impl(env, target):
     lock = decode(_ISSUE_1510_UV_LOCK)
     raw = translate_uv(project, lock, _lock_model(dependency_groups = ["group:*"]))
 
-    # 1. Verify deterministic per-(variant, version) content-hashed fork pins on torch:
+    # 1. Verify per-(variant, version) pin rules on torch:
     torch_pins = raw["pins"]["torch"]
-    exprs = raw["resolution_marker_exprs"]
     env.expect.that_int(len(torch_pins)).equals(3)
-    by_variant_target = {}
-    for key, target_pkg in torch_pins.items():
-        compound = exprs[key]
-        marker_key = compound["marker"]
-        env.expect.that_bool(marker_key.startswith("res_")).equals(True)
-        by_variant_target[(compound["variant"], target_pkg)] = exprs[marker_key]
+    by_variant_target = {
+        (r.get("variant", ""), r["target"]): r.get("marker", "")
+        for r in torch_pins
+    }
     env.expect.that_collection(by_variant_target.keys()).contains_exactly([
         ("group_native-torch-probe_cpu", "torch@2.12.0"),
         ("group_native-torch-probe_cpu", "torch@2.12.0+cpu"),
@@ -1773,15 +1814,10 @@ def _test_uv_issue_1510_verbatim_lock_impl(env, target):
     ])
     env.expect.that_str(by_variant_target[("group_native-torch-probe_cpu", "torch@2.12.0")]).contains("extra == '__variant_group_native-torch-probe_cpu'")
     env.expect.that_str(by_variant_target[("group_native-torch-probe_cpu", "torch@2.12.0+cpu")]).contains("extra == '__variant_group_native-torch-probe_cpu'")
-    env.expect.that_str(by_variant_target[("group_native-torch-probe_cuda", "torch@2.12.0")]).equals("platform_machine == 'x86_64' and sys_platform == 'linux'")
+    env.expect.that_str(by_variant_target[("group_native-torch-probe_cuda", "torch@2.12.0")]).contains("platform_machine == 'x86_64' and sys_platform == 'linux'")
 
-    # 2. Run resolve() and check torch's availability markers reference __variant_ tokens.
+    # 2. Run resolve() and compile pin resolvers + render spokes & _markers.
     resolved = resolve(raw, include_transitive = True)
-    torch_avail = resolved.packages["torch@2.12.0"]["availability_markers"]
-    env.expect.that_int(len(torch_avail)).equals(3)
-    env.expect.that_bool(any(["extra == '__variant_group_native-torch-probe_cpu'" in m for m in torch_avail])).equals(True)
-
-    # 3. Render spokes + member _markers and verify variants = ["@ws__state//:_variant_state"] on evaluators.
     repo_map = {k: "@repo//" + k + ":file" for k in resolved.remote_files.keys()}
     slots = assign_fork_slots(resolved.packages)
     spokes = build_spoke_payloads(
@@ -1795,9 +1831,12 @@ def _test_uv_issue_1510_verbatim_lock_impl(env, target):
         has_variants = True,
     )
     rendered_spokes = {name: render_spoke_build(s.payload) for name, s in spokes.items()}
+    sets_by_qname = _sets_by_qname(resolved.variants)
+    resolvers = {}
+    for pin_val in resolved.pins.values():
+        compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = True)
     rendered_markers = render_member_markers_build(
-        resolved.packages,
-        resolved.resolution_marker_exprs,
+        resolvers,
         "ws__state",
         has_variants = True,
     )
@@ -1818,8 +1857,8 @@ def _test_uv_issue_1510_verbatim_lock_impl(env, target):
 
     torch_slot = slots["torch@2.12.0"]
     env.expect.that_str(rendered_spokes["torch"]).contains('name = "_wheel_available{}"'.format("_" + torch_slot if torch_slot else ""))
-    env.expect.that_bool(len(resolved.packages["torch@2.12.0"].get("availability_markers", [])) > 0).equals(True)
-    env.expect.that_str(rendered_markers).contains("_marker_eval_")
+    env.expect.that_str(rendered_markers).contains("pycross_pin_resolver(")
+    env.expect.that_str(rendered_markers).contains('variants = ["@ws__state//:_variant_state"]')
 
 def _test_uv_issue_1510_verbatim_lock(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2089,12 +2128,11 @@ def _test_pin_marker_folder_and_shared_caches_impl(env, target):
     env.expect.that_dict(tokens_cache).contains_exactly({})
     env.expect.that_dict(fold_cache).contains_exactly({})
 
-    # "F" -> None (both with and without constraint); "T" with constraint -> "";
-    # "T" without constraint keeps marker; "V" and "N" keep marker.
+    # "F" -> None; "T" -> ""; "V" and "N" keep marker.
     env.expect.that_bool(folder("group_app_cpu", m_cuda) == None).equals(True)
     env.expect.that_bool(folder("", m_cuda) == None).equals(True)
     env.expect.that_str(folder("group_app_cpu", m_cpu)).equals("")
-    env.expect.that_str(folder("", m_cpu)).equals(m_cpu)
+    env.expect.that_str(folder("", m_cpu)).equals("")
     env.expect.that_str(folder("group_app_cpu", m_x)).equals(m_x)
     env.expect.that_str(folder("", m_x)).equals(m_x)
     env.expect.that_str(folder("group_app_cpu", m_cpu_linux)).equals(m_cpu_linux)
@@ -2118,11 +2156,11 @@ def _test_pin_marker_folder_and_shared_caches_impl(env, target):
     fold_cache[("", sentinel_t)] = "T"
     env.expect.that_bool(folder("group_app_cpu", sentinel_f) == None).equals(True)
     env.expect.that_str(folder("group_app_cpu", sentinel_t)).equals("")
-    env.expect.that_str(folder("", sentinel_t)).equals(sentinel_t)
+    env.expect.that_str(folder("", sentinel_t)).equals("")
     env.expect.that_collection(parse_cache.keys()).contains_exactly([m_cuda, m_cpu, m_x, m_cpu_linux])
 
     # Shared tokens_cache and fold_cache flow from make_pin_marker_folder into
-    # resolve_uv_pins and _prune_plain_branches without re-parsing.
+    # resolve_uv_pins without re-parsing when folding fork_markers.
     shared_parse = {}
     shared_tokens = {}
     shared_fold = {}
@@ -2135,74 +2173,37 @@ def _test_pin_marker_folder_and_shared_caches_impl(env, target):
     )
     env.expect.that_str(unpinned_folder("", m_cuda)).equals(m_cuda)
     env.expect.that_str(unpinned_folder("group_app_cuda", m_cuda)).equals("")
+    env.expect.that_bool(unpinned_folder("group_app_cpu", m_cuda) == None).equals(True)
 
-    def _edge(pin_name, pkg_key, constraint, pin_marker):
+    def _edge(pin_name, pkg_key, constraint, marker):
         return struct(
             pin_name = pin_name,
             pkg_key = pkg_key,
             constraint = constraint,
             is_testonly = False,
-            pin_marker = pin_marker,
-            avail_marker = "",
+            marker = marker,
             from_local = False,
         )
 
     fresh_parse = {}
-    exprs = {}
     resolved = resolve_uv_pins(
         [
             _edge("torch", "torch@1.0", "group_app_cpu", ""),
-            _edge("torch", "torch@2.0", "", m_cuda),
+            _edge("torch", "torch@2.0", "group_app_cpu", ""),
+            _edge("torch", "torch@2.0", "group_app_cuda", ""),
         ],
         conflicts = conflicts,
         repo_pins = [],
-        fork_constraints = {},
-        resolution_marker_exprs = exprs,
+        fork_markers = {"torch@2.0": m_cuda},
         parse_cache = fresh_parse,
         tokens_cache = shared_tokens,
         fold_cache = shared_fold,
     )
     env.expect.that_dict(fresh_parse).contains_exactly({})
-    env.expect.that_str(resolved.pinned_keys["torch"]["group_app_cpu"]).equals("torch@1.0")
-    plain_keys = [k for k in resolved.pinned_keys["torch"].keys() if k != "group_app_cpu"]
-    env.expect.that_collection(plain_keys).has_size(1)
-    env.expect.that_str(resolved.pinned_keys["torch"][plain_keys[0]]).equals("torch@2.0")
-    env.expect.that_str(exprs[plain_keys[0]]).contains("(extra == '__variant_group_app_cuda') and ")
-
-    # _prune_plain_branches honors fold_cache hits directly for both drop ("F") and narrow ("T").
-    sentinel_drop = "extra == '__variant_group_app_cuda' and invalid drop ==="
-    sentinel_keep = "extra == '__variant_group_app_cuda' and invalid keep ==="
-    prune_parse = {}
-    prune_fold = {
-        ("", sentinel_drop): "V",
-        ("group_app_cuda", sentinel_drop): "F",
-        ("", sentinel_keep): "V",
-        ("group_app_cuda", sentinel_keep): "T",
-    }
-    prune_exprs = {}
-    pruned = resolve_uv_pins(
-        [
-            _edge("drop-pkg", "drop-pkg@1.0", "group_app_cpu", ""),
-            _edge("drop-pkg", "drop-pkg@2.0", "", sentinel_drop),
-            _edge("keep-pkg", "keep-pkg@1.0", "group_app_cpu", ""),
-            _edge("keep-pkg", "keep-pkg@2.0", "", sentinel_keep),
-        ],
-        conflicts = conflicts,
-        repo_pins = [],
-        fork_constraints = {},
-        resolution_marker_exprs = prune_exprs,
-        parse_cache = prune_parse,
-        tokens_cache = {},
-        fold_cache = prune_fold,
-    )
-    env.expect.that_dict(prune_parse).contains_exactly({})
-    env.expect.that_dict(pruned.pinned_keys["drop-pkg"]).contains_exactly({"group_app_cpu": "drop-pkg@1.0"})
-    keep_plain_keys = [k for k in pruned.pinned_keys["keep-pkg"].keys() if k != "group_app_cpu"]
-    env.expect.that_collection(keep_plain_keys).has_size(1)
-    env.expect.that_str(pruned.pinned_keys["keep-pkg"][keep_plain_keys[0]]).equals("keep-pkg@2.0")
-    env.expect.that_str(prune_exprs[keep_plain_keys[0]]).equals(
-        "(extra == '__variant_group_app_cuda') and ({})".format(sentinel_keep),
-    )
+    env.expect.that_collection(resolved.pinned_rules["torch"]).contains_exactly([
+        {"target": "torch@1.0", "variant": "group_app_cpu"},
+        {"target": "torch@2.0", "variant": "group_app_cuda"},
+    ])
 
 def _test_pin_marker_folder_and_shared_caches(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2258,16 +2259,53 @@ def _test_uv_local_member_conflict_markers_impl(env, target):
         ]],
     )
 
-    def _pin_summary(res):
-        exprs = res.get("resolution_marker_exprs", {})
-        items = []
-        for key, target_pkg in res["pins"]["torch"].items():
-            expr = exprs.get(key)
-            if type(expr) == "dict":
-                items.append((expr["variant"], target_pkg, True))
-            else:
-                items.append((key, target_pkg, False))
-        return items
+    def _variant_summary(res):
+        pin = res["pins"]["torch"]
+        if type(pin) == "string":
+            return [("", pin, False)]
+        return [
+            (r.get("variant", ""), r["target"], bool(r.get("marker", "")))
+            for r in pin
+            if r.get("variant")
+        ]
+
+    def _eval_torch(res, sys_platform, active_variant = ""):
+        pin = res["pins"]["torch"]
+        if type(pin) == "string":
+            return pin
+        resolvers = {}
+        plan = compile_pin_plan(pin, _sets_by_qname(res["variants"]), resolvers)
+        if plan.unconditional != None:
+            return plan.unconditional
+        spec = resolvers[plan.resolver]
+        s_cc = "group_conflict-repro_cpu_group_conflict-repro_cuda"
+        all_items = ["group_conflict-repro_cpu", "group_conflict-repro_cuda"]
+        if active_variant:
+            vstate = struct(
+                sets = {s_cc: active_variant},
+                active_items = {active_variant: True},
+                excluded_items = {q: True for q in all_items if q != active_variant},
+                open_sets = {},
+            )
+            extra_val = ["", "__variant_" + active_variant]
+        else:
+            vstate = struct(
+                sets = {s_cc: ""},
+                active_items = {},
+                excluded_items = {},
+                open_sets = {s_cc: all_items},
+            )
+            extra_val = ""
+        val = resolve_pin_rules(
+            spec.rules,
+            spec.touched_sets,
+            spec.fallback,
+            {"sys_platform": sys_platform, "extra": extra_val},
+            vstate,
+        ).value
+        if val.startswith("_"):
+            return val
+        return plan.slots[int(val)]
 
     expected_both = [
         ("group_conflict-repro_cpu", "torch@2.9.1", True),
@@ -2277,34 +2315,34 @@ def _test_uv_local_member_conflict_markers_impl(env, target):
 
     # 1. Root project with both conflict groups.
     root_both = translate_uv(project, lock, _lock_model(projects = ["conflict-repro"], dependency_groups = ["default", "group:cpu", "group:cuda"]))
-    env.expect.that_collection(_pin_summary(root_both)).contains_exactly(expected_both)
+    env.expect.that_collection(_variant_summary(root_both)).contains_exactly(expected_both)
 
-    # 2. Wildcard projects with both conflict groups: plain __edge_ entries from lib are pruned.
+    # 2. Wildcard projects with both conflict groups: variant rules + lib edges resolve identically.
     all_both = translate_uv(project, lock, _lock_model(projects = ["*"], dependency_groups = ["default", "group:cpu", "group:cuda"]))
-    env.expect.that_collection(_pin_summary(all_both)).contains_exactly(expected_both)
-    env.expect.that_dict(all_both["pins"]["torch"]).contains_exactly(root_both["pins"]["torch"])
+    env.expect.that_collection(_variant_summary(all_both)).contains_exactly(expected_both)
+    env.expect.that_str(_eval_torch(all_both, "darwin", "group_conflict-repro_cpu")).equals("torch@2.9.1")
+    env.expect.that_str(_eval_torch(all_both, "linux", "group_conflict-repro_cpu")).equals("torch@2.9.1+cpu")
+    env.expect.that_str(_eval_torch(all_both, "linux", "group_conflict-repro_cuda")).equals("torch@2.9.1+cu129")
+    env.expect.that_str(_eval_torch(all_both, "linux")).equals("_no_variant_group_conflict-repro_cpu_group_conflict-repro_cuda")
 
-    # 3. CPU-only repo with wildcard projects: no CUDA branch or plain __edge_ entries.
+    # 3. CPU-only repo with wildcard projects: no CUDA branch.
     all_cpu = translate_uv(project, lock, _lock_model(projects = ["*"], dependency_groups = ["default", "group:cpu"]))
-    env.expect.that_collection(_pin_summary(all_cpu)).contains_exactly([
-        ("group_conflict-repro_cpu", "torch@2.9.1", True),
-        ("group_conflict-repro_cpu", "torch@2.9.1+cpu", True),
-    ])
+    env.expect.that_collection(pin_target_keys(all_cpu["pins"]["torch"])).contains_exactly(["torch@2.9.1", "torch@2.9.1+cpu"])
+    env.expect.that_str(_eval_torch(all_cpu, "darwin", "group_conflict-repro_cpu")).equals("torch@2.9.1")
+    env.expect.that_str(_eval_torch(all_cpu, "linux", "group_conflict-repro_cpu")).equals("torch@2.9.1+cpu")
 
-    # 4. CUDA-only repo with wildcard projects: only the CUDA variant branch.
+    # 4. CUDA-only repo with wildcard projects: resolves solely to CUDA torch.
     all_cuda = translate_uv(project, lock, _lock_model(projects = ["*"], dependency_groups = ["default", "group:cuda"]))
-    env.expect.that_dict(all_cuda["pins"]["torch"]).contains_exactly({
-        "group_conflict-repro_cuda": "torch@2.9.1+cu129",
-    })
+    env.expect.that_collection(pin_target_keys(all_cuda["pins"]["torch"])).contains_exactly(["torch@2.9.1+cu129"])
+    env.expect.that_str(_eval_torch(all_cuda, "linux", "group_conflict-repro_cuda")).equals("torch@2.9.1+cu129")
 
-    # 5. Member-only repo without conflict groups: keeps all three conflict-routed __edge_ branches.
+    # 5. Member-only repo without conflict groups: keeps all three conflict-routed plain marker rules.
     lib_only = translate_uv(_project(name = "lib"), lock, _lock_model(projects = ["lib"], dependency_groups = ["default"]))
     lib_torch = lib_only["pins"]["torch"]
-    env.expect.that_collection(lib_torch.values()).contains_exactly(["torch@2.9.1", "torch@2.9.1+cpu", "torch@2.9.1+cu129"])
-    by_ver = {v: k for k, v in lib_torch.items()}
-    for ver in ["torch@2.9.1", "torch@2.9.1+cpu", "torch@2.9.1+cu129"]:
-        env.expect.that_bool(by_ver[ver].startswith("res_")).equals(True)
-    env.expect.that_str(lib_only["resolution_marker_exprs"][by_ver["torch@2.9.1"]]).contains("extra != '__variant_group_conflict-repro_cpu'")
+    env.expect.that_collection(pin_target_keys(lib_torch)).contains_exactly(["torch@2.9.1", "torch@2.9.1+cpu", "torch@2.9.1+cu129"])
+    env.expect.that_str(_eval_torch(lib_only, "linux")).equals("torch@2.9.1")
+    env.expect.that_str(_eval_torch(lib_only, "linux", "group_conflict-repro_cpu")).equals("torch@2.9.1+cpu")
+    env.expect.that_str(_eval_torch(lib_only, "linux", "group_conflict-repro_cuda")).equals("torch@2.9.1+cu129")
 
 def _test_uv_local_member_conflict_markers(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2342,20 +2380,18 @@ def _test_uv_local_member_chain_and_empty_pin_pruning_impl(env, target):
     )
 
     both = translate_uv(_project(name = "root"), lock, _lock_model(projects = ["root"], dependency_groups = ["default", "group:cpu", "group:cuda"]))
-    env.expect.that_dict(both["pins"]["torch"]).contains_exactly({
-        "group_root_cpu": "torch@2.9.1+cpu",
-        "group_root_cuda": "torch@2.9.1+cu129",
-    })
-    env.expect.that_dict(both["pins"]["triton"]).contains_exactly({
-        "group_root_cuda": "triton@3.5.1",
-    })
+    env.expect.that_collection(both["pins"]["torch"]).contains_exactly([
+        {"target": "torch@2.9.1+cpu", "variant": "group_root_cpu"},
+        {"target": "torch@2.9.1+cu129", "variant": "group_root_cuda"},
+    ])
+    env.expect.that_collection(both["pins"]["triton"]).contains_exactly([
+        {"target": "triton@3.5.1", "variant": "group_root_cuda"},
+    ])
 
-    # In a CPU-only wildcard repo, triton is only satisfiable under cuda so its
-    # pin and root_dependency_markers entry are both dropped cleanly.
+    # In a CPU-only wildcard repo, triton is only satisfiable under cuda so its pin is dropped cleanly.
     cpu_only = translate_uv(_project(name = "root"), lock, _lock_model(projects = ["*"], dependency_groups = ["default", "group:cpu"]))
-    env.expect.that_dict(cpu_only["pins"]["torch"]).contains_exactly({"group_root_cpu": "torch@2.9.1+cpu"})
+    env.expect.that_collection(pin_target_keys(cpu_only["pins"]["torch"])).contains_exactly(["torch@2.9.1+cpu"])
     env.expect.that_collection(cpu_only["pins"].keys()).not_contains("triton")
-    env.expect.that_collection(cpu_only.get("root_dependency_markers", {}).keys()).not_contains("triton")
 
 def _test_uv_local_member_chain_and_empty_pin_pruning(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2406,26 +2442,31 @@ def _test_uv_asymmetric_fork_with_independent_member_impl(env, target):
 
     result = translate_uv(_project(name = "root"), lock, _lock_model(projects = ["*"], dependency_groups = ["default", "group:cpu", "group:cuda"]))
     torch_pin = result["pins"]["torch"]
-    exprs = result["resolution_marker_exprs"]
 
-    # Root's three variant-fork entries stay intact as compound constraints.
-    compound_branches = [
-        (exprs[k]["variant"], target_pkg)
-        for k, target_pkg in torch_pin.items()
-        if type(exprs.get(k)) == "dict"
+    # Root's three variant-fork rules stay intact alongside lib's plain marker rules.
+    variant_branches = [
+        (r["variant"], r["target"])
+        for r in torch_pin
+        if r.get("variant")
     ]
-    env.expect.that_collection(compound_branches).contains_exactly([
+    env.expect.that_collection(variant_branches).contains_exactly([
         ("group_root_cpu", "torch@2.9.1"),
         ("group_root_cpu", "torch@2.9.1+cpu"),
         ("group_root_cuda", "torch@2.9.1+cu129"),
     ])
 
-    # Lib's 2.9.1 edge stays narrowed to cuda (the only variant that does not
-    # already have a 2.9.1 entry), while its 2.9.1+cpu and 2.9.1+cu129 edges are dropped.
-    plain_edge_keys = [k for k in torch_pin.keys() if type(exprs.get(k)) == "string" and k.startswith("res_")]
-    env.expect.that_collection(plain_edge_keys).has_size(1)
-    env.expect.that_str(torch_pin[plain_edge_keys[0]]).equals("torch@2.9.1")
-    env.expect.that_str(exprs[plain_edge_keys[0]]).contains("(extra == '__variant_group_root_cuda') and ")
+    # Analysis-time pin resolution picks root's variant rules where they match and falls
+    # through to lib's 2.9.1 rule under cuda+darwin without ambiguity.
+    resolvers = {}
+    plan = compile_pin_plan(torch_pin, _sets_by_qname(result["variants"]), resolvers)
+    spec = resolvers[plan.resolver]
+    s_cc = "group_root_cpu_group_root_cuda"
+    cpu_state = struct(sets = {s_cc: "group_root_cpu"}, active_items = {"group_root_cpu": True}, excluded_items = {"group_root_cuda": True}, open_sets = {})
+    cuda_state = struct(sets = {s_cc: "group_root_cuda"}, active_items = {"group_root_cuda": True}, excluded_items = {"group_root_cpu": True}, open_sets = {})
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, spec.touched_sets, spec.fallback, {"sys_platform": "darwin", "extra": ["", "__variant_group_root_cpu"]}, cpu_state).value)]).equals("torch@2.9.1")
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, spec.touched_sets, spec.fallback, {"sys_platform": "linux", "extra": ["", "__variant_group_root_cpu"]}, cpu_state).value)]).equals("torch@2.9.1+cpu")
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, spec.touched_sets, spec.fallback, {"sys_platform": "linux", "extra": ["", "__variant_group_root_cuda"]}, cuda_state).value)]).equals("torch@2.9.1+cu129")
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, spec.touched_sets, spec.fallback, {"sys_platform": "darwin", "extra": ["", "__variant_group_root_cuda"]}, cuda_state).value)]).equals("torch@2.9.1")
 
 def _test_uv_asymmetric_fork_with_independent_member(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2488,7 +2529,9 @@ def _test_uv_local_member_edge_cases_impl(env, target):
         _pkg("six", "1.17.0", wheels = [_whl("six-1.17.0-py2.py3-none-any.whl", "s1")]),
     ])
     cycle_res = translate_uv(_project(name = "root"), cycle_lock, _lock_model(projects = ["root"]))
-    env.expect.that_str(cycle_res["pins"]["six"]).equals("six@1.17.0")
+    env.expect.that_collection(cycle_res["pins"]["six"]).contains_exactly([
+        {"target": "six@1.17.0", "marker": "sys_platform == 'linux'"},
+    ])
     env.expect.that_str(cycle_res["pins"]["dual"]).equals("dual@2.0.0")
 
     # 2. Unversioned local dep to a forked package whose forks are all pruned under the active variant is dropped (not re-emitted unversioned).
@@ -2522,11 +2565,10 @@ def _test_uv_local_member_edge_cases_impl(env, target):
         conflicts = [[{"package": "root", "group": "cpu"}, {"package": "root", "group": "cuda"}]],
     )
     extra_res = translate_uv(_project(name = "root"), extra_fork_lock, _lock_model(projects = ["root"], dependency_groups = ["default", "group:cpu"]))
-    base_k = extra_res["pins"]["torch"].keys()[0]
-    opt_k = extra_res["pins"]["torch[opt]"].keys()[0]
-    env.expect.that_bool(base_k != opt_k).equals(True)
-    env.expect.that_str(extra_res["resolution_marker_exprs"][extra_res["resolution_marker_exprs"][base_k]["marker"]]).contains("darwin")
-    env.expect.that_str(extra_res["resolution_marker_exprs"][extra_res["resolution_marker_exprs"][opt_k]["marker"]]).contains("linux")
+    base_r = extra_res["pins"]["torch"][0]
+    opt_r = extra_res["pins"]["torch[opt]"][0]
+    env.expect.that_str(base_r["marker"]).contains("darwin")
+    env.expect.that_str(opt_r["marker"]).contains("linux")
 
     # 4. Single-specifier conflicted edge referencing an orthogonal conflict set keeps its variant marker.
     ortho_lock = _lock(
@@ -2550,13 +2592,10 @@ def _test_uv_local_member_edge_cases_impl(env, target):
         ortho_lock,
         _lock_model(projects = ["root"], dependency_groups = ["default", "group:cpu", "group:cuda", "optional:a", "optional:b"]),
     )
-    ortho_pins = ortho_res["pins"]["pkg"]
-    ortho_exprs = ortho_res["resolution_marker_exprs"]
-    cpu_keys = [k for k, v in ortho_pins.items() if v == "pkg@1.0"]
-    env.expect.that_collection(cpu_keys).has_size(1)
-    env.expect.that_str(ortho_exprs[cpu_keys[0]]["variant"]).equals("group_root_cpu")
-    env.expect.that_str(ortho_exprs[ortho_exprs[cpu_keys[0]]["marker"]]).equals("extra == '__variant_extra_root_a'")
-    env.expect.that_str(ortho_pins["extra_root_b"]).equals("pkg@2.0")
+    env.expect.that_collection(ortho_res["pins"]["pkg"]).contains_exactly([
+        {"target": "pkg@1.0", "variant": "group_root_cpu", "marker": "extra == '__variant_extra_root_a'"},
+        {"target": "pkg@2.0", "variant": "extra_root_b"},
+    ])
 
     # 5. Two simultaneous repo_pins jointly prune an OR-ed edge referencing rivals from both sets.
     dual_pin_lock = _lock(
@@ -2596,10 +2635,9 @@ def _test_uv_local_member_edge_cases_impl(env, target):
     )
     repo_a = translate_uv(_project(name = "root"), cross_repo_lock, _lock_model(projects = ["root"], dependency_groups = ["default"]))
     repo_b = translate_uv(_project(name = "root"), cross_repo_lock, _lock_model(projects = ["root"], dependency_groups = ["group:dev"]))
-    key_a = repo_a["pins"]["torch"].keys()[0]
-    key_b = repo_b["pins"]["torch"].keys()[0]
-    env.expect.that_bool(key_a != key_b).equals(True)
-    env.expect.that_bool(repo_a["resolution_marker_exprs"][key_a]["marker"] != repo_b["resolution_marker_exprs"][key_b]["marker"]).equals(True)
+    env.expect.that_str(repo_a["pins"]["torch"][0]["marker"]).contains("darwin")
+    env.expect.that_str(repo_b["pins"]["torch"][0]["marker"]).contains("linux")
+    env.expect.that_bool(repo_a["pins"]["torch"][0]["marker"] != repo_b["pins"]["torch"][0]["marker"]).equals(True)
 
     # 7. Unpinned multi-hop local chain with contradictory conflict markers prunes the phantom pin,
     # and an unversioned forked `pkg[extra]` dep expands and prunes variant-gated forks.
@@ -2621,12 +2659,10 @@ def _test_uv_local_member_edge_cases_impl(env, target):
     )
     unpinned_res = translate_uv(_project(name = "lib-a"), chain_extra_lock, _lock_model(projects = ["lib-a"]))
     env.expect.that_collection(unpinned_res["pins"].keys()).not_contains("phantom")
-    env.expect.that_collection(unpinned_res["pins"]["forkpkg[opt]"].values()).contains_exactly(["forkpkg[opt]@1.0", "forkpkg[opt]@2.0"])
+    env.expect.that_collection(pin_target_keys(unpinned_res["pins"]["forkpkg[opt]"])).contains_exactly(["forkpkg[opt]@1.0", "forkpkg[opt]@2.0"])
     cpu_extra_res = translate_uv(_project(name = "root"), chain_extra_lock, _lock_model(projects = ["*"], dependency_groups = ["default", "group:cpu"]))
     env.expect.that_collection(cpu_extra_res["pins"].keys()).not_contains("phantom")
-    env.expect.that_dict(cpu_extra_res["pins"]["forkpkg[opt]"]).contains_exactly({
-        resolution_marker_constraint_name("extra == '__variant_group_root_cpu'"): "forkpkg[opt]@1.0",
-    })
+    env.expect.that_str(cpu_extra_res["pins"]["forkpkg[opt]"]).equals("forkpkg[opt]@1.0")
 
 def _test_uv_local_member_edge_cases(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2729,9 +2765,9 @@ def _test_uv_multi_source_same_version_impl(env, target):
 
     # Pins select the right tagged key per repo (cpu-only, lib-only, combined).
     cpu_only = translate_uv(_project(name = "root"), lock, _lock_model(projects = ["*"], dependency_groups = ["default", "group:cpu"]))
-    env.expect.that_collection(cpu_only["pins"]["torch"].values()).contains_exactly([cpu_key, "torch@2.9.1+cpu"])
+    env.expect.that_collection(pin_target_keys(cpu_only["pins"]["torch"])).contains_exactly([cpu_key, "torch@2.9.1+cpu"])
     lib_only = translate_uv(_project(name = "lib"), lock, _lock_model(projects = ["lib"], dependency_groups = ["default"]))
-    env.expect.that_collection(lib_only["pins"]["torch"].values()).contains_exactly([cpu_key, "torch@2.9.1+cpu", pypi_key])
+    env.expect.that_collection(pin_target_keys(lib_only["pins"]["torch"])).contains_exactly([cpu_key, "torch@2.9.1+cpu", pypi_key])
 
     # Downstream resolve() + spoke rendering succeed with zero duplicate-wheel collisions.
     resolved = resolve(res)
@@ -2780,9 +2816,7 @@ def _test_uv_multi_source_same_version_impl(env, target):
     }
     git_a_base = pkg_base_by_src["https://example.com/pkg.git#aaaa1111"]
     git_b_base = pkg_base_by_src["https://example.com/pkg.git#bbbb2222"]
-    git_a_opt = git_res["pins"]["pkg[opt]"]
-    if type(git_a_opt) == "dict":
-        git_a_opt = git_a_opt.values()[0]
+    git_a_opt = pin_target_keys(git_res["pins"]["pkg[opt]"])[0]
     env.expect.that_str(base_package_key(git_a_opt)).equals(git_a_base)
     env.expect.that_str(git_res["packages"][git_a_opt]["dependencies"][0]["key"]).equals(git_a_base)
     unsourced_dep_keys = [d["key"] for d in git_res["packages"]["unsourced@1.0.0"]["dependencies"]]
@@ -3308,7 +3342,6 @@ def _test_uv_workspace_cache_and_resolve_workspace_parity_impl(env, target):
             "remote_files": standalone_res.remote_files,
             "cycle_groups": standalone_res.cycle_groups,
             "variants": standalone_res.variants,
-            "resolution_marker_exprs": standalone_res.resolution_marker_exprs,
             "testonly_pins": standalone_res.testonly_pins,
         }
         env.expect.that_str(json.encode(hoisted_resolved[repo_name])).equals(json.encode(expected_dict))
@@ -3369,13 +3402,12 @@ def _test_uv_local_member_extra_hoisting_impl(env, target):
     resolved = resolve(res)
 
     # Extra from local editable member is hoisted into app's direct pins with combined markers.
-    env.expect.that_str(res["pins"].get("fsspec[http]", "")).equals("fsspec[http]@2025.1.0")
-    root_markers = res.get("root_dependency_markers", {}).get("fsspec[http]", [])
-    env.expect.that_int(len(root_markers)).equals(1)
-    env.expect.that_str(root_markers[0]).contains("sys_platform == 'linux'")
-    env.expect.that_str(root_markers[0]).contains("python_version >= '3.11'")
-    avail = resolved.packages["fsspec[http]@2025.1.0"].get("availability_markers", [])
-    env.expect.that_collection(avail).contains_exactly(root_markers)
+    fsspec_pin = res["pins"]["fsspec[http]"]
+    env.expect.that_int(len(fsspec_pin)).equals(1)
+    env.expect.that_str(fsspec_pin[0]["target"]).equals("fsspec[http]@2025.1.0")
+    env.expect.that_str(fsspec_pin[0]["marker"]).contains("sys_platform == 'linux'")
+    env.expect.that_str(fsspec_pin[0]["marker"]).contains("python_version >= '3.11'")
+    env.expect.that_collection(resolved.pins["fsspec[http]"]).contains_exactly(fsspec_pin)
 
     # Extra requested only by a third-party dependency is NOT hoisted into direct pins.
     env.expect.that_bool("helper[opt]" in res["pins"]).equals(False)

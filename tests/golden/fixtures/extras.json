@@ -61,9 +61,6 @@
       ]
     },
     "win-only@1.0.0": {
-      "availability_markers": [
-        "sys_platform == 'win32'"
-      ],
       "wheel_candidates": [
         {
           "file_reference": {
@@ -79,6 +76,11 @@
     "pkg-a": "pkg-a@1.0.0",
     "pkg-a[cli]": "pkg-a[cli]@1.0.0",
     "pkg-a[fast]": "pkg-a[fast]@1.0.0",
-    "win-only": "win-only@1.0.0"
+    "win-only": [
+      {
+        "marker": "sys_platform == 'win32'",
+        "target": "win-only@1.0.0"
+      }
+    ]
   }
 }

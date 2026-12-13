@@ -9,9 +9,11 @@ load(
     "format_package_key",
     "has_build_fallback",
     "is_universal_py3_wheel",
+    "normalize_pin_rules",
     "parse_package_key",
+    "pin_target_keys",
 )
-load(":variant_util.bzl", "variant_item_qname")
+load(":variant_util.bzl", "has_variant_token")
 
 # Declarative spec for package() annotation fields passed through to resolved packages:
 #   field_name -> (default, mode)
@@ -393,13 +395,6 @@ def _create_package_resolver(pkg_key, pkg, ann, context):
     if not pkg_extra and always_build and sdist_file == None and not build_target:
         fail("Package {} has build_mode = \"always\" but no sdist to build from.".format(pkg_key))
 
-    # Markers under which the root projects request this exact pin; see
-    # record_root_marker in translator_util.bzl for the semantics.
-    root_pin_name = pkg_name
-    if pkg_extra:
-        root_pin_name = "{}[{}]".format(pkg_name, pkg_extra)
-    availability_markers = context.root_dependency_markers.get(root_pin_name, [])
-
     resolved_pkg = {
         "name": pkg_name,
         "version": pkg_version,
@@ -407,7 +402,6 @@ def _create_package_resolver(pkg_key, pkg, ann, context):
         "sdist_file": sdist_file,
         "extra_build_tools": extra_build_tools,
         "wheel_candidates": wheel_candidates,
-        "availability_markers": availability_markers,
     }
     for field, (default, _) in PASSTHROUGH_PACKAGE_ATTRS.items():
         resolved_pkg[field] = passthrough[field] if passthrough else _default_value(default)
@@ -615,8 +609,8 @@ def _compute_cycle_groups(resolved_packages_dict):
 def _compute_reachable_keys(pins, packages_by_package_key, extra_roots = None):
     """Compute the set of package keys transitively reachable from pins."""
     work = []
-    for pin_dict in pins.values():
-        work.extend(pin_dict.values())
+    for pin_val in pins.values():
+        work.extend(pin_target_keys(pin_val))
     if extra_roots and work:
         work.extend(extra_roots)
 
@@ -643,40 +637,26 @@ def _compute_reachable_keys(pins, packages_by_package_key, extra_roots = None):
 
     return reachable
 
-def _add_ungated_fallbacks(pins, lock_model_data):
-    """Add an unconditional ("") branch to pins whose branches are all conflict-variant gated.
+def _add_ungated_fallbacks(pins):
+    """Add a fallback rule to pins whose rules are all conflict-variant gated.
 
     The `<ws>__build` repo serves sdist builds from every repo of the workspace, so a tool
     that the lock only pins under one variant (e.g. a direct dependency of one of two
     conflicting projects) must still resolve when another variant, or none, is selected.
     The fallback is the pin's single version, or its highest one.
     """
-    variant_qnames = {}
-    for variant_set in lock_model_data.get("variants", []):
-        for item in variant_set["items"]:
-            variant_qnames[variant_item_qname(item)] = True
-    exprs = lock_model_data.get("resolution_marker_exprs", {})
-
-    def is_gated(constraint):
-        if constraint in variant_qnames:
-            return True
-        expr = exprs.get(constraint)
-        return type(expr) == "dict" or (type(expr) == "string" and "__variant_" in expr)
-
     for pin_name, pin in pins.items():
-        if type(pin) != "dict" or not pin or [c for c in pin.keys() if not is_gated(c)]:
+        if type(pin) != "list" or not pin:
             continue
-        keys = {key: True for key in pin.values()}.keys()
+        if any([not r.get("variant") and not has_variant_token(r.get("marker", "")) for r in pin]):
+            continue
+        keys = pin_target_keys(pin)
         if len(keys) == 1:
             fallback = keys[0]
         else:
             versioned = [(pypackaging.version.parse(parse_package_key(k).version).key, k) for k in keys]
             fallback = sorted(versioned)[-1][1]
-
-        # Copy: the pin dict can be shared with the caller's lock model data.
-        new_pin = dict(pin)
-        new_pin[""] = fallback
-        pins[pin_name] = new_pin
+        pins[pin_name] = normalize_pin_rules(pin + [{"target": fallback, "fallback": True}])
 
 def _parse_local_wheels(local_wheels):
     """Parse a `{filename: label}` dict into `{name@version: {filename: label}}`."""
@@ -884,7 +864,6 @@ def _prepare_workspace_base(
 
     base_context = struct(
         local_wheels = local_wheels_by_pkg,
-        root_dependency_markers = {},
     )
     packages_by_key = _resolve_base_packages(
         lock_model_packages,
@@ -917,12 +896,6 @@ def _prepare_workspace_base(
             if pkg_key in base_resolved_packages:
                 base_resolved_packages[pkg_key]["cycle_group"] = group_name
 
-    pin_name_to_keys = {}
-    for pkg_key in resolved_keys:
-        parts = parse_package_key(pkg_key)
-        root_pin_name = "{}[{}]".format(parts.name, parts.extra) if parts.extra else parts.name
-        pin_name_to_keys.setdefault(root_pin_name, []).append(pkg_key)
-
     return struct(
         lock_model_packages = lock_model_packages,
         local_wheels_by_pkg = local_wheels_by_pkg,
@@ -930,7 +903,6 @@ def _prepare_workspace_base(
         resolved_packages = base_resolved_packages,
         remote_files = base_remote_files,
         cycle_groups = base_cycle_groups,
-        pin_name_to_keys = pin_name_to_keys,
     )
 
 def _resolve_member(
@@ -945,20 +917,15 @@ def _resolve_member(
     for k, v in raw_pins.items():
         parts = parse_package_key(k)
         name = "{}[{}]".format(parts.name, parts.extra) if parts.extra else parts.name
-        if type(v) == "string":
-            pins[name] = {"": v}
-        else:
-            pins[name] = v
-
-    root_dependency_markers = lock_model_data.get("root_dependency_markers", {})
+        pins[name] = normalize_pin_rules(v) if type(v) == "list" else v
 
     # Synthesize member-only extra packages referenced by pins and absent from base.
     # Synthesized extras have no remote files and in-degree 0, so they cannot
     # affect `base.remote_files` or `base.cycle_groups`.
     member_work = []
     member_enqueued = {}
-    for pin_dict in pins.values():
-        for pkg_key in pin_dict.values():
+    for pin_val in pins.values():
+        for pkg_key in pin_target_keys(pin_val):
             if pkg_key not in base.packages_by_key and pkg_key not in member_enqueued:
                 member_enqueued[pkg_key] = True
                 member_work.append(pkg_key)
@@ -967,7 +934,6 @@ def _resolve_member(
     if member_work:
         member_context = struct(
             local_wheels = base.local_wheels_by_pkg,
-            root_dependency_markers = root_dependency_markers,
         )
         member_synthesized = {}
         max_iters = max(1000, len(member_work) + len(base.packages_by_key) + 1)
@@ -996,34 +962,14 @@ def _resolve_member(
         if member_work:
             fail("Package resolution exceeded max iterations. Remaining work: {}".format(member_work))
 
-    # Overlay per-member availability_markers via shallow copies of affected packages only.
-    affected_base_markers = {}
-    for root_pin_name, markers in root_dependency_markers.items():
-        if not markers:
-            continue
-        for pkg_key in base.pin_name_to_keys.get(root_pin_name, []):
-            affected_base_markers[pkg_key] = markers
-
-    if not member_extra_entries and not affected_base_markers:
+    if not member_extra_entries:
         resolved_packages_dict = base.resolved_packages
-    elif not member_extra_entries:
-        resolved_packages_dict = dict(base.resolved_packages)
-        for pkg_key, markers in affected_base_markers.items():
-            pkg_copy = dict(base.resolved_packages[pkg_key])
-            pkg_copy["availability_markers"] = markers
-            resolved_packages_dict[pkg_key] = pkg_copy
     else:
         all_keys = sorted(list(base.resolved_packages.keys()) + list(member_extra_entries.keys()))
-        resolved_packages_dict = {}
-        for k in all_keys:
-            if k in member_extra_entries:
-                resolved_packages_dict[k] = member_extra_entries[k].resolved_package
-            elif k in affected_base_markers:
-                pkg_copy = dict(base.resolved_packages[k])
-                pkg_copy["availability_markers"] = affected_base_markers[k]
-                resolved_packages_dict[k] = pkg_copy
-            else:
-                resolved_packages_dict[k] = base.resolved_packages[k]
+        resolved_packages_dict = {
+            k: member_extra_entries[k].resolved_package if k in member_extra_entries else base.resolved_packages[k]
+            for k in all_keys
+        }
 
     testonly_pin_names = lock_model_data.get("testonly_pins", [])
     testonly_pins_set = {p: True for p in testonly_pin_names}
@@ -1057,8 +1003,7 @@ def _resolve_member(
             if base_key in packages_by_package_key:
                 resolved_keys_by_name.setdefault(pkg_name, {})[base_key] = True
 
-        resolution_marker_exprs = lock_model_data.get("resolution_marker_exprs", {})
-        fork_constraints = lock_model_data.get("fork_constraints", {})
+        fork_markers = lock_model_data.get("fork_markers", {})
         for package_pin_name, keys_dict in resolved_keys_by_name.items():
             if package_pin_name in pins:
                 continue
@@ -1067,13 +1012,15 @@ def _resolve_member(
                 for k in keys_dict.keys()
                 if k in non_testonly_reachable_keys
             ]
-            fork_targets = {}
+            fork_rules = []
+            seen_markers = {}
             for base_key in sorted(keys_dict.keys()):
-                cname = fork_constraints.get(base_key)
-                if cname and cname in resolution_marker_exprs:
-                    fork_targets[cname] = base_key
-            if fork_targets and len(fork_targets) == len(keys_dict):
-                pins[package_pin_name] = fork_targets
+                marker = fork_markers.get(base_key, "")
+                if marker and marker not in seen_markers:
+                    seen_markers[marker] = True
+                    fork_rules.append({"target": base_key, "marker": marker})
+            if fork_rules and len(fork_rules) == len(keys_dict):
+                pins[package_pin_name] = normalize_pin_rules(fork_rules)
             else:
                 if len(keys_dict) > 1:
                     version_tuples = [
@@ -1086,12 +1033,12 @@ def _resolve_member(
                     print("WARNING: Multiple versions of {} found in transitive dependencies. Aliasing to latest: {}".format(package_pin_name, chosen_key))
                 else:
                     chosen_key = keys_dict.keys()[0]
-                pins[package_pin_name] = {"": chosen_key}
+                pins[package_pin_name] = chosen_key
             if is_testonly and package_pin_name in pins:
                 testonly_pins_set[package_pin_name] = True
 
     if ungated_fallback:
-        _add_ungated_fallbacks(pins, lock_model_data)
+        _add_ungated_fallbacks(pins)
 
     testonly_pin_names = sorted(testonly_pins_set.keys())
 
@@ -1101,7 +1048,6 @@ def _resolve_member(
         remote_files = base.remote_files,
         cycle_groups = base.cycle_groups,
         variants = lock_model_data.get("variants", []),
-        resolution_marker_exprs = lock_model_data.get("resolution_marker_exprs", {}),
         testonly_pins = testonly_pin_names,
         env_packages = env_packages,
     )
@@ -1237,7 +1183,6 @@ def resolve_workspace(
             "remote_files": resolved.remote_files,
             "cycle_groups": resolved.cycle_groups,
             "variants": resolved.variants,
-            "resolution_marker_exprs": resolved.resolution_marker_exprs,
             "testonly_pins": resolved.testonly_pins,
         }
         if resolved.env_packages:

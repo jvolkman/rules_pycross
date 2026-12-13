@@ -13,10 +13,9 @@ Supports pins from:
 load("@pypackaging.bzl", "pypackaging")
 load(
     ":translator_graph.bzl",
-    "apply_package_marker_forks",
     "build_lock_graph",
     "find_package_marker_forks",
-    "fork_constraints_by_key",
+    "fork_markers_by_key",
     "resolve_lock_graph",
 )
 load(
@@ -226,7 +225,7 @@ def _parse_poetry_pin(pin, pin_info, pinned_package_specs, track_pin, enrich_onl
             and do not overwrite existing root markers when this entry has no marker.
         allow_optional: If True, include entries marked `optional = true` (used for `[tool.poetry.extras]`).
     """
-    existing_spec = pinned_package_specs.get(pin, {}).get("")
+    existing_spec = pinned_package_specs.get(pin)
 
     # We don't propagate is_testonly here directly because pinned_package_specs
     # is now managed by the track_pin callback passed to us.
@@ -350,16 +349,14 @@ def _build_poetry_workspace_base(lock_dict):
             pkg["source_dir"] = source["subdirectory"]
         packages.append(pkg)
 
-    resolution_marker_exprs, forks_by_name = find_package_marker_forks(packages)
+    forks_by_name = find_package_marker_forks(packages)
     graph = build_lock_graph(
         packages,
-        resolution_marker_exprs = resolution_marker_exprs,
-        fork_constraints = fork_constraints_by_key(forks_by_name),
+        fork_markers = fork_markers_by_key(forks_by_name),
         strict_dependencies = True,
     )
     return struct(
         packages = packages,
-        resolution_marker_exprs = resolution_marker_exprs,
         forks_by_name = forks_by_name,
         graph = graph,
     )
@@ -412,8 +409,7 @@ def translate_poetry(project_dict, lock_dict, lock_model, workspace_cache = None
         # synthesizes the extra package from the base's extra-gated edges.
         base_markers = root_dependency_markers.get(pin_name) if preserve_empty_marker and not marker else None
         for name in [pin_name] + ["{}[{}]".format(pin_name, canonicalize_name(e)) for e in extras]:
-            pinned_package_specs.setdefault(name, {})
-            pinned_package_specs[name][""] = specifier
+            pinned_package_specs[name] = specifier
             if is_testonly:
                 testonly_reqs[name] = True
             else:
@@ -495,7 +491,7 @@ def translate_poetry(project_dict, lock_dict, lock_model, workspace_cache = None
                     allow_optional = True,
                 )
             else:
-                existing_spec = pinned_package_specs.get(pin, {}).get("", "")
+                existing_spec = pinned_package_specs.get(pin, "")
                 track_pin(pin, existing_spec, is_testonly, preserve_empty_marker = pin in root_dependency_markers)
 
     # Poetry merges PEP 735 and legacy groups (union, not fallback).
@@ -517,16 +513,15 @@ def translate_poetry(project_dict, lock_dict, lock_model, workspace_cache = None
             )
 
     testonly_pin_names = [name for name in testonly_reqs if name not in non_testonly_reqs]
-    apply_package_marker_forks(pinned_package_specs, base.forks_by_name)
 
     return resolve_lock_graph(
         packages = base.packages,
         pinned_package_specs = pinned_package_specs,
         strict_dependencies = True,
-        resolution_marker_exprs = base.resolution_marker_exprs,
         testonly_pins = testonly_pin_names,
         root_dependency_markers = root_dependency_markers,
         graph = base.graph,
+        forks_by_name = base.forks_by_name,
     )
 
 def repo_create_poetry_model(rctx, extra_project_files, lock_file, lock_model, toml_cache = None, workspace_cache = None):

@@ -15,6 +15,8 @@ bzl_library(
         ":common",
         "//pycross/private:build_text",
         "//pycross/private:lock_contract",
+        "//pycross/private:util",
+        "//pycross/private:variant_util",
     ],
 )
 
@@ -23,7 +25,6 @@ bzl_library(
     srcs = ["availability.bzl"],
     deps = [
         ":common",
-        ":selects",
         "//pycross/private:build_text",
         "//pycross/private:lock_contract",
         "//pycross/private:util",
@@ -59,11 +60,8 @@ bzl_library(
     srcs = ["modules_mapping_deps.bzl"],
     deps = [
         ":common",
-        ":selects",
-        ":variants",
         "//pycross/private:build_text",
         "//pycross/private:lock_contract",
-        "//pycross/private:util",
     ],
 )
 
@@ -74,6 +72,7 @@ bzl_library(
         "//pycross/private:build_text",
         "//pycross/private:lock_contract",
         "//pycross/private:util",
+        "//pycross/private:variant_util",
     ],
 )
 

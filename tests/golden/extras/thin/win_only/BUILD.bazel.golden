@@ -29,7 +29,7 @@ alias(
 alias(
     name = "maybe",
     actual = select({
-        "//_markers:_marker_eval_sys_platform__win32_1913209870_match": ":pkg",
+        "//_markers:_pin_77cfc9f5_0": ":pkg",
         "//conditions:default": "//:_empty_library",
     }),
 )

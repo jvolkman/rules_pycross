@@ -9,10 +9,9 @@ load("@pypackaging.bzl", "pypackaging")
 load(":lock_common.bzl", "read_toml_cached")
 load(
     ":translator_graph.bzl",
-    "apply_package_marker_forks",
     "build_lock_graph",
     "find_package_marker_forks",
-    "fork_constraints_by_key",
+    "fork_markers_by_key",
     "resolve_lock_graph",
 )
 load(
@@ -237,16 +236,14 @@ def _build_pdm_workspace_base(lock_dict):
 
     packages = base_packages + extra_base_stubs + extra_packages
 
-    resolution_marker_exprs, forks_by_name = find_package_marker_forks(packages)
+    forks_by_name = find_package_marker_forks(packages)
     graph = build_lock_graph(
         packages,
-        resolution_marker_exprs = resolution_marker_exprs,
-        fork_constraints = fork_constraints_by_key(forks_by_name),
+        fork_markers = fork_markers_by_key(forks_by_name),
         strict_dependencies = False,
     )
     return struct(
         packages = packages,
-        resolution_marker_exprs = resolution_marker_exprs,
         forks_by_name = forks_by_name,
         graph = graph,
     )
@@ -337,16 +334,16 @@ def translate_pdm(project_dict, lock_dict, lock_model, workspace_cache = None):
         # to lock_resolver synthesis if a lock puts extra markers on the base).
         for pin_name in [req.name] + ["{}[{}]".format(req.name, canonicalize_name(e)) for e in req.extras]:
             if pin_name not in pinned_package_specs:
-                pinned_package_specs[pin_name] = {"": req.specifier}
+                pinned_package_specs[pin_name] = req.specifier
             else:
-                existing_spec = pinned_package_specs[pin_name].get("", "")
+                existing_spec = pinned_package_specs[pin_name]
                 merged_spec = _merge_pin_spec(
                     existing_spec,
                     req.specifier,
                     pinned_has_marker.get(pin_name, False),
                     bool(req.marker),
                 )
-                pinned_package_specs[pin_name] = {"": merged_spec}
+                pinned_package_specs[pin_name] = merged_spec
             if req.marker:
                 pinned_has_marker[pin_name] = True
             record_root_marker(root_dependency_markers, pin_name, req.marker)
@@ -356,16 +353,15 @@ def translate_pdm(project_dict, lock_dict, lock_model, workspace_cache = None):
                 non_testonly_reqs[pin_name] = True
 
     testonly_pin_names = [name for name in testonly_reqs if name not in non_testonly_reqs]
-    apply_package_marker_forks(pinned_package_specs, base.forks_by_name)
 
     return resolve_lock_graph(
         packages = base.packages,
         pinned_package_specs = pinned_package_specs,
         strict_dependencies = False,
-        resolution_marker_exprs = base.resolution_marker_exprs,
         testonly_pins = testonly_pin_names,
         root_dependency_markers = root_dependency_markers,
         graph = base.graph,
+        forks_by_name = base.forks_by_name,
     )
 
 def discover_pdm_all_members(mctx, lock_file_label, toml_cache = None):

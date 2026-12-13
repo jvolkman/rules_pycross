@@ -30,7 +30,7 @@ load("//pycross/private:util.bzl", "is_wheel_platform_specific")
 load("//pycross/private:wheel_file.bzl", "render_wheel_file_build_for_testing")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private/thin_repo:availability.bzl", "availability_condition")
+load("//pycross/private/thin_repo:availability.bzl", "wheel_availability_label")
 
 # ── Helpers ─────────────────────────────────────────────────────────
 
@@ -319,7 +319,6 @@ def _test_merge_dependencies_paths_impl(env, target):
             "foo@1.0": {
                 "site_paths": ["foo"],
                 "wheel_candidates": [{"filename": "foo-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"}],
-                "availability_markers": ["sys_platform == 'linux'"],
             },
             "foo[extra]@1.0": {
                 "cycle_group": "cycle_0",
@@ -343,7 +342,6 @@ def _test_merge_dependencies_paths_impl(env, target):
                 "include_paths": ["foo-inc"],
                 "sdist_file": {"key": "foo_sdist"},
                 "wheel_candidates": [{"filename": "foo-1.0-cp312-cp312-manylinux_2_17_x86_64.whl"}],
-                "availability_markers": ["sys_platform == 'darwin'", "sys_platform == 'linux'"],
             },
         },
         "pins": {"foo": "foo@1.0"},
@@ -358,20 +356,16 @@ def _test_merge_dependencies_paths_impl(env, target):
     env.expect.that_collection(merged_foo.get("bin_paths", [])).contains_exactly(["foo-bin"])
     env.expect.that_collection(merged_foo.get("data_paths", [])).contains_exactly(["foo-data"])
     env.expect.that_collection(merged_foo.get("include_paths", [])).contains_exactly(["foo-inc"])
-    env.expect.that_bool("availability_markers" in merged_foo).equals(False)
     env.expect.that_bool("member_a" in merged.get("member_variant_flags", {})).equals(True)
     env.expect.that_bool("member_b" in merged.get("member_variant_flags", {})).equals(False)
 
     # Slimming against merged_packages produces version-free slot keys while keeping
-    # wheel_platform_specific in sync with merged_packages and availability_markers strictly per-member.
+    # wheel_platform_specific in sync with merged_packages.
     slim_a = slim_member_lock(lock_a, merged["packages"])
     env.expect.that_str(slim_a["pins"]["foo"]).equals("foo")
     slim_foo = slim_a["packages"]["foo"]
     env.expect.that_bool(is_wheel_platform_specific(slim_foo)).equals(False)
     env.expect.that_bool(bool(slim_foo.get("sdist_file"))).equals(True)
-    env.expect.that_collection(slim_foo.get("availability_markers", [])).contains_exactly([
-        "sys_platform == 'linux'",
-    ])
 
     # Wheel-only platform-specific package with no sdist in any member stays wheel_platform_specific.
     slim_plat = slim_a["packages"]["plat"]
@@ -384,23 +378,16 @@ def _test_merge_dependencies_paths_impl(env, target):
     env.expect.that_bool("extras_proxy" in slim_extra).equals(False)
     env.expect.that_bool("cycle_group" in slim_extra).equals(False)
 
-    # resolution_marker_exprs is filtered to constraints referenced by this member's pins
-    # (including base marker keys referenced by compound dicts).
-    lock_filtered = dict(
+    # Conditional pin rules have their target rewritten to version-free slot keys.
+    lock_cond = dict(
         lock_a,
         pins = {
-            "foo": {"extra_app_cpu_res_used": "foo@1.0"},
-        },
-        resolution_marker_exprs = {
-            "extra_app_cpu_res_used": {"variant": "extra_app_cpu", "marker": "res_used"},
-            "res_used": "sys_platform == 'linux'",
-            "res_unused": "sys_platform == 'win32'",
+            "foo": [{"variant": "extra_app_cpu", "marker": "sys_platform == 'linux'", "target": "foo@1.0"}],
         },
     )
-    slim_filtered = slim_member_lock(lock_filtered, merged["packages"])
-    env.expect.that_collection(slim_filtered["resolution_marker_exprs"].keys()).contains_exactly([
-        "extra_app_cpu_res_used",
-        "res_used",
+    slim_cond = slim_member_lock(lock_cond, merged["packages"])
+    env.expect.that_collection(slim_cond["pins"]["foo"]).contains_exactly([
+        {"variant": "extra_app_cpu", "marker": "sys_platform == 'linux'", "target": "foo"},
     ])
 
     # Extras key with its own platform-specific wheel_candidates (e.g. local wheel)
@@ -408,10 +395,8 @@ def _test_merge_dependencies_paths_impl(env, target):
     slim_extra_whl = slim_a["packages"]["foo[x]"]
     env.expect.that_bool(is_extras_proxy("foo[x]", slim_extra_whl)).equals(False)
     env.expect.that_bool(is_wheel_platform_specific(slim_extra_whl)).equals(True)
-    avail_lines = []
-    avail_cond = availability_condition(avail_lines, "_maybe", "foo[x]", slim_a["packages"], "ws")
+    avail_cond = wheel_availability_label("foo[x]", slim_a["packages"], "ws")
     env.expect.that_str(avail_cond).equals("@ws__pkg_foo//:_wheel_available_[x]")
-    env.expect.that_collection(avail_lines).contains_exactly([])
 
 def _test_merge_dependencies_paths(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

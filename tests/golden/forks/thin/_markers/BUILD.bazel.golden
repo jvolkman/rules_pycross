@@ -1,28 +1,26 @@
-load("@rules_pycross//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")
+load("@rules_pycross//pycross/private:pin_resolver.bzl", "pycross_pin_resolver")
 
 package(default_visibility = ["//:__subpackages__"])
 
-pycross_pep508_evaluator(
-    name = "_res_eval_res_py311",
-    expr = "python_full_version < '3.12'",
+pycross_pin_resolver(
+    name = "_pin_12f63107",
+    rules = [
+        "[\"\",\"python_full_version < '3.12'\",\"0\"]",
+        "[\"\",\"python_full_version >= '3.12'\",\"1\"]",
+    ],
 )
 
 config_setting(
-    name = "is_res_py311",
+    name = "_pin_12f63107_0",
     flag_values = {
-        ":_res_eval_res_py311": "true",
+        ":_pin_12f63107": "0",
     },
 )
 
-pycross_pep508_evaluator(
-    name = "_res_eval_res_py312",
-    expr = "python_full_version >= '3.12'",
-)
-
 config_setting(
-    name = "is_res_py312",
+    name = "_pin_12f63107_1",
     flag_values = {
-        ":_res_eval_res_py312": "true",
+        ":_pin_12f63107": "1",
     },
 )
 

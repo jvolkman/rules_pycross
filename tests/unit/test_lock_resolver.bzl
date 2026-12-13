@@ -112,7 +112,7 @@ def _test_create_transitive_aliases_with_extras_impl(env, target):
 
     # Should have alias for urllib3 because it is resolved (transitively) and has only one version.
     env.expect.that_collection(res.pins.keys()).contains_exactly(["selenium", "urllib3"])
-    env.expect.that_dict(res.pins["urllib3"]).contains_exactly({"": "urllib3@2.2.3"})
+    env.expect.that_str(res.pins["urllib3"]).equals("urllib3@2.2.3")
 
 def _test_create_transitive_aliases_with_extras(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -196,22 +196,34 @@ def _test_ungated_fallback_impl(env, target):
         },
         "pins": {
             # A direct dependency of one conflicting project only.
-            "setuptools": {"package_a": "setuptools@75.8.0"},
+            "setuptools": [{"target": "setuptools@75.8.0", "variant": "package_a"}],
             # Different versions per variant: the fallback is the highest.
-            "six": {"package_a": "six@1.16.0", "package_b": "six@1.17.0"},
+            "six": [
+                {"target": "six@1.16.0", "variant": "package_a"},
+                {"target": "six@1.17.0", "variant": "package_b"},
+            ],
             # Already unconditional: unchanged.
-            "idna": {"": "idna@3.10"},
+            "idna": "idna@3.10",
         },
         "variants": [{"items": [{"package": "a", "kind": "project"}, {"package": "b", "kind": "project"}]}],
     }
     res = resolve(lock_model_data, ungated_fallback = True)
-    env.expect.that_dict(res.pins["setuptools"]).contains_exactly({"package_a": "setuptools@75.8.0", "": "setuptools@75.8.0"})
-    env.expect.that_str(res.pins["six"][""]).equals("six@1.17.0")
-    env.expect.that_dict(res.pins["idna"]).contains_exactly({"": "idna@3.10"})
+    env.expect.that_collection(res.pins["setuptools"]).contains_exactly([
+        {"target": "setuptools@75.8.0", "variant": "package_a"},
+        {"target": "setuptools@75.8.0", "fallback": True},
+    ])
+    env.expect.that_collection(res.pins["six"]).contains_exactly([
+        {"target": "six@1.16.0", "variant": "package_a"},
+        {"target": "six@1.17.0", "variant": "package_b"},
+        {"target": "six@1.17.0", "fallback": True},
+    ])
+    env.expect.that_str(res.pins["idna"]).equals("idna@3.10")
 
     # Other repos keep variant-only pins, so an unselected variant still fails clearly.
     res = resolve(lock_model_data)
-    env.expect.that_dict(res.pins["setuptools"]).contains_exactly({"package_a": "setuptools@75.8.0"})
+    env.expect.that_collection(res.pins["setuptools"]).contains_exactly([
+        {"target": "setuptools@75.8.0", "variant": "package_a"},
+    ])
 
 def _test_ungated_fallback(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -855,10 +867,10 @@ def _test_version_isolation_impl(env, target):
             "baz@1.0": _make_pkg("baz", "1.0", [_make_file("baz-1.0.tar.gz")]),
         },
         "pins": {
-            "foo": {
-                "": "foo@1.0",
-                "v2": "foo@2.0",
-            },
+            "foo": [
+                {"target": "foo@1.0"},
+                {"target": "foo@2.0", "variant": "v2"},
+            ],
         },
     }
 
@@ -1029,10 +1041,10 @@ def _test_extras_multiple_impl(env, target):
             "black@22.0": _make_pkg("black", "22.0", [_make_file("black-22.0.tar.gz")]),
         },
         "pins": {
-            "foo": {
-                "test": "foo[test]@1.0",
-                "dev": "foo[dev]@1.0",
-            },
+            "foo": [
+                {"target": "foo[test]@1.0", "variant": "test"},
+                {"target": "foo[dev]@1.0", "variant": "dev"},
+            ],
         },
     }
 
@@ -2366,22 +2378,42 @@ def _test_transitive_resolution_marker_forks_impl(env, target):
         "pins": {
             "app": "app@1.0",
         },
-        "resolution_marker_exprs": {
-            "res_setuptools_68_0_0": "python_full_version < '3.12'",
-            "res_setuptools_75_1_0": "python_full_version >= '3.12'",
-        },
-        "fork_constraints": {
-            "setuptools@68.0.0": "res_setuptools_68_0_0",
-            "setuptools@75.1.0": "res_setuptools_75_1_0",
+        "fork_markers": {
+            "setuptools@68.0.0": "python_full_version < '3.12'",
+            "setuptools@75.1.0": "python_full_version >= '3.12'",
         },
     }
 
     res = resolve(lock_model_data, include_transitive = True)
 
-    env.expect.that_dict(res.pins["setuptools"]).contains_exactly({
-        "res_setuptools_68_0_0": "setuptools@68.0.0",
-        "res_setuptools_75_1_0": "setuptools@75.1.0",
-    })
+    env.expect.that_collection(res.pins["setuptools"]).contains_exactly([
+        {"marker": "python_full_version < '3.12'", "target": "setuptools@68.0.0"},
+        {"marker": "python_full_version >= '3.12'", "target": "setuptools@75.1.0"},
+    ])
+
+    # Duplicate fork_markers across two transitive versions fall back to latest instead of colliding.
+    dup_lock = {
+        "packages": {
+            "app@1.0": _make_pkg(
+                "app",
+                "1.0",
+                [_make_file("app-1.0.tar.gz")],
+                deps = [
+                    _make_dep("setuptools", "68.0.0", marker = "sys_platform == 'linux'"),
+                    _make_dep("setuptools", "75.1.0", marker = "sys_platform == 'linux'"),
+                ],
+            ),
+            "setuptools@68.0.0": _make_pkg("setuptools", "68.0.0", [_make_file("setuptools-68.0.0-py3-none-any.whl")]),
+            "setuptools@75.1.0": _make_pkg("setuptools", "75.1.0", [_make_file("setuptools-75.1.0-py3-none-any.whl")]),
+        },
+        "pins": {"app": "app@1.0"},
+        "fork_markers": {
+            "setuptools@68.0.0": "sys_platform == 'linux'",
+            "setuptools@75.1.0": "sys_platform == 'linux'",
+        },
+    }
+    dup_res = resolve(dup_lock, include_transitive = True)
+    env.expect.that_str(dup_res.pins["setuptools"]).equals("setuptools@75.1.0")
 
 def _test_transitive_resolution_marker_forks(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -2551,13 +2583,9 @@ def _multi_source_lock_data():
             "app": "app@1.0",
             "torch[opt]": "torch[opt]@2.9.1~11111111",
         },
-        "resolution_marker_exprs": {
-            "res_torch_2_9_1_11111111": "sys_platform == 'darwin'",
-            "res_torch_2_9_1_22222222": "sys_platform == 'linux'",
-        },
-        "fork_constraints": {
-            "torch@2.9.1~11111111": "res_torch_2_9_1_11111111",
-            "torch@2.9.1~22222222": "res_torch_2_9_1_22222222",
+        "fork_markers": {
+            "torch@2.9.1~11111111": "sys_platform == 'darwin'",
+            "torch@2.9.1~22222222": "sys_platform == 'linux'",
         },
     }
 
@@ -2579,10 +2607,10 @@ def _test_multi_source_annotations_and_transitive_impl(env, target):
     env.expect.that_str(res.packages["torch@2.9.1~11111111"]["precompile"]).equals("enabled")
     env.expect.that_str(res.packages["torch@2.9.1~22222222"]["precompile"]).equals("disabled")
     env.expect.that_collection([md["key"] for md in res.packages["torch[opt]@2.9.1~11111111"]["marker_dependencies"]]).contains_exactly(["torch@2.9.1~11111111"])
-    env.expect.that_dict(res.pins["torch"]).contains_exactly({
-        "res_torch_2_9_1_11111111": "torch@2.9.1~11111111",
-        "res_torch_2_9_1_22222222": "torch@2.9.1~22222222",
-    })
+    env.expect.that_collection(res.pins["torch"]).contains_exactly([
+        {"marker": "sys_platform == 'darwin'", "target": "torch@2.9.1~11111111"},
+        {"marker": "sys_platform == 'linux'", "target": "torch@2.9.1~22222222"},
+    ])
 
     # 2. source = "*" applies to all sources of torch@2.9.1, and ignore_dependencies = ["torch@2.9.1"] ignores tagged deps.
     res_wild = resolve(
@@ -2674,7 +2702,6 @@ def _resolved_to_dict(resolved):
         "remote_files": resolved.remote_files,
         "cycle_groups": resolved.cycle_groups,
         "variants": resolved.variants,
-        "resolution_marker_exprs": resolved.resolution_marker_exprs,
         "testonly_pins": resolved.testonly_pins,
     }
 
@@ -2704,26 +2731,24 @@ def _test_resolve_workspace_shared_packages_matches_standalone_impl(env, target)
     }]
     member_a = {
         "packages": shared_pkgs,
-        "pins": {"cyc-a": "cyc-a@1.0"},
-        "root_dependency_markers": {"cyc-a": ["sys_platform == 'linux'"]},
+        "pins": {"cyc-a": [{"marker": "sys_platform == 'linux'", "target": "cyc-a@1.0"}]},
         "testonly_pins": ["cyc-a"],
     }
     member_b = {
         "packages": shared_pkgs,
         "pins": {
-            "cyc-a": "cyc-a@1.0",
-            "extra-pkg[opt]": "extra-pkg[opt]@1.0",
-        },
-        "root_dependency_markers": {
-            "cyc-a": ["sys_platform == 'darwin'"],
-            "extra-pkg[opt]": ["python_version >= '3.10'"],
+            "cyc-a": [{"marker": "sys_platform == 'darwin'", "target": "cyc-a@1.0"}],
+            "extra-pkg[opt]": [{"marker": "python_version >= '3.10'", "target": "extra-pkg[opt]@1.0"}],
         },
     }
     member_c = {
         "packages": shared_pkgs,
         "pins": {
             "cyc-a": "cyc-a@1.0",
-            "var-pkg": {"group_app_cpu": "var-pkg@1.0", "group_app_cuda": "var-pkg@2.0"},
+            "var-pkg": [
+                {"variant": "group_app_cpu", "target": "var-pkg@1.0"},
+                {"variant": "group_app_cuda", "target": "var-pkg@2.0"},
+            ],
         },
         "variants": variants,
     }
@@ -2760,10 +2785,14 @@ def _test_resolve_workspace_shared_packages_matches_standalone_impl(env, target)
             )
             env.expect.that_str(json.encode(hoisted[entry.name])).equals(json.encode(_resolved_to_dict(standalone)))
 
-        # Verify member-specific availability_markers stayed isolated across members.
-        env.expect.that_collection(hoisted["member_a"]["packages"]["cyc-a@1.0"]["availability_markers"]).contains_exactly(["sys_platform == 'linux'"])
-        env.expect.that_collection(hoisted["member_b"]["packages"]["cyc-a@1.0"]["availability_markers"]).contains_exactly(["sys_platform == 'darwin'"])
-        env.expect.that_collection(hoisted["member_c"]["packages"]["cyc-a@1.0"]["availability_markers"]).has_size(0)
+        # Verify member-specific pin rules and synthesized extras stayed isolated across members.
+        env.expect.that_collection(hoisted["member_a"]["pins"]["cyc-a"]).contains_exactly([
+            {"marker": "sys_platform == 'linux'", "target": "cyc-a@1.0"},
+        ])
+        env.expect.that_collection(hoisted["member_b"]["pins"]["cyc-a"]).contains_exactly([
+            {"marker": "sys_platform == 'darwin'", "target": "cyc-a@1.0"},
+        ])
+        env.expect.that_str(hoisted["member_c"]["pins"]["cyc-a"]).equals("cyc-a@1.0")
         env.expect.that_bool("extra-pkg[opt]@1.0" in hoisted["member_b"]["packages"]).equals(True)
         env.expect.that_bool("extra-pkg[opt]@1.0" in hoisted["member_a"]["packages"]).equals(False)
 
@@ -2851,7 +2880,10 @@ def _test_resolve_unhashed_files_impl(env, target):
         "pins": {
             "pkg-a": "pkg-a@1.0",
             "pkg-b": "pkg-b@1.0",
-            "pkg-c": {"a": "pkg-c@1.0~a", "b": "pkg-c@1.0~b"},
+            "pkg-c": [
+                {"target": "pkg-c@1.0~a", "variant": "a"},
+                {"target": "pkg-c@1.0~b", "variant": "b"},
+            ],
         },
     }
     res = resolve(lock_data)

@@ -9,21 +9,19 @@ local-member expansion, and resolving surviving edges into conditional pins.
 load(
     ":translator_util.bzl",
     "canonicalize_name",
+    "combine_markers",
     "record_edge_testonly",
-    "record_root_marker",
 )
 load(
     ":util.bzl",
+    "base_package_key",
     "canonicalize_group_key",
-    "parse_package_key",
-    "record_resolution_marker",
-    "resolution_marker_constraint_name",
 )
 load(
     ":variant_util.bzl",
     "excluded_variant_items",
     "fold_variant_marker",
-    "marker_mentions_variant",
+    "has_variant_token",
     "variant_active_tokens",
     "variant_conflict_pairs",
     "variant_item_qname",
@@ -320,10 +318,8 @@ def make_pin_marker_folder(conflicts, repo_pins, parse_cache = None, tokens_cach
     Jointly evaluates `__variant_` tokens against both the edge's enclosing
     variant `constraint` and all `repo_pins` active in this repo:
       - `"F"` (unsatisfiable) returns `None` so the edge is pruned immediately.
-      - `"T"` with a non-empty `constraint` simplifies to `""`.
-      - Plain (`constraint == ""`) edges keep their marker even when `"T"` under
-        `repo_pins` so plain edge-split pruning can still detect overlap with
-        conflicted branches on the same pin.
+      - `"T"` simplifies to `""`.
+      - `"V"` and `"N"` keep `marker` verbatim for analysis-time evaluation.
 
     Args:
         conflicts: Struct returned by `parse_uv_conflicts`.
@@ -343,7 +339,7 @@ def make_pin_marker_folder(conflicts, repo_pins, parse_cache = None, tokens_cach
         fold_cache = {}
 
     def _fold(constraint, marker):
-        if not marker or "__variant_" not in marker:
+        if not has_variant_token(marker):
             return marker
         ev = _fold_with_cache(
             marker,
@@ -356,115 +352,32 @@ def make_pin_marker_folder(conflicts, repo_pins, parse_cache = None, tokens_cach
         )
         if ev == "F":
             return None
-        if ev == "T" and constraint:
+        if ev == "T":
             return ""
         return marker
 
     return _fold
 
-def _prune_plain_branches(branches, conflicts, repo_pins, parse_cache = None, tokens_cache = None, fold_cache = None):
-    """Drop or narrow plain (`raw_constraint == ""`) conflict-gated branches on one pin.
-
-    A plain branch carrying `__variant_` tokens (e.g. from an unconflicted
-    project or expanded local member) can sit next to conflicted branches for
-    the same conflict set. With no variant selected it would match alongside
-    `_unselected_<set>`, and with a variant selected it would collide with that
-    variant's own entry and make `select()` ambiguous.
-      - A variant item `q` covers `pkg_key` when `q` has a bare branch on this
-        pin or already has a branch for `pkg_key`.
-      - Drop the plain branch if no uncovered item of the set can satisfy it;
-        otherwise narrow its effective marker to the uncovered items that can.
-    """
-    bare_variants = {}
-    variant_specs = {}  # variant_qname -> {pkg_key: True}
-    for branch in branches:
-        rc = branch["raw_constraint"]
-        if not rc:
-            continue
-        if not branch["needs_marker"]:
-            bare_variants[rc] = True
-        variant_specs.setdefault(rc, {})[branch["pkg_key"]] = True
-
-    if not variant_specs:
-        return branches
-
-    if tokens_cache == None:
-        tokens_cache = {}
-    if fold_cache == None:
-        fold_cache = {}
-
-    set_pin_by_idx = [vs.get("repo_pin", "") for vs in conflicts.variant_sets]
-    kept = []
-    for branch in branches:
-        expr = branch["effective_marker"]
-        if branch["raw_constraint"] or not expr or "__variant_" not in expr:
-            kept.append(branch)
-            continue
-
-        guards = []
-        drop = False
-        for idx, qnames in enumerate(conflicts.set_qnames):
-            if not [q for q in qnames if marker_mentions_variant(expr, q)]:
-                continue
-            if not [q for q in qnames if q in variant_specs]:
-                continue
-            repo_pin = set_pin_by_idx[idx]
-            candidates = [repo_pin] if repo_pin else qnames
-            uncovered = [
-                q
-                for q in candidates
-                if q not in bare_variants and branch["pkg_key"] not in variant_specs.get(q, {})
-            ]
-            sat_uncovered = [
-                q
-                for q in uncovered
-                if _fold_with_cache(
-                    expr,
-                    q,
-                    conflicts,
-                    repo_pins,
-                    parse_cache,
-                    tokens_cache,
-                    fold_cache,
-                ) != "F"
-            ]
-            if not sat_uncovered:
-                drop = True
-                break
-            guards.append("(" + " or ".join(["extra == '__variant_{}'".format(q) for q in sat_uncovered]) + ")")
-
-        if drop:
-            continue
-        if guards:
-            branch["effective_marker"] = " and ".join(guards + ["({})".format(expr)])
-            branch["needs_marker"] = True
-        kept.append(branch)
-
-    return kept
-
 def resolve_uv_pins(
         expanded_edges,
         conflicts,
         repo_pins,
-        fork_constraints,
-        resolution_marker_exprs,
+        fork_markers,
         parse_cache = None,
         tokens_cache = None,
         fold_cache = None):
-    """Aggregate expanded UV root edges into pins, markers, and testonly sets.
+    """Collect expanded UV root edges into pin rule lists and testonly sets.
 
-    Aggregates edges by `(pin_name, raw_constraint, pkg_key)`, prunes plain
-    conflict-gated branches that overlap variant entries before registering any
-    `resolution_marker_exprs` keys, and emits `pinned_keys`,
-    `root_dependency_markers`, and testonly sets in a single final pass.
+    Combines each surviving edge's marker with any package-level `fork_markers`
+    entry, prunes `"F"` / simplifies `"T"` against `[edge.constraint] + repo_pins`,
+    and emits rule lists (`[{"target", "variant"?, "marker"?}, ...]`) for
+    analysis-time evaluation by `pycross_pin_resolver`.
 
     Args:
         expanded_edges: Non-local edge structs returned by `expand_root_edges`.
         conflicts: Struct returned by `parse_uv_conflicts`.
         repo_pins: List of `repo_pin` qnames active in this repo.
-        fork_constraints: Dict `{base_name: {(version, tag): fork_constraint_name}}`.
-        resolution_marker_exprs: Dict of constraint name -> marker expr or
-            compound dict, mutated in place with newly needed edge constraints.
+        fork_markers: Dict `{base_pkg_key: marker_expr}`.
         parse_cache: Optional dict memoizing `{marker: parsed_ast}` across folds.
         tokens_cache: Optional dict memoizing `{constraint: active_tokens}` for
             this `(conflicts, repo_pins)`.
@@ -472,17 +385,10 @@ def resolve_uv_pins(
             for this `(conflicts, repo_pins)`.
 
     Returns:
-        Struct with `pinned_keys`, `root_dependency_markers`, `testonly_pins`,
-        `expanded_testonly_pins`, and `non_testonly_pins`.
+        Struct with `pinned_rules`, `testonly_pins`, `expanded_testonly_pins`,
+        and `non_testonly_pins`.
     """
-    by_pin = {}  # pin_name -> {(raw_constraint, pkg_key): [edge, ...]}
-    specs_per_group = {}  # (pin_name, raw_constraint) -> {pkg_key: True}
-    for edge in expanded_edges:
-        by_pin.setdefault(edge.pin_name, {}).setdefault((edge.constraint, edge.pkg_key), []).append(edge)
-        specs_per_group.setdefault((edge.pin_name, edge.constraint), {})[edge.pkg_key] = True
-
-    pinned_keys = {}
-    root_dependency_markers = {}
+    pinned_rules = {}
     direct_testonly = {}
     expanded_testonly = {}
     non_testonly = {}
@@ -491,91 +397,33 @@ def resolve_uv_pins(
     if fold_cache == None:
         fold_cache = {}
 
-    for pin_name, grouped in by_pin.items():
-        base_name = pin_name.split("[")[0]
-        branches = []
-        for (raw_constraint, pkg_key), entries in grouped.items():
-            markers = [e.pin_marker for e in entries]
-            if "" in markers:
-                agg_marker = ""
-            else:
-                unique = sorted({m: True for m in markers}.keys())
-                agg_marker = unique[0] if len(unique) == 1 else " or ".join(["({})".format(m) for m in unique])
-
-            parts = parse_package_key(pkg_key)
-            pkg_version = parts.version
-            pkg_tag = parts.tag
-            fork_constraint = fork_constraints.get(base_name, {}).get((pkg_version, pkg_tag))
-            effective_marker = agg_marker or resolution_marker_exprs.get(fork_constraint, "")
-            multi_spec = len(specs_per_group[(pin_name, raw_constraint)]) > 1
-
-            needs_marker = bool(effective_marker) and (
-                multi_spec or
-                fork_constraint != None or
-                (
-                    "__variant_" in effective_marker and
-                    _fold_with_cache(
-                        effective_marker,
-                        raw_constraint,
-                        conflicts,
-                        repo_pins,
-                        parse_cache,
-                        tokens_cache,
-                        fold_cache,
-                    ) == "V"
+    for edge in expanded_edges:
+        eff_marker = edge.marker
+        fork_marker = fork_markers.get(base_package_key(edge.pkg_key), "")
+        if fork_marker and fork_marker != eff_marker:
+            eff_marker = combine_markers(eff_marker, fork_marker)
+            if has_variant_token(eff_marker):
+                ev = _fold_with_cache(
+                    eff_marker,
+                    edge.constraint,
+                    conflicts,
+                    repo_pins,
+                    parse_cache,
+                    tokens_cache,
+                    fold_cache,
                 )
-            )
-            branches.append({
-                "raw_constraint": raw_constraint,
-                "pkg_key": pkg_key,
-                "pkg_version": pkg_version,
-                "pkg_tag": pkg_tag,
-                "fork_constraint": fork_constraint,
-                "effective_marker": effective_marker,
-                "needs_marker": needs_marker,
-                "entries": entries,
-            })
+                if ev == "F":
+                    continue
+                if ev == "T":
+                    eff_marker = ""
 
-        surviving = _prune_plain_branches(
-            branches,
-            conflicts,
-            repo_pins,
-            parse_cache = parse_cache,
-            tokens_cache = tokens_cache,
-            fold_cache = fold_cache,
-        )
-        for branch in surviving:
-            raw_constraint = branch["raw_constraint"]
-            if branch["needs_marker"]:
-                marker = branch["effective_marker"]
-                marker_key = resolution_marker_constraint_name(marker)
-                record_resolution_marker(resolution_marker_exprs, marker_key, marker)
-
-                if raw_constraint:
-                    constraint_key = "{}_{}".format(raw_constraint, marker_key)
-                    record_resolution_marker(resolution_marker_exprs, constraint_key, {
-                        "variant": raw_constraint,
-                        "marker": marker_key,
-                    })
-                else:
-                    constraint_key = marker_key
-            else:
-                constraint_key = raw_constraint
-
-            pin_map = pinned_keys.setdefault(pin_name, {})
-            if constraint_key in pin_map and pin_map[constraint_key] != branch["pkg_key"]:
-                fail("Duplicate pin branch for '{}' under constraint '{}': '{}' vs '{}'".format(
-                    pin_name,
-                    constraint_key,
-                    pin_map[constraint_key],
-                    branch["pkg_key"],
-                ))
-            pin_map[constraint_key] = branch["pkg_key"]
-            for edge in branch["entries"]:
-                record_root_marker(root_dependency_markers, pin_name, edge.avail_marker)
-                if pin_name != base_name:
-                    record_root_marker(root_dependency_markers, base_name, edge.avail_marker)
-                record_edge_testonly(edge, direct_testonly, expanded_testonly, non_testonly)
+        rule = {"target": edge.pkg_key}
+        if edge.constraint:
+            rule["variant"] = edge.constraint
+        if eff_marker:
+            rule["marker"] = eff_marker
+        pinned_rules.setdefault(edge.pin_name, []).append(rule)
+        record_edge_testonly(edge, direct_testonly, expanded_testonly, non_testonly)
 
     testonly_pins = [name for name in direct_testonly if name not in non_testonly]
     expanded_testonly_pins = [
@@ -584,8 +432,7 @@ def resolve_uv_pins(
         if name not in non_testonly and name not in direct_testonly
     ]
     return struct(
-        pinned_keys = pinned_keys,
-        root_dependency_markers = root_dependency_markers,
+        pinned_rules = pinned_rules,
         testonly_pins = testonly_pins,
         expanded_testonly_pins = expanded_testonly_pins,
         non_testonly_pins = non_testonly.keys(),

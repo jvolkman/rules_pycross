@@ -48,5 +48,14 @@ VariantStateInfo = provider(
     fields = {
         "sets": "dict[str, str]: set_key -> active variant item qname, or '' if unselected.",
         "active_items": "dict[str, bool]: set of active variant item qnames across all sets.",
+        "excluded_items": "dict[str, bool]: set of variant item qnames excluded by active_items across conflict sets.",
+        "open_sets": "dict[str, list[str]]: unselected set_key -> sorted non-excluded item qnames (only sets with >= 2 choices).",
+    },
+)
+
+PinResolutionInfo = provider(
+    doc = "Resolved pin slot details emitted by pycross_pin_resolver for modules_mapping projections.",
+    fields = {
+        "mm_slots": "dict[str, bool]: set of slot indices that should be included in pycross_modules_mapping.",
     },
 )

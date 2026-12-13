@@ -8,9 +8,8 @@ lock_resolver.bzl.
 load("@pypackaging.bzl", "pypackaging")
 load(
     ":translator_graph.bzl",
-    "apply_package_marker_forks",
     "find_package_marker_forks",
-    "fork_constraints_by_key",
+    "fork_markers_by_key",
 )
 load(
     ":translator_project.bzl",
@@ -327,8 +326,9 @@ def _resolve_pylock_project_pins(project_dict, requested_groups_dict, lock_packa
                 for k in active_keys
             ])
             (root_package_names if is_non_testonly else testonly_root_names)[pkg_name] = True
-            for ver in sorted(versions_all.get(pkg_name, {}).keys()):
-                record_root_marker(root_dependency_markers, pkg_name, versions_all[pkg_name][ver])
+            pkg_versions = versions_all.get(pkg_name, {})
+            if len(pkg_versions) == 1:
+                record_root_marker(root_dependency_markers, pkg_name, pkg_versions.values()[0])
 
     testonly_package_names = {n: True for n in testonly_root_names if n not in root_package_names}
 
@@ -619,20 +619,39 @@ def translate_pylock(lock_dict, project_dict, lock_model):
             for pkg_key, pkg in sorted(lock_packages.items())
         }
 
-    resolution_marker_exprs, forks_by_name = find_package_marker_forks(
+    forks_by_name = find_package_marker_forks(
         lock_packages.values(),
         markers_by_pkg = versions_all,
         allow_unmarked_fallback = True,
     )
-    apply_package_marker_forks(pins, forks_by_name, pin_value_fn = format_package_key)
+    pin_rules = {}
+    for pin_name, pkg_key in pins.items():
+        base_name = pin_name.split("[")[0]
+        edge_markers = root_dependency_markers.get(pin_name)
+        fork_versions = forks_by_name.get(base_name)
+        if fork_versions:
+            rules = []
+            for fver, fork_marker in sorted(fork_versions.items()):
+                target = format_package_key(pin_name, fver)
+                for m in (edge_markers or [""]):
+                    rule = {"target": target}
+                    combined = combine_markers(m, fork_marker)
+                    if combined:
+                        rule["marker"] = combined
+                    if not fork_marker:
+                        rule["fallback"] = True
+                    rules.append(rule)
+            pin_rules[pin_name] = rules
+        elif edge_markers:
+            pin_rules[pin_name] = [{"target": pkg_key, "marker": m} for m in edge_markers]
+        else:
+            pin_rules[pin_name] = pkg_key
 
     return format_raw_lock(
         lock_packages,
-        pins,
+        pin_rules,
         testonly_pins = testonly_pins,
-        resolution_marker_exprs = resolution_marker_exprs,
-        root_dependency_markers = root_dependency_markers,
-        fork_constraints = fork_constraints_by_key(forks_by_name),
+        fork_markers = fork_markers_by_key(forks_by_name),
         env_packages = env_packages,
     )
 

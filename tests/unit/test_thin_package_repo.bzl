@@ -1,7 +1,16 @@
 """Tests for _pin_build from thin_package_repo.bzl"""
 
 load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
+load("@rules_testing//lib:truth.bzl", "matching")
 load("@rules_testing//lib:util.bzl", "util")
+
+# buildifier: disable=bzl-visibility
+load(
+    "//pycross/private:lock_contract.bzl",
+    "member_pin_mm_slot_label",
+    "member_pin_no_variant_label",
+    "member_pin_slot_label",
+)
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:spoke_hooks.bzl", "run_package_repo_hooks")
@@ -10,7 +19,7 @@ load("//pycross/private:spoke_hooks.bzl", "run_package_repo_hooks")
 load("//pycross/private:state_repo.bzl", "backend_tool_deps_labels")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:util.bzl", "coerce_transition_values", "is_platform_specific", "marker_evaluator_name", "split_setting_value", "url_filename")
+load("//pycross/private:util.bzl", "coerce_transition_values", "is_wheel_platform_specific", "marker_evaluator_name", "split_setting_value", "url_filename")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:variant_util.bzl", "excluded_variant_items")
@@ -19,7 +28,10 @@ load("//pycross/private:variant_util.bzl", "excluded_variant_items")
 load("//pycross/private/thin_repo:availability.bzl", "render_maybe_build")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private/thin_repo:common.bzl", "effective_base_target_dict")
+load("//pycross/private/thin_repo:common.bzl", "effective_base_pin")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private/thin_repo:markers.bzl", "render_member_markers_build")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:metadata.bzl", "hook_subdir_build", "requirements_bzl")
@@ -31,7 +43,7 @@ load("//pycross/private/thin_repo:modules_mapping_deps.bzl", "modules_mapping_de
 load("//pycross/private/thin_repo:pins.bzl", "append_root_aliases", "pin_build", "pin_repo_context", "pin_spec", "render_env_bundle_lines")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private/thin_repo:selects.bzl", "variant_fallbacks")
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:transition.bzl", "flag_values", "render_transition_bzl")
@@ -39,40 +51,59 @@ load("//pycross/private/thin_repo:transition.bzl", "flag_values", "render_transi
 # buildifier: disable=bzl-visibility
 load("//pycross/private/thin_repo:variants.bzl", "collect_variants", "transition_settings", "variants_build")
 
+def _compile_plans(pins, sets_by_qname = {}, resolvers = None, needs_mm = False):
+    if resolvers == None:
+        resolvers = {}
+    return {
+        k: compile_pin_plan(v, sets_by_qname, resolvers, needs_mm = needs_mm)
+        for k, v in pins.items()
+    }
+
 def _pin_build(
         target_name,
-        pin_target_dict,
+        pin_val,
         workspace_name,
-        extras_dict = None,
-        no_variant_fallbacks = None,
+        extras = None,
+        sets_by_qname = None,
         target_platform = None,
         transition_bzl = None,
         maybe_available_keys = None,
         extras_maybe_keys = None,
         testonly = False,
-        sdist_target_dict = None,
+        sdist_slots = None,
         packages = None,
-        resolution_marker_exprs = None,
         env_target = None):
-    return pin_build(
+    sets_by_qname = sets_by_qname or {}
+    resolvers = {}
+    base_plan = compile_pin_plan(pin_val, sets_by_qname, resolvers) if pin_val != None else None
+    extra_plans = {
+        k: compile_pin_plan(v, sets_by_qname, resolvers)
+        for k, v in (extras or {}).items()
+    }
+    res = pin_build(
         pin_spec(
             target_name = target_name,
-            pin_target_dict = pin_target_dict,
-            extras_dict = extras_dict,
+            base_plan = base_plan,
+            extra_plans = extra_plans,
             maybe_available_keys = maybe_available_keys,
             extras_maybe_keys = extras_maybe_keys,
             testonly = testonly,
-            sdist_target_dict = sdist_target_dict,
+            sdist_slots = sdist_slots,
         ),
         pin_repo_context(
             workspace_name = workspace_name,
-            no_variant_fallbacks = no_variant_fallbacks,
             target_platform = target_platform,
             transition_bzl = transition_bzl,
             packages = packages,
-            resolution_marker_exprs = resolution_marker_exprs,
             env_target = env_target,
         ),
+    )
+    return struct(
+        build = res.build,
+        actual_build = res.actual_build,
+        base_plan = base_plan,
+        extra_plans = extra_plans,
+        resolvers = resolvers,
     )
 
 # ── Test: no platform → non-transitioning proxies ──────────────────
@@ -82,7 +113,7 @@ def _test_pin_build_no_transition_impl(env, target):
     """Without target_platform, should use pycross_thin_library_proxy / pycross_file_proxy."""
     res = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {"": "numpy"},
+        pin_val = "numpy",
         workspace_name = "my_workspace",
     ).build
 
@@ -112,7 +143,7 @@ def _test_pin_build_with_platform_impl(env, target):
     """With target_platform, should use pycross_transitioning_library_proxy / pycross_transitioning_file_proxy."""
     res = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {"": "numpy"},
+        pin_val = "numpy",
         workspace_name = "my_workspace",
         target_platform = "@my//platform:linux",
     ).build
@@ -141,12 +172,12 @@ def _test_pin_build_transition_loads_impl(env, target):
     """The load statement should import transitioning variants iff target_platform is set."""
     res_no_platform = _pin_build(
         target_name = "foo",
-        pin_target_dict = {"": "foo"},
+        pin_val = "foo",
         workspace_name = "ws",
     ).build
     res_with_platform = _pin_build(
         target_name = "foo",
-        pin_target_dict = {"": "foo"},
+        pin_val = "foo",
         workspace_name = "ws",
         target_platform = "//:my_platform",
     ).build
@@ -173,9 +204,9 @@ def _test_pin_build_extras_with_platform_impl(env, target):
     """Extra targets should also use the transitioning variant and include platform."""
     res = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {"": "numpy"},
+        pin_val = "numpy",
         workspace_name = "my_workspace",
-        extras_dict = {"gpu": {"": "numpy[gpu]"}},
+        extras = {"gpu": "numpy[gpu]"},
         target_platform = "@my//platform:linux",
     ).build
 
@@ -201,8 +232,8 @@ def _test_pin_build_sdist_with_platform_impl(env, target):
     """When package has sdist_file and target_platform is set, sdist proxy should use transitioning file proxy."""
     res = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {"": "numpy"},
-        sdist_target_dict = {"": "numpy"},
+        pin_val = "numpy",
+        sdist_slots = {"numpy": True},
         workspace_name = "my_workspace",
         target_platform = "@my//platform:linux",
     ).build
@@ -225,25 +256,30 @@ def _test_pin_build_sdist_with_platform(name):
 
 # buildifier: disable=unused-variable
 def _test_pin_build_variants_with_platform_impl(env, target):
-    """Combines variants (direct extras + non-trivial pin_target_dict) with platform transition."""
+    """Combines variants (direct extras + conditional pin rules) with platform transition."""
     res_struct = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {
-            "cpu": "numpy@s0",
-            "gpu": "numpy@s1",
-        },
+        pin_val = [
+            {"target": "numpy@s0", "variant": "cpu"},
+            {"target": "numpy@s1", "variant": "gpu"},
+        ],
         workspace_name = "my_workspace",
-        extras_dict = {"extra1": {"cpu": "numpy[extra1]@s0", "gpu": "numpy[extra1]@s1"}},
+        extras = {
+            "extra1": [
+                {"target": "numpy[extra1]@s0", "variant": "cpu"},
+                {"target": "numpy[extra1]@s1", "variant": "gpu"},
+            ],
+        },
+        sets_by_qname = {"cpu": ["cpu_gpu"], "gpu": ["cpu_gpu"]},
         target_platform = "@my//platform:linux",
     )
     res = res_struct.build + "\n" + (res_struct.actual_build or "")
 
-    # Should use select for variants
+    # Should use select for variants via pin resolver slot settings
     env.expect.that_bool("select({" in res).equals(True)
-
-    # Should reference the variant config settings
-    env.expect.that_bool("is_cpu" in res).equals(True)
-    env.expect.that_bool("is_gpu" in res).equals(True)
+    env.expect.that_str(res).contains(member_pin_slot_label(res_struct.base_plan.resolver, 0))
+    env.expect.that_str(res).contains(member_pin_slot_label(res_struct.base_plan.resolver, 1))
+    env.expect.that_str(res).contains(member_pin_no_variant_label(res_struct.base_plan.resolver, 0))
 
     # Should use transitioning proxies
     env.expect.that_bool("pycross_transitioning_library_proxy" in res).equals(True)
@@ -280,7 +316,7 @@ def _test_pin_build_basic_structure_impl(env, target):
     """Basic structure: alias, pkg proxy, wheel proxy, dist_info proxy, data alias."""
     res = _pin_build(
         target_name = "requests",
-        pin_target_dict = {"": "requests"},
+        pin_val = "requests",
         workspace_name = "ws",
     ).build
 
@@ -317,10 +353,10 @@ def _test_pin_build_with_transition_bzl_impl(env, target):
     """When transition_bzl is set, per-package BUILD uses transitioning rules loaded from the generated file."""
     result = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {"": "numpy"},
-        sdist_target_dict = {"": "numpy"},
+        pin_val = "numpy",
+        sdist_slots = {"numpy": True},
         workspace_name = "my_workspace",
-        extras_dict = {"gpu": {"": "numpy[gpu]"}},
+        extras = {"gpu": "numpy[gpu]"},
         target_platform = "//:_internal_platform",
         transition_bzl = "//:_transition.bzl",
     )
@@ -347,10 +383,10 @@ def _test_pin_build_with_transition_bzl_impl(env, target):
     env.expect.that_str(result.actual_build).contains('actual = "@my_workspace__pkg_numpy//:pkg"')
     env.expect.that_str(result.actual_build).contains('"@my_workspace__pkg_numpy//:[gpu]"')
 
-    # Without extras, single-entry target dicts emit no __actual package.
+    # Without extras, unconditional pins emit no __actual package.
     plain_result = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {"": "numpy"},
+        pin_val = "numpy",
         workspace_name = "my_workspace",
         target_platform = "//:_internal_platform",
         transition_bzl = "//:_transition.bzl",
@@ -368,12 +404,18 @@ def _test_pin_build_transition_bzl_variants_impl(env, target):
     """When transition_bzl is set and pins have variants, intermediate alias targets are emitted for select()."""
     result = _pin_build(
         target_name = "numpy",
-        pin_target_dict = {
-            "cpu": "numpy@s0",
-            "gpu": "numpy@s1",
-        },
+        pin_val = [
+            {"target": "numpy@s0", "variant": "cpu"},
+            {"target": "numpy@s1", "variant": "gpu"},
+        ],
         workspace_name = "my_workspace",
-        extras_dict = {"extra1": {"cpu": "numpy[extra1]@s0", "gpu": "numpy[extra1]@s1"}},
+        extras = {
+            "extra1": [
+                {"target": "numpy[extra1]@s0", "variant": "cpu"},
+                {"target": "numpy[extra1]@s1", "variant": "gpu"},
+            ],
+        },
+        sets_by_qname = {"cpu": ["cpu_gpu"], "gpu": ["cpu_gpu"]},
         target_platform = "//:_internal_platform",
         transition_bzl = "//:_transition.bzl",
     )
@@ -418,21 +460,18 @@ def _test_pin_build_transition_bzl_variants(name):
 def _test_requirements_bzl_root_marker_aliases_impl(env, target):
     mock_rctx = struct(name = "my_repo")
     pins = {
-        "foo": {"": "foo@1.0"},
-        "foo[linux-extra]": {"": "foo[linux-extra]@1.0"},
+        "foo": "foo@1.0",
+        "foo[linux-extra]": [{"target": "foo[linux-extra]@1.0", "marker": 'sys_platform == "linux"'}],
     }
     packages = {
         "foo@1.0": {"build_target": "@//custom:foo"},
-        "foo[linux-extra]@1.0": {
-            "build_target": "@//custom:foo_extra",
-            "availability_markers": ["sys_platform == \"linux\""],
-        },
+        "foo[linux-extra]@1.0": {"build_target": "@//custom:foo_extra"},
     }
-    res = requirements_bzl(mock_rctx, pins, packages)
+    res = requirements_bzl(mock_rctx, _compile_plans(pins), packages)
 
     # The unconditional base remains unconditional. Only the marked extra
     # selects the empty library away on incompatible platforms.
-    env.expect.that_bool("@@my_repo//foo\"" in res).equals(True)
+    env.expect.that_bool('@@my_repo//foo"' in res).equals(True)
     env.expect.that_bool("@@my_repo//foo:maybe" not in res).equals(True)
     env.expect.that_bool("@@my_repo//foo:[linux-extra]_maybe" in res).equals(True)
 
@@ -442,59 +481,53 @@ def _test_requirements_bzl_root_marker_aliases(name):
 
 # ── Test suite ─────────────────────────────────────────────────────
 
-# ── Test: is_platform_specific ─────────────────────────────────────
+# ── Test: is_wheel_platform_specific ───────────────────────────────
 
 # buildifier: disable=unused-variable
 def _test_is_platform_specific_impl(env, target):
-    """Verify is_platform_specific correctly classifies packages."""
+    """Verify is_wheel_platform_specific correctly classifies packages."""
 
     # Package with wheels but no sdist → platform-specific
-    env.expect.that_bool(is_platform_specific({
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "pkg-1.0-cp310-win_amd64.whl"}],
     })).equals(True)
 
     # Package with universal py3-none-any (or py2.py3-none-any, or with build tag)
-    # wheel and no availability_markers → NOT platform-specific even without sdist
-    env.expect.that_bool(is_platform_specific({
+    # wheel → NOT platform-specific even without sdist
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "pkg-1.0-py3-none-any.whl"}],
     })).equals(False)
-    env.expect.that_bool(is_platform_specific({
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "pkg-1.0-py2.py3-none-any.whl"}],
     })).equals(False)
-    env.expect.that_bool(is_platform_specific({
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "pkg-1.0-1-py3-none-any.whl"}],
     })).equals(False)
 
     # Malformed 7-part filename does not take the universal fast path
-    env.expect.that_bool(is_platform_specific({
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "bad-pkg-1.0-1-py3-none-any.whl"}],
     })).equals(True)
 
-    # Universal wheel WITH availability_markers → still platform-specific
-    env.expect.that_bool(is_platform_specific({
-        "wheel_candidates": [{"filename": "pkg-1.0-py3-none-any.whl"}],
-        "availability_markers": ["sys_platform != 'win32'"],
-    })).equals(True)
-
     # Version-constrained pure wheel (py311-none-any) → platform-specific
-    env.expect.that_bool(is_platform_specific({
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "pkg-1.0-py311-none-any.whl"}],
     })).equals(True)
 
     # Package with wheels AND sdist → NOT platform-specific
-    env.expect.that_bool(is_platform_specific({
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "pkg-1.0-cp310-win_amd64.whl"}],
         "sdist_file": {"key": "sdist_key"},
     })).equals(False)
 
     # Package with wheels AND build_target → NOT platform-specific
-    env.expect.that_bool(is_platform_specific({
+    env.expect.that_bool(is_wheel_platform_specific({
         "wheel_candidates": [{"filename": "pkg-1.0-cp310-win_amd64.whl"}],
         "build_target": "@some//:target",
     })).equals(False)
 
     # Package with no wheel_candidates (extras wrapper) → NOT platform-specific
-    env.expect.that_bool(is_platform_specific({})).equals(False)
+    env.expect.that_bool(is_wheel_platform_specific({})).equals(False)
 
 def _test_is_platform_specific(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -507,8 +540,8 @@ def _test_requirements_bzl_maybe_aliases_impl(env, target):
     """Verify all_requirements uses _maybe_ entries for platform-specific packages."""
     mock_rctx = struct(name = "my_repo")
     pins = {
-        "numpy": {"": "numpy@1.26.0"},
-        "pywin32": {"": "pywin32@312"},
+        "numpy": "numpy@1.26.0",
+        "pywin32": "pywin32@312",
     }
     packages = {
         "numpy@1.26.0": {
@@ -520,7 +553,7 @@ def _test_requirements_bzl_maybe_aliases_impl(env, target):
             # No sdist → platform-specific
         },
     }
-    res = requirements_bzl(mock_rctx, pins, packages)
+    res = requirements_bzl(mock_rctx, _compile_plans(pins), packages)
 
     # numpy has sdist → should be unconditional
     env.expect.that_bool("@@my_repo//numpy" in res).equals(True)
@@ -540,8 +573,8 @@ def _test_requirements_bzl_all_unconditional_impl(env, target):
     """When all packages have sdist, no _maybe_ entries should appear."""
     mock_rctx = struct(name = "my_repo")
     pins = {
-        "foo": {"": "foo@1.0"},
-        "bar": {"": "bar@2.0"},
+        "foo": "foo@1.0",
+        "bar": "bar@2.0",
     }
     packages = {
         "foo@1.0": {
@@ -553,7 +586,7 @@ def _test_requirements_bzl_all_unconditional_impl(env, target):
             "sdist_file": {"key": "bar_sdist"},
         },
     }
-    res = requirements_bzl(mock_rctx, pins, packages)
+    res = requirements_bzl(mock_rctx, _compile_plans(pins), packages)
 
     env.expect.that_bool("_maybe_" in res).equals(False)
     env.expect.that_bool("@@my_repo//foo" in res).equals(True)
@@ -570,8 +603,8 @@ def _test_requirements_bzl_extra_pins_impl(env, target):
     """Extra-bearing pins produce distinct :[extra] entries in all_requirements."""
     mock_rctx = struct(name = "my_repo")
     pins = {
-        "foo[bar]": {"": "foo[bar]@1.0"},
-        "foo[baz]": {"": "foo[baz]@1.0"},
+        "foo[bar]": "foo[bar]@1.0",
+        "foo[baz]": "foo[baz]@1.0",
     }
     packages = {
         "foo@1.0": {
@@ -579,7 +612,7 @@ def _test_requirements_bzl_extra_pins_impl(env, target):
             "sdist_file": {"key": "foo_sdist"},
         },
     }
-    res = requirements_bzl(mock_rctx, pins, packages)
+    res = requirements_bzl(mock_rctx, _compile_plans(pins), packages)
 
     # Both extras should appear as separate entries.
     env.expect.that_bool("@@my_repo//foo:[bar]" in res).equals(True)
@@ -593,41 +626,42 @@ def _test_requirements_bzl_extra_pins(name):
 
 # buildifier: disable=unused-variable
 def _test_pin_build_multi_branch_maybe_impl(env, target):
-    """Multi-branch pins emit per-branch availability helpers and branch-aware maybe select()."""
-    res_exprs = {
-        "res_foo_s0": "python_version < '3.12'",
-        "res_foo_s1": "python_version >= '3.12'",
-    }
-    res = _pin_build(
+    """Multi-branch pins emit per-branch availability helpers and slot-aware maybe select()."""
+    r = _pin_build(
         target_name = "foo",
-        pin_target_dict = {
-            "res_foo_s0": "foo@s0",
-            "res_foo_s1": "foo@s1",
-        },
+        pin_val = [
+            {"target": "foo@s0", "marker": "python_version < '3.12'"},
+            {"target": "foo@s1", "marker": "python_version >= '3.12'"},
+        ],
         workspace_name = "ws",
-        extras_dict = {
-            "bar": {
-                "res_foo_s0": "foo[bar]@s0",
-                "res_foo_s1": "foo[bar]@s1",
-            },
+        extras = {
+            "bar": [
+                {"target": "foo[bar]@s0", "marker": "python_version < '3.12'"},
+                {"target": "foo[bar]@s1", "marker": "python_version >= '3.12'"},
+            ],
         },
         maybe_available_keys = ["foo@s0"],
         extras_maybe_keys = {"bar": ["foo[bar]@s0", "foo[bar]@s1"]},
-        resolution_marker_exprs = res_exprs,
-    ).build
+    )
+    res = r.build
+    s0 = member_pin_slot_label(r.base_plan.resolver, 0)
+    s1 = member_pin_slot_label(r.base_plan.resolver, 1)
 
     # Base maybe: foo@s0 is platform-specific (uses helper _maybe_foo__s0),
     # while foo@s1 is unconditional (maps directly to :pkg).
     env.expect.that_bool('name = "_maybe_foo__s0"' in res).equals(True)
     env.expect.that_bool('"@ws__pkg_foo//:_wheel_available_s0": ":pkg"' in res).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s0": ":_maybe_foo__s0"' in res).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s1": ":pkg"' in res).equals(True)
+    env.expect.that_str(res).contains('"{}": ":_maybe_foo__s0"'.format(s0))
+    env.expect.that_str(res).contains('"{}": ":pkg"'.format(s1))
 
-    # Extra maybe: both foo[bar]@s0 and foo[bar]@s1 are platform-specific.
+    # Extra maybe: both foo[bar]@s0 and foo[bar]@s1 share the same resolver hash and are platform-specific.
+    es0 = member_pin_slot_label(r.extra_plans["bar"].resolver, 0)
+    es1 = member_pin_slot_label(r.extra_plans["bar"].resolver, 1)
+    env.expect.that_str(es0).equals(s0)
     env.expect.that_bool('name = "_maybe_extra_bar_foo__e_bar__s0"' in res).equals(True)
     env.expect.that_bool('name = "_maybe_extra_bar_foo__e_bar__s1"' in res).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s0": ":_maybe_extra_bar_foo__e_bar__s0"' in res).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s1": ":_maybe_extra_bar_foo__e_bar__s1"' in res).equals(True)
+    env.expect.that_str(res).contains('"{}": ":_maybe_extra_bar_foo__e_bar__s0"'.format(es0))
+    env.expect.that_str(res).contains('"{}": ":_maybe_extra_bar_foo__e_bar__s1"'.format(es1))
 
 def _test_pin_build_multi_branch_maybe(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -671,12 +705,12 @@ def _test_transition_value_coercion(name):
 def _test_requirements_bzl_extra_of_platform_specific_impl(env, target):
     """Extras of a wheel-only package use the [extra]_maybe target in all_requirements."""
     mock_rctx = struct(name = "my_repo")
-    pins = {"plat[extra]": {"": "plat[extra]@1.0"}}
+    pins = {"plat[extra]": "plat[extra]@1.0"}
     packages = {
         "plat@1.0": {"wheel_candidates": [{"filename": "plat-1.0-cp310-win_amd64.whl"}]},
         "plat[extra]@1.0": {},
     }
-    res = requirements_bzl(mock_rctx, pins, packages)
+    res = requirements_bzl(mock_rctx, _compile_plans(pins), packages)
     env.expect.that_str(res).contains("@@my_repo//plat:[extra]_maybe")
 
 # buildifier: disable=unused-variable
@@ -684,15 +718,15 @@ def _test_requirements_bzl_testonly_split_impl(env, target):
     """Testonly pins go to all_testonly_requirements, not all_requirements."""
     mock_rctx = struct(name = "my_repo")
     pins = {
-        "foo": {"": "foo@1.0"},
-        "pytest": {"": "pytest@8.0"},
-        "pytest[toml]": {"": "pytest[toml]@8.0"},
+        "foo": "foo@1.0",
+        "pytest": "pytest@8.0",
+        "pytest[toml]": "pytest[toml]@8.0",
     }
     packages = {
         "foo@1.0": {"sdist_file": {"key": "foo_sdist"}},
         "pytest@8.0": {"sdist_file": {"key": "pytest_sdist"}},
     }
-    res = requirements_bzl(mock_rctx, pins, packages, {"pytest": True})
+    res = requirements_bzl(mock_rctx, _compile_plans(pins), packages, {"pytest": True})
     all_reqs, testonly_reqs = res.split("all_requirements = [")[1].split("all_testonly_requirements = [")
     env.expect.that_str(all_reqs).contains("@@my_repo//foo")
     env.expect.that_bool("pytest" in all_reqs).equals(False)
@@ -710,24 +744,22 @@ def _test_requirements_bzl_extra_of_platform_specific(name):
 # buildifier: disable=unused-variable
 def _test_pin_build_aggregated_only_branches_with_extras_impl(env, target):
     """Multi-version pin aggregates direct extras only on fork branches that match their base slot."""
-    res_exprs = {
-        "res_foo_s0": "python_version < '3.12'",
-        "res_foo_s1": "python_version >= '3.12'",
-    }
-    res = _pin_build(
+    r = _pin_build(
         target_name = "foo",
-        pin_target_dict = {
-            "res_foo_s0": "foo@s0",
-            "res_foo_s1": "foo@s1",
-        },
+        pin_val = [
+            {"target": "foo@s0", "marker": "python_version < '3.12'"},
+            {"target": "foo@s1", "marker": "python_version >= '3.12'"},
+        ],
         workspace_name = "ws",
-        extras_dict = {"opt": {"res_foo_s0": "foo[opt]@s0"}},
-        resolution_marker_exprs = res_exprs,
-    ).build
-    env.expect.that_str(res).contains('name = "_pkg_foo_s0",')
+        extras = {"opt": [{"target": "foo[opt]@s0", "marker": "python_version < '3.12'"}]},
+    )
+    res = r.build
+    s0 = member_pin_slot_label(r.base_plan.resolver, 0)
+    s1 = member_pin_slot_label(r.base_plan.resolver, 1)
+    env.expect.that_str(res).contains('name = "_pkg_foo__s0",')
     env.expect.that_str(res).contains('"@ws__pkg_foo//:[opt]_s0",')
-    env.expect.that_str(res).contains('"//_markers:is_res_foo_s0": ":_pkg_foo_s0"')
-    env.expect.that_str(res).contains('"//_markers:is_res_foo_s1": "@ws__pkg_foo//:pkg_s1"')
+    env.expect.that_str(res).contains('"{}": ":_pkg_foo__s0"'.format(s0))
+    env.expect.that_str(res).contains('"{}": "@ws__pkg_foo//:pkg_s1"'.format(s1))
     env.expect.that_bool("[_all_]" in res).equals(False)
 
 def _test_pin_build_aggregated_only_branches_with_extras(name):
@@ -739,26 +771,23 @@ def _test_pin_build_aggregated_only_branches_with_extras(name):
 # buildifier: disable=unused-variable
 def _test_pin_build_multi_branch_sdist_impl(env, target):
     """When only a non-first branch has an sdist, :sdist still reflects it."""
-    res_exprs = {
-        "res_foo_s0": "python_version < '3.12'",
-        "res_foo_s1": "python_version >= '3.12'",
-    }
-    pin_target_dict = {
-        "res_foo_s0": "foo@s0",
-        "res_foo_s1": "foo@s1",
-    }
-    res = _pin_build(
+    r = _pin_build(
         target_name = "foo",
-        pin_target_dict = pin_target_dict,
+        pin_val = [
+            {"target": "foo@s0", "marker": "python_version < '3.12'"},
+            {"target": "foo@s1", "marker": "python_version >= '3.12'"},
+        ],
         workspace_name = "ws",
-        sdist_target_dict = {"res_foo_s1": "foo@s1"},
-        resolution_marker_exprs = res_exprs,
-    ).build
-
+        sdist_slots = {"foo@s1": True},
+    )
+    res = r.build
+    s0 = member_pin_slot_label(r.base_plan.resolver, 0)
+    s1 = member_pin_slot_label(r.base_plan.resolver, 1)
+    sdist_section = res.split('name = "sdist"')[1].split(")")[0]
     env.expect.that_bool('name = "sdist"' in res).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s0": "@rules_pycross//pycross/private:no_match_error"' in res).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s1": "@ws__pkg_foo//:sdist_s1"' in res).equals(True)
-    env.expect.that_bool('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"' in res).equals(True)
+    env.expect.that_bool(s0 in sdist_section).equals(False)
+    env.expect.that_str(sdist_section).contains('"{}": "@ws__pkg_foo//:sdist_s1"'.format(s1))
+    env.expect.that_str(sdist_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
     env.expect.that_bool('"@ws__pkg_foo//:sdist_s0"' not in res).equals(True)
 
 def _test_pin_build_multi_branch_sdist(name):
@@ -769,50 +798,41 @@ def _test_pin_build_multi_branch_sdist(name):
 
 # buildifier: disable=unused-variable
 def _test_cargo_build_multi_branch_impl(env, target):
-    """hook_subdir_build uses target_select across branches with hook_subdirs and falls back to no_match_error."""
-    res_exprs = {
-        "res_jiter_s0": "python_version < '3.12'",
-        "res_jiter_s1": "python_version >= '3.12'",
-        "res_partial_s0": "python_version < '3.12'",
-        "res_partial_s1": "python_version >= '3.12'",
-    }
-    grouped_pins = {
-        "jiter": {
-            "base_target": {
-                "res_jiter_s0": "jiter@s0",
-                "res_jiter_s1": "jiter@s1",
-            },
-            "extras": {},
-        },
-        "partial": {
-            "base_target": {
-                "res_partial_s0": "partial@s0",
-                "res_partial_s1": "partial@s1",
-            },
-            "extras": {},
-        },
-    }
+    """hook_subdir_build uses target_select across slots with hook_subdirs and falls back to no_match_error."""
+    base_plans = _compile_plans({
+        "jiter": [
+            {"target": "jiter@s0", "marker": "python_version < '3.12'"},
+            {"target": "jiter@s1", "marker": "python_version >= '3.12'"},
+        ],
+        "partial": [
+            {"target": "partial@s0", "marker": "python_version < '3.12'"},
+            {"target": "partial@s1", "marker": "python_version >= '3.12'"},
+        ],
+    })
     packages = {
         "jiter@s0": {"sdist_file": True, "hook_subdirs": ["_cargo"]},
         "jiter@s1": {"sdist_file": True, "hook_subdirs": ["_cargo"]},
         "partial@s0": {},
         "partial@s1": {"sdist_file": True, "hook_subdirs": ["_cargo"]},
     }
-    cargo_result = hook_subdir_build(
-        grouped_pins,
+    cargo_bzl = hook_subdir_build(
+        base_plans,
         packages,
         "ws",
         subdir = "_cargo",
-        resolution_marker_exprs = res_exprs,
     )
-    env.expect.that_bool(cargo_result != None).equals(True)
-    cargo_bzl = cargo_result.build
-    env.expect.that_bool("select({" in cargo_bzl).equals(True)
-    env.expect.that_bool('"//_markers:is_res_jiter_s0": "@ws__pkg_jiter//_cargo:pkg_s0"' in cargo_bzl).equals(True)
-    env.expect.that_bool('"//_markers:is_res_jiter_s1": "@ws__pkg_jiter//_cargo:pkg_s1"' in cargo_bzl).equals(True)
-    env.expect.that_bool('"//_markers:is_res_partial_s0": "@rules_pycross//pycross/private:no_match_error"' in cargo_bzl).equals(True)
-    env.expect.that_bool('"//_markers:is_res_partial_s1": "@ws__pkg_partial//_cargo:pkg_s1"' in cargo_bzl).equals(True)
-    env.expect.that_bool('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"' in cargo_bzl).equals(True)
+    env.expect.that_bool(cargo_bzl != None).equals(True)
+    j0 = member_pin_slot_label(base_plans["jiter"].resolver, 0)
+    j1 = member_pin_slot_label(base_plans["jiter"].resolver, 1)
+    p0 = member_pin_slot_label(base_plans["partial"].resolver, 0)
+    p1 = member_pin_slot_label(base_plans["partial"].resolver, 1)
+    env.expect.that_str(cargo_bzl).contains("select({")
+    env.expect.that_str(cargo_bzl).contains('"{}": "@ws__pkg_jiter//_cargo:pkg_s0"'.format(j0))
+    env.expect.that_str(cargo_bzl).contains('"{}": "@ws__pkg_jiter//_cargo:pkg_s1"'.format(j1))
+    partial_section = cargo_bzl.split('name = "partial"')[1].split(")")[0]
+    env.expect.that_bool(p0 in partial_section).equals(False)
+    env.expect.that_str(partial_section).contains('"{}": "@ws__pkg_partial//_cargo:pkg_s1"'.format(p1))
+    env.expect.that_str(partial_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
 
 def _test_cargo_build_multi_branch(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -842,28 +862,26 @@ def _test_backend_tool_deps_labels(name):
 
 # buildifier: disable=unused-variable
 def _test_pin_build_multi_branch_no_match_fallback_impl(env, target):
-    """Multi-branch pins without a default variant emit //conditions:default -> no_match_error."""
-    res_exprs = {
-        "res_setuptools_s0": "python_version < '3.12'",
-        "res_setuptools_s1": "python_version >= '3.12'",
-    }
-    res = _pin_build(
+    """Multi-branch pins without a default emit //conditions:default -> no_match_error."""
+    r = _pin_build(
         target_name = "setuptools",
-        pin_target_dict = {
-            "res_setuptools_s0": "setuptools@s0",
-            "res_setuptools_s1": "setuptools@s1",
-        },
+        pin_val = [
+            {"target": "setuptools@s0", "marker": "python_version < '3.12'"},
+            {"target": "setuptools@s1", "marker": "python_version >= '3.12'"},
+        ],
         workspace_name = "ws",
-        resolution_marker_exprs = res_exprs,
-    ).build
+    )
+    res = r.build
+    s0 = member_pin_slot_label(r.base_plan.resolver, 0)
+    s1 = member_pin_slot_label(r.base_plan.resolver, 1)
 
     pkg_section = res.split('name = "pkg"')[1].split(")")[0]
-    env.expect.that_bool('"//_markers:is_res_setuptools_s0": "@ws__pkg_setuptools//:pkg_s0"' in pkg_section).equals(True)
-    env.expect.that_bool('"//_markers:is_res_setuptools_s1": "@ws__pkg_setuptools//:pkg_s1"' in pkg_section).equals(True)
-    env.expect.that_bool('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"' in pkg_section).equals(True)
+    env.expect.that_str(pkg_section).contains('"{}": "@ws__pkg_setuptools//:pkg_s0"'.format(s0))
+    env.expect.that_str(pkg_section).contains('"{}": "@ws__pkg_setuptools//:pkg_s1"'.format(s1))
+    env.expect.that_str(pkg_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
 
     wheel_section = res.split('name = "wheel"')[1].split(")")[0]
-    env.expect.that_bool('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"' in wheel_section).equals(True)
+    env.expect.that_str(wheel_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
 
 def _test_pin_build_multi_branch_no_match_fallback(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -878,7 +896,7 @@ def _test_pin_build_maybe_with_transition_impl(env, target):
     # 1. Single-branch platform-specific pin with target_platform
     single = _pin_build(
         target_name = "pywin32",
-        pin_target_dict = {"": "pywin32"},
+        pin_val = "pywin32",
         workspace_name = "ws",
         target_platform = "@my//platform:linux",
         maybe_available_keys = ["pywin32"],
@@ -891,30 +909,27 @@ def _test_pin_build_maybe_with_transition_impl(env, target):
     env.expect.that_bool('"@ws__pkg_pywin32//:_wheel_available": "@ws__pkg_pywin32//:pkg"' in single.actual_build).equals(True)
 
     # 2. Multi-branch pin and extra with transition_bzl + target_platform + testonly
-    res_exprs = {
-        "res_foo_s0": "python_version < '3.12'",
-        "res_foo_s1": "python_version >= '3.12'",
-    }
     multi = _pin_build(
         target_name = "foo",
-        pin_target_dict = {
-            "res_foo_s0": "foo@s0",
-            "res_foo_s1": "foo@s1",
-        },
+        pin_val = [
+            {"target": "foo@s0", "marker": "python_version < '3.12'"},
+            {"target": "foo@s1", "marker": "python_version >= '3.12'"},
+        ],
         workspace_name = "ws",
-        extras_dict = {
-            "bar": {
-                "res_foo_s0": "foo[bar]@s0",
-                "res_foo_s1": "foo[bar]@s1",
-            },
+        extras = {
+            "bar": [
+                {"target": "foo[bar]@s0", "marker": "python_version < '3.12'"},
+                {"target": "foo[bar]@s1", "marker": "python_version >= '3.12'"},
+            ],
         },
         target_platform = "//:_internal_platform",
         transition_bzl = "//:_transition.bzl",
         maybe_available_keys = ["foo@s0"],
         extras_maybe_keys = {"bar": ["foo[bar]@s0", "foo[bar]@s1"]},
         testonly = True,
-        resolution_marker_exprs = res_exprs,
     )
+    s0 = member_pin_slot_label(multi.base_plan.resolver, 0)
+    s1 = member_pin_slot_label(multi.base_plan.resolver, 1)
     env.expect.that_bool("select({" not in multi.build).equals(True)
     env.expect.that_bool('actual = "//__actual/foo:maybe"' in multi.build).equals(True)
     env.expect.that_bool('actual = "//__actual/foo:extra_bar_maybe"' in multi.build).equals(True)
@@ -929,8 +944,8 @@ def _test_pin_build_maybe_with_transition_impl(env, target):
 
     env.expect.that_bool('name = "_maybe_foo__s0"' in multi.actual_build).equals(True)
     env.expect.that_bool('"@ws__pkg_foo//:_wheel_available_s0": "//__actual/foo:pkg"' in multi.actual_build).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s0": ":_maybe_foo__s0"' in multi.actual_build).equals(True)
-    env.expect.that_bool('"//_markers:is_res_foo_s1": "//__actual/foo:pkg"' in multi.actual_build).equals(True)
+    env.expect.that_str(multi.actual_build).contains('"{}": ":_maybe_foo__s0"'.format(s0))
+    env.expect.that_str(multi.actual_build).contains('"{}": "//__actual/foo:pkg"'.format(s1))
 
     env.expect.that_bool('name = "_maybe_extra_bar_foo__e_bar__s0"' in multi.actual_build).equals(True)
     env.expect.that_bool('name = "_maybe_extra_bar_foo__e_bar__s1"' in multi.actual_build).equals(True)
@@ -945,31 +960,34 @@ def _test_pin_build_maybe_with_transition(name):
 
 # buildifier: disable=unused-variable
 def _test_pin_build_no_variant_fallback_impl(env, target):
-    """Variant pins without a default variant emit _unselected_<set> -> _no_variant_<set> and preserve //conditions:default."""
-    no_variant_fallbacks = variant_fallbacks({
-        "extra_variant-a": ["extra_variant-a_extra_variant-b"],
-        "extra_variant-b": ["extra_variant-a_extra_variant-b"],
-    })
-    res = _pin_build(
+    """Variant pins without a fallback emit _nv_0 -> _no_variant_<set> and preserve //conditions:default."""
+    r = _pin_build(
         target_name = "typing_extensions",
-        pin_target_dict = {
-            "extra_variant-a": "typing-extensions@s0",
-            "extra_variant-b": "typing-extensions@s1",
-        },
+        pin_val = [
+            {"target": "typing-extensions@s0", "variant": "extra_variant-a"},
+            {"target": "typing-extensions@s1", "variant": "extra_variant-b"},
+        ],
         workspace_name = "ws",
-        no_variant_fallbacks = no_variant_fallbacks,
+        sets_by_qname = {
+            "extra_variant-a": ["extra_variant-a_extra_variant-b"],
+            "extra_variant-b": ["extra_variant-a_extra_variant-b"],
+        },
         maybe_available_keys = ["typing-extensions@s0"],
-    ).build
+    )
+    res = r.build
+    s0 = member_pin_slot_label(r.base_plan.resolver, 0)
+    s1 = member_pin_slot_label(r.base_plan.resolver, 1)
+    nv0 = member_pin_no_variant_label(r.base_plan.resolver, 0)
 
     pkg_section = res.split('name = "pkg"')[1].split(")")[0]
-    env.expect.that_bool('"@ws__state//:is_extra_variant-a": "@ws__pkg_typing_extensions//:pkg_s0"' in pkg_section).equals(True)
-    env.expect.that_bool('"@ws__state//:is_extra_variant-b": "@ws__pkg_typing_extensions//:pkg_s1"' in pkg_section).equals(True)
-    env.expect.that_bool('"@ws__state//:_unselected_extra_variant-a_extra_variant-b": "//_variants:_no_variant_extra_variant-a_extra_variant-b"' in pkg_section).equals(True)
-    env.expect.that_bool('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"' in pkg_section).equals(True)
+    env.expect.that_str(pkg_section).contains('"{}": "@ws__pkg_typing_extensions//:pkg_s0"'.format(s0))
+    env.expect.that_str(pkg_section).contains('"{}": "@ws__pkg_typing_extensions//:pkg_s1"'.format(s1))
+    env.expect.that_str(pkg_section).contains('"{}": "//_variants:_no_variant_extra_variant-a_extra_variant-b"'.format(nv0))
+    env.expect.that_str(pkg_section).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
 
     maybe_section = res.split('name = "maybe"')[1].split(")")[0]
-    env.expect.that_bool('"@ws__state//:_unselected_extra_variant-a_extra_variant-b": "//_variants:_no_variant_extra_variant-a_extra_variant-b"' in maybe_section).equals(True)
-    env.expect.that_bool('"//conditions:default": "//:_empty_library"' in maybe_section).equals(True)
+    env.expect.that_str(maybe_section).contains('"{}": "//_variants:_no_variant_extra_variant-a_extra_variant-b"'.format(nv0))
+    env.expect.that_str(maybe_section).contains('"//conditions:default": "//:_empty_library"')
 
 def _test_pin_build_no_variant_fallback(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1061,25 +1079,33 @@ def _test_variants_build_repo_default(name):
 
 # buildifier: disable=unused-variable
 def _test_pin_build_overlapping_sets_impl(env, target):
-    """A select touching two conflict sets falls back only when both are unselected."""
+    """A pin touching two conflict sets orders the most-covered set first in touched_sets and emits _nv_ settings."""
     s0 = "extra_cpu_extra_gpu"
     s1 = "extra_cpu_group_gpu-test"
-    fallbacks = variant_fallbacks({"extra_cpu": [s0, s1], "extra_gpu": [s0]})
     pin_res = _pin_build(
         target_name = "iniconfig",
-        pin_target_dict = {"extra_cpu": "iniconfig@s0", "extra_gpu": "iniconfig@s1"},
+        pin_val = [
+            {"target": "iniconfig@s0", "variant": "extra_cpu"},
+            {"target": "iniconfig@s1", "variant": "extra_gpu"},
+        ],
         workspace_name = "ws",
-        no_variant_fallbacks = fallbacks,
+        sets_by_qname = {"extra_cpu": [s0, s1], "extra_gpu": [s0]},
     )
     res = pin_res.build
-    env.expect.that_int(len(pin_res.unselected_groups)).equals(1)
-    group = pin_res.unselected_groups.keys()[0]
-    env.expect.that_collection(pin_res.unselected_groups[group]).contains_exactly([s0, s1]).in_order()
+    env.expect.that_collection(pin_res.base_plan.touched_sets).contains_exactly([s0, s1]).in_order()
 
-    # The error names the set that covers both branches.
+    # The resolver orders s0 first because s0 covers both branches.
     pkg_section = res.split('name = "pkg"')[1].split(")")[0]
-    env.expect.that_str(pkg_section).contains('"//_variants:{}": "//_variants:_no_variant_{}"'.format(group, s0))
+    nv0 = member_pin_no_variant_label(pin_res.base_plan.resolver, 0)
+    nv1 = member_pin_no_variant_label(pin_res.base_plan.resolver, 1)
+    env.expect.that_str(pkg_section).contains('"{}": "//_variants:_no_variant_{}"'.format(nv0, s0))
+    env.expect.that_str(pkg_section).contains('"{}": "//_variants:_no_variant_{}"'.format(nv1, s1))
     env.expect.that_bool("@ws__state//:_unselected_" in pkg_section).equals(False)
+
+    markers = render_member_markers_build(pin_res.resolvers, "ws__state", has_variants = True)
+    env.expect.that_str(markers).contains("pycross_pin_resolver(")
+    env.expect.that_str(markers).contains('"_no_variant_{}"'.format(s0))
+    env.expect.that_str(markers).contains('"_no_variant_{}"'.format(s1))
 
     build = variants_build(
         collect_variants([
@@ -1088,12 +1114,8 @@ def _test_pin_build_overlapping_sets_impl(env, target):
         ]),
         "ws__state",
         "pypi",
-        unselected_groups = pin_res.unselected_groups,
     )
-    group_section = build.split('name = "{}"'.format(group))[1].split(")")[0]
-    env.expect.that_str(group_section).contains("match_all")
-    env.expect.that_str(group_section).contains('"@ws__state//:_unselected_{}"'.format(s0))
-    env.expect.that_str(group_section).contains('"@ws__state//:_unselected_{}"'.format(s1))
+    env.expect.that_bool("_unselected_all_" in build).equals(False)
 
 def _test_pin_build_overlapping_sets(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1203,14 +1225,12 @@ def _test_variants_build_hidden_flags(name):
 
 # buildifier: disable=unused-variable
 def _test_pin_build_member_availability_markers_impl(env, target):
-    """Thin repos compose per-member availability_markers directly instead of sharing _available_<pkg>."""
-    linux_eval = marker_evaluator_name("sys_platform == 'linux'", "")
-    darwin_eval = marker_evaluator_name("sys_platform == 'darwin'", "")
+    """Thin repos gate marker pins via pycross_pin_resolver and wheel availability via spoke _wheel_available (zero selects groups)."""
 
-    # 1. Wheel-only package without member markers references spoke _wheel_available.
+    # 1. Wheel-only unconditional pin references spoke _wheel_available directly.
     wheel_only = _pin_build(
         target_name = "native_pkg",
-        pin_target_dict = {"": "native-pkg"},
+        pin_val = "native-pkg",
         workspace_name = "ws",
         maybe_available_keys = ["native-pkg"],
         packages = {
@@ -1222,67 +1242,42 @@ def _test_pin_build_member_availability_markers_impl(env, target):
     env.expect.that_str(wheel_only).contains('"@ws__pkg_native_pkg//:_wheel_available": ":pkg"')
     env.expect.that_bool("selects.config_setting_group(" in wheel_only).equals(False)
 
-    # 2. Pure-Python package with 1 member marker uses member-local //_markers evaluator directly.
+    # 2. Pure-Python marker-gated pin uses pycross_pin_resolver slot directly in :maybe.
     marked = _pin_build(
         target_name = "linux_only",
-        pin_target_dict = {"": "linux-only"},
+        pin_val = [{"target": "linux-only", "marker": "sys_platform == 'linux'"}],
         workspace_name = "ws",
-        maybe_available_keys = ["linux-only"],
-        packages = {
-            "linux-only": {
-                "availability_markers": ["sys_platform == 'linux'"],
-            },
-        },
-    ).build
-    env.expect.that_str(marked).contains('"//_markers:{}_match": ":pkg"'.format(linux_eval))
-    env.expect.that_bool("_available_linux-only" in marked).equals(False)
+        packages = {"linux-only": {}},
+    )
+    s0 = member_pin_slot_label(marked.base_plan.resolver, 0)
+    env.expect.that_str(marked.build).contains('"{}": ":pkg"'.format(s0))
+    env.expect.that_str(marked.build).contains('"//conditions:default": "//:_empty_library"')
+    env.expect.that_bool("selects.config_setting_group(" in marked.build).equals(False)
 
-    # 3. Wheel-only package with 2 member markers + extra with its own marker combines with match_any + match_all.
+    # 3. Wheel-only multi-marker pin + marked extra composes resolver slot with spoke _wheel_available helper (zero selects groups).
     combined = _pin_build(
         target_name = "combo",
-        pin_target_dict = {"": "combo"},
+        pin_val = [
+            {"target": "combo", "marker": "sys_platform == 'linux'"},
+            {"target": "combo", "marker": "sys_platform == 'darwin'"},
+        ],
         workspace_name = "ws",
-        extras_dict = {"ext": {"": "combo[ext]"}},
+        extras = {"ext": [{"target": "combo[ext]", "marker": "sys_platform == 'linux'"}]},
         maybe_available_keys = ["combo"],
         extras_maybe_keys = {"ext": ["combo[ext]"]},
         target_platform = "@my//platform:linux",
         packages = {
-            "combo": {
-                "wheel_platform_specific": True,
-                "availability_markers": ["sys_platform == 'linux'", "sys_platform == 'darwin'"],
-            },
-            "combo[ext]": {
-                "availability_markers": ["sys_platform == 'linux'"],
-            },
-        },
-    )
-    env.expect.that_str(combined.actual_build).contains('load("@bazel_skylib//lib:selects.bzl", "selects")')
-    env.expect.that_str(combined.actual_build).contains('"@ws__pkg_combo//:_wheel_available"')
-    env.expect.that_str(combined.actual_build).contains('"//_markers:{}_match"'.format(linux_eval))
-    env.expect.that_str(combined.actual_build).contains('"//_markers:{}_match"'.format(darwin_eval))
-    env.expect.that_str(combined.actual_build).contains("match_any = [")
-    env.expect.that_str(combined.actual_build).contains("match_all = [")
-
-    # 4. Non-transitioned multi-marker pin loads selects before package().
-    untransitioned = _pin_build(
-        target_name = "combo",
-        pin_target_dict = {"": "combo"},
-        workspace_name = "ws",
-        extras_dict = {"ext": {"": "combo[ext]"}},
-        maybe_available_keys = ["combo"],
-        extras_maybe_keys = {"ext": ["combo[ext]"]},
-        packages = {
-            "combo": {
-                "wheel_platform_specific": True,
-                "availability_markers": ["sys_platform == 'linux'", "sys_platform == 'darwin'"],
-            },
+            "combo": {"wheel_platform_specific": True},
             "combo[ext]": {},
         },
-    ).build
-    selects_idx = untransitioned.find('load("@bazel_skylib//lib:selects.bzl", "selects")')
-    pkg_idx = untransitioned.find("package(")
-    env.expect.that_bool(selects_idx > 0 and selects_idx < pkg_idx).equals(True)
-    env.expect.that_str(untransitioned).contains('"@ws__pkg_combo//:_wheel_available"')
+    )
+    cs0 = member_pin_slot_label(combined.base_plan.resolver, 0)
+    es0 = member_pin_slot_label(combined.extra_plans["ext"].resolver, 0)
+    env.expect.that_bool("selects.config_setting_group(" in combined.actual_build).equals(False)
+    env.expect.that_str(combined.actual_build).contains('name = "_maybe_combo"')
+    env.expect.that_str(combined.actual_build).contains('"@ws__pkg_combo//:_wheel_available": "//__actual/combo:pkg"')
+    env.expect.that_str(combined.actual_build).contains('"{}": ":_maybe_combo"'.format(cs0))
+    env.expect.that_str(combined.actual_build).contains('"{}": ":_maybe_extra_ext_combo__e_ext"'.format(es0))
 
 def _test_pin_build_member_availability_markers(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1291,16 +1286,16 @@ def _test_pin_build_member_availability_markers(name):
 # buildifier: disable=unused-variable
 def _test_cargo_build_filters_backends_and_wildcards_impl(env, target):
     """hook_subdir_build emits version-free aliases from precomputed hook_subdirs and deduplicates shared hooks."""
-    grouped_pins = {
-        "c-pkg": {"base_target": {"": "c-pkg"}, "extras": {}},
-        "rust-v1": {"base_target": {"": "rust-v1"}, "extras": {}},
-        "rust-v2": {"base_target": {"": "rust-v2"}, "extras": {}},
-        "extra-rust": {"base_target": {}, "extras": {"all": {"": "extra-rust[all]"}}},
-    }
+    base_plans = _compile_plans({
+        "c-pkg": "c-pkg",
+        "rust-v1": "rust-v1",
+        "rust-v2": "rust-v2",
+        "extra-rust": effective_base_pin({"base_target": None, "extras": {"all": "extra-rust[all]"}}),
+    })
 
     # Packages without hook_subdirs produce no _cargo/BUILD.bazel.
     non_cargo = hook_subdir_build(
-        grouped_pins,
+        base_plans,
         {
             "c-pkg": {"sdist_file": True},
             "rust-v1": {"sdist_file": True},
@@ -1312,7 +1307,7 @@ def _test_cargo_build_filters_backends_and_wildcards_impl(env, target):
 
     # Packages with matching hook_subdirs (including extras-only pins) emit version-free spoke aliases.
     res = hook_subdir_build(
-        grouped_pins,
+        base_plans,
         {
             "c-pkg": {"sdist_file": True},
             "rust-v1": {"sdist_file": True, "hook_subdirs": ["_cargo"]},
@@ -1322,7 +1317,7 @@ def _test_cargo_build_filters_backends_and_wildcards_impl(env, target):
         },
         "ws",
         subdir = "_cargo",
-    ).build
+    )
     env.expect.that_bool('name = "c_pkg"' in res).equals(False)
     env.expect.that_str(res).contains('name = "rust_v1"')
     env.expect.that_str(res).contains('actual = "@ws__pkg_rust_v1//_cargo:pkg"')
@@ -1333,32 +1328,35 @@ def _test_cargo_build_filters_backends_and_wildcards_impl(env, target):
 
     # Third-party backend registering a custom package_repo_hook_subdir gets aliases under that subdir.
     custom_subdir = hook_subdir_build(
-        grouped_pins,
+        base_plans,
         {"rust-v1": {"sdist_file": True, "hook_subdirs": ["_custom_cargo"]}},
         "ws",
         subdir = "_custom_cargo",
-    ).build
+    )
     env.expect.that_str(custom_subdir).contains('name = "rust_v1"')
     env.expect.that_str(custom_subdir).contains('actual = "@ws__pkg_rust_v1//_custom_cargo:pkg"')
 
-    # Multi-branch pin where only one slot has a cargo override falls back to no_match_error.
+    # Multi-branch pin where only one slot has a cargo override omits the other slot and falls back to no_match_error.
+    partial_plans = _compile_plans({
+        "rust-v1": [
+            {"target": "rust-v1@s0", "marker": "sys_platform == 'linux'"},
+            {"target": "rust-v1@s1", "marker": "sys_platform == 'darwin'"},
+        ],
+    })
     partial_branch = hook_subdir_build(
-        {
-            "rust-v1": {
-                "base_target": {"res_v1": "rust-v1@s0", "res_v2": "rust-v1@s1"},
-                "extras": {},
-            },
-        },
+        partial_plans,
         {
             "rust-v1@s0": {"sdist_file": True, "hook_subdirs": ["_cargo"]},
             "rust-v1@s1": {"sdist_file": True},
         },
         "ws",
         subdir = "_cargo",
-        resolution_marker_exprs = {"res_v1": "sys_platform == 'linux'", "res_v2": "sys_platform == 'darwin'"},
-    ).build
-    env.expect.that_str(partial_branch).contains('"//_markers:is_res_v1": "@ws__pkg_rust_v1//_cargo:pkg_s0"')
-    env.expect.that_str(partial_branch).contains('"//_markers:is_res_v2": "@rules_pycross//pycross/private:no_match_error"')
+    )
+    r0 = member_pin_slot_label(partial_plans["rust-v1"].resolver, 0)
+    r1 = member_pin_slot_label(partial_plans["rust-v1"].resolver, 1)
+    env.expect.that_str(partial_branch).contains('"{}": "@ws__pkg_rust_v1//_cargo:pkg_s0"'.format(r0))
+    env.expect.that_bool(r1 in partial_branch).equals(False)
+    env.expect.that_str(partial_branch).contains('"//conditions:default": "@rules_pycross//pycross/private:no_match_error"')
 
     # Shared hook_fn across maturin_build and setuptools_rust_build runs once with merged overrides.
     invocations = []
@@ -1385,7 +1383,7 @@ def _test_cargo_build_filters_backends_and_wildcards(name):
 
 # buildifier: disable=unused-variable
 def _test_modules_mapping_deps_selection_impl(env, target):
-    """modules_mapping selects active resolution-marker forks and pinned variants while unioning unpinned variants."""
+    """modules_mapping switches on _pin_<h>_<i> for variant-free pins and _pin_<h>_mm_<i> for variant-bearing pins."""
     packages = {
         "common": {},
         "numpy@s0": {},
@@ -1394,86 +1392,50 @@ def _test_modules_mapping_deps_selection_impl(env, target):
         "torch@s1": {},
     }
     pins = {
-        "common": {"": "common", "extra_app_gpu": "common"},
-        "numpy": {"res_py311": "numpy@s0", "res_py312": "numpy@s1"},
-        "torch": {"extra_app_cpu": "torch@s0", "extra_app_gpu": "torch@s1"},
-    }
-    res_exprs = {
-        "res_py311": "python_version < '3.12'",
-        "res_py312": "python_version >= '3.12'",
-    }
-    variant_info = collect_variants([{
-        "items": [
-            {"package": "app", "kind": "extra", "name": "cpu", "flags": ["extra_cpu"]},
-            {"package": "app", "kind": "extra", "name": "gpu", "flags": ["extra_gpu"]},
+        "common": [{"target": "common"}, {"target": "common", "variant": "extra_app_gpu"}],
+        "numpy": [
+            {"target": "numpy@s0", "marker": "python_version < '3.12'"},
+            {"target": "numpy@s1", "marker": "python_version >= '3.12'"},
         ],
-    }])
+        "torch": [
+            {"target": "torch@s0", "variant": "extra_app_cpu"},
+            {"target": "torch@s1", "variant": "extra_app_gpu"},
+        ],
+    }
     s_cpu_gpu = "extra_app_cpu_extra_app_gpu"
-    fallbacks = variant_fallbacks({
+    sets_by_qname = {
         "extra_app_cpu": [s_cpu_gpu],
         "extra_app_gpu": [s_cpu_gpu],
-    })
+    }
 
-    # 1. Unpinned repo: resolution-marker forks are selected, unpinned conflict variants are unioned via _unselected_.
-    unpinned = modules_mapping_deps(
-        pins,
-        packages,
-        "ws",
-        variant_info = variant_info,
-        no_variant_fallbacks = fallbacks,
-        resolution_marker_exprs = res_exprs,
-    )
-    unpinned_deps = "\n".join(unpinned.deps_lines)
-    unpinned_extra = "\n".join(unpinned.extra_target_lines)
-    env.expect.that_int(unpinned_deps.count('"@ws__pkg_common//:_raw"')).equals(1)
-    env.expect.that_str(unpinned_deps).contains('"//_markers:is_res_py311": [\n            "@ws__pkg_numpy//:_raw_s0",')
-    env.expect.that_str(unpinned_deps).contains('"//_markers:is_res_py312": [\n            "@ws__pkg_numpy//:_raw_s1",')
-    env.expect.that_bool(unpinned.needs_selects).equals(True)
-    env.expect.that_str(unpinned_extra).contains('"@ws__state//:is_extra_app_cpu"')
-    env.expect.that_str(unpinned_extra).contains('"@ws__state//:is_extra_app_gpu"')
-    env.expect.that_str(unpinned_extra).contains('"@ws__state//:_unselected_{}"'.format(s_cpu_gpu))
+    # 1. Unconditional pin is static; variant-free fork uses _pin_<h>_<i>; variant pin uses _pin_<h>_mm_<i>.
+    resolvers = {}
+    pin_plans = _compile_plans(pins, sets_by_qname, resolvers, needs_mm = True)
+    mm = modules_mapping_deps(pin_plans, packages, "ws")
+    mm_deps = "\n".join(mm.deps_lines)
+    env.expect.that_int(mm_deps.count('"@ws__pkg_common//:_raw"')).equals(1)
+    env.expect.that_str(mm_deps).contains('"{}": [\n            "@ws__pkg_numpy//:_raw_s0",'.format(
+        member_pin_slot_label(pin_plans["numpy"].resolver, 0),
+    ))
+    env.expect.that_str(mm_deps).contains('"{}": [\n            "@ws__pkg_numpy//:_raw_s1",'.format(
+        member_pin_slot_label(pin_plans["numpy"].resolver, 1),
+    ))
+    env.expect.that_str(mm_deps).contains('"{}": [\n            "@ws__pkg_torch//:_raw_s0",'.format(
+        member_pin_mm_slot_label(pin_plans["torch"].resolver, 0),
+    ))
+    env.expect.that_str(mm_deps).contains('"{}": [\n            "@ws__pkg_torch//:_raw_s1",'.format(
+        member_pin_mm_slot_label(pin_plans["torch"].resolver, 1),
+    ))
+    env.expect.that_bool(mm.needs_selects).equals(False)
 
-    # 2. Pinned repo: no _unselected_ unioning; only is_extra_app_* selects are emitted.
-    pinned = modules_mapping_deps(
-        pins,
-        packages,
-        "ws",
-        variant_info = variant_info,
-        no_variant_fallbacks = variant_fallbacks({
-            "extra_app_cpu": [s_cpu_gpu],
-            "extra_app_gpu": [s_cpu_gpu],
-        }),
-        pins_by_set = {s_cpu_gpu: "extra_app_gpu"},
-        excluded = {"extra_app_cpu": True},
-        resolution_marker_exprs = res_exprs,
-    )
-    pinned_all = "\n".join(pinned.extra_target_lines + pinned.deps_lines)
-    env.expect.that_bool("_unselected_" in pinned_all).equals(False)
-    env.expect.that_str(pinned_all).contains('"@ws__state//:is_extra_app_gpu": [\n            "@ws__pkg_torch//:_raw_s1",')
+    # 2. _markers/BUILD.bazel emits pycross_pin_mm_slot ONLY for variant-bearing needs_mm resolvers.
+    markers = render_member_markers_build(resolvers, "ws__state", has_variants = True)
+    env.expect.that_str(markers).contains("pycross_pin_mm_slot(")
+    env.expect.that_str(markers).contains('name = "{}_mm_0"'.format(pin_plans["torch"].resolver))
+    env.expect.that_str(markers).contains('name = "{}_mm_1"'.format(pin_plans["torch"].resolver))
+    env.expect.that_bool('name = "{}_mm_0"'.format(pin_plans["numpy"].resolver) in markers).equals(False)
 
-    # 3. Compound {variant, marker} on unpinned set preserves the marker filter when unselected.
-    comp = modules_mapping_deps(
-        {"numpy": {"extra_app_gpu_res_py312": "numpy@s1"}},
-        packages,
-        "ws",
-        variant_info = variant_info,
-        no_variant_fallbacks = variant_fallbacks({
-            "extra_app_gpu": [s_cpu_gpu],
-            "extra_app_gpu_res_py312": [s_cpu_gpu],
-        }),
-        resolution_marker_exprs = {
-            "res_py312": "python_version >= '3.12'",
-            "extra_app_gpu_res_py312": {"variant": "extra_app_gpu", "marker": "res_py312"},
-        },
-    )
-    comp_extra = "\n".join(comp.extra_target_lines)
-    env.expect.that_str(comp_extra).contains('name = "_mm_unselected_extra_app_gpu_res_py312"')
-    env.expect.that_str(comp_extra).contains("match_all = [")
-    env.expect.that_str(comp_extra).contains('"//_markers:is_res_py312"')
-
-    # 4. Overlapping sets: one unpinned (S1=[a,b]), one defaulted to a (S2=[a,c]).
-    #    `a` must NOT union on _unselected_S1 (would falsely fire when rival `c` is chosen).
-    #    Also check overlapping unpinned sets register _unselected_all_* and platform-specific uses //__maybe:.
+    # 3. Platform-specific package routes through //__maybe:<id>.
     overlap_info = collect_variants([
         {"items": [
             {"package": "app", "kind": "extra", "name": "a", "flags": ["extra_a"]},
@@ -1489,28 +1451,30 @@ def _test_modules_mapping_deps_selection_impl(env, target):
     ])
     s1 = "extra_app_a_extra_app_b"
     s2 = "extra_app_a_extra_app_c"
-    overlap_mm = modules_mapping_deps(
+    overlap_plans = _compile_plans(
         {
-            "pkg_a": {"extra_app_a": "pkg-a"},
-            "pkg_b": {"extra_app_b": "pkg-b"},
+            "pkg_a": [{"target": "pkg-a", "variant": "extra_app_a"}],
+            "pkg_b": [{"target": "pkg-b", "variant": "extra_app_b"}],
         },
+        {"extra_app_a": [s1, s2], "extra_app_b": [s1]},
+        needs_mm = True,
+    )
+    overlap_mm = modules_mapping_deps(
+        overlap_plans,
         {
             "pkg-a": {},
             "pkg-b": {"wheel_platform_specific": True},
         },
         "ws",
-        variant_info = overlap_info,
-        no_variant_fallbacks = variant_fallbacks({
-            "extra_app_a": [s1, s2],
-            "extra_app_b": [s1],
-        }),
     )
     overlap_deps = "\n".join(overlap_mm.deps_lines)
-    env.expect.that_str(overlap_deps).contains('"@ws__state//:is_extra_app_a": [\n            "@ws__pkg_pkg_a//:_raw",')
+    env.expect.that_str(overlap_deps).contains('"{}": [\n            "@ws__pkg_pkg_a//:_raw",'.format(
+        member_pin_mm_slot_label(overlap_plans["pkg_a"].resolver, 0),
+    ))
     env.expect.that_bool("pkg_b" in overlap_mm.maybe_mapping_targets).equals(True)
     env.expect.that_str(overlap_deps).contains('"//__maybe:pkg_b"')
 
-    # 5. _variants_build for overlapping sets S1=[a,b] (no default), S2=[a,c] (default=a):
+    # 4. _variants_build for overlapping sets S1=[a,b] (no default), S2=[a,c] (default=a):
     #    _selected_extra_app_a must require BOTH S1 and S2 unselected so selecting rival `b` doesn't fire is_extra_a.
     overlap_vbuild = variants_build(overlap_info, "ws__state", "pypi")
     selected_a = overlap_vbuild.split('name = "_selected_extra_app_a"')[1].split("\n)")[0]
@@ -1519,7 +1483,7 @@ def _test_modules_mapping_deps_selection_impl(env, target):
     env.expect.that_str(overlap_vbuild).contains('"@ws__state//:_unselected_{}"'.format(s1))
     env.expect.that_str(overlap_vbuild).contains('"@ws__state//:_unselected_{}"'.format(s2))
 
-    # 6. excluded_variant_items returns rivals across overlapping conflict sets and ignores disjoint sets.
+    # 5. excluded_variant_items returns rivals across overlapping conflict sets and ignores disjoint sets.
     env.expect.that_dict(
         excluded_variant_items([["a", "b"], ["a", "b", "c"], ["d", "e"]], ["a"]),
     ).contains_exactly({"b": True, "c": True})
@@ -1533,54 +1497,75 @@ def _test_partial_fork_maybe_and_testonly_impl(env, target):
     """Variant-only/partial-fork pins route through :maybe in all_requirements and propagate testonly."""
     mock_rctx = struct(name = "my_repo")
     pins = {
-        "tomli": {"res_py311": "tomli"},
-        "triton[cuda]": {"extra_gpu": "triton[cuda]"},
+        "tomli": [{"target": "tomli", "marker": "python_version < '3.11'"}],
+        "triton[cuda]": [{"target": "triton[cuda]", "variant": "extra_gpu"}],
     }
     packages = {
         "tomli": {"sdist_file": True},
         "triton": {"sdist_file": True},
         "triton[cuda]": {},
     }
-    req_bzl = requirements_bzl(mock_rctx, pins, packages)
+    req_bzl = requirements_bzl(mock_rctx, _compile_plans(pins, {"extra_gpu": ["cpu_gpu"]}), packages)
     env.expect.that_str(req_bzl).contains('"@@my_repo//tomli:maybe"')
     env.expect.that_str(req_bzl).contains('"@@my_repo//triton:[cuda]_maybe"')
-
-    res_exprs = {"res_py311": "python_version < '3.11'"}
 
     # _pin_build emits :maybe even when maybe_available_keys is empty; untransitioned
     # :maybe targets are alias() rules (Bazel ignores testonly on alias(), inheriting
     # testonly from :pkg / :[extra]), so they omit redundant testonly = True.
-    res = _pin_build(
+    r = _pin_build(
         target_name = "tomli",
-        pin_target_dict = {"res_py311": "tomli"},
+        pin_val = [{"target": "tomli", "marker": "python_version < '3.11'"}],
         workspace_name = "ws",
-        extras_dict = {"dev": {"res_py311": "tomli[dev]"}},
+        extras = {"dev": [{"target": "tomli[dev]", "marker": "python_version < '3.11'"}]},
         testonly = True,
-        resolution_marker_exprs = res_exprs,
-    ).build
+    )
+    s0 = member_pin_slot_label(r.base_plan.resolver, 0)
+    res = r.build
+
+    # Single-slot non-variant marker pins keep direct :pkg / :[dev] unconditional while
+    # gating :maybe, :[dev]_maybe, and direct extra aggregation on :pkg.
+    pkg_block = res.split('name = "pkg"')[1].split("\n)")[0]
+    env.expect.that_str(pkg_block).contains('actual = "@ws__pkg_tomli//:pkg",')
+    env.expect.that_str(pkg_block).contains('"{}": [\n            "@ws__pkg_tomli//:[dev]",'.format(s0))
+
     maybe_block = res.split('name = "maybe"')[1].split("\n)")[0]
-    env.expect.that_str(maybe_block).contains('"//_markers:is_res_py311": ":pkg"')
+    env.expect.that_str(maybe_block).contains('"{}": ":pkg"'.format(s0))
     env.expect.that_str(maybe_block).contains('"//conditions:default": "//:_empty_library"')
     env.expect.that_bool("testonly = True," in maybe_block).equals(False)
 
     extra_maybe_block = res.split('name = "[dev]_maybe"')[1].split("\n)")[0]
-    env.expect.that_str(extra_maybe_block).contains('"//_markers:is_res_py311": ":[dev]"')
+    env.expect.that_str(extra_maybe_block).contains('"{}": ":[dev]"'.format(s0))
     env.expect.that_bool("testonly = True," in extra_maybe_block).equals(False)
 
-    # Transitioned partial-fork pin emits :maybe in actual_build wrapped by transitioning proxy (with testonly = True).
+    # Transitioned single-slot non-variant pin points :pkg directly to the spoke and
+    # emits :maybe in actual_build wrapped by a transitioning proxy (with testonly = True).
     trans_partial = _pin_build(
         target_name = "tomli",
-        pin_target_dict = {"res_py311": "tomli"},
+        pin_val = [{"target": "tomli", "marker": "python_version < '3.11'"}],
         workspace_name = "ws",
         target_platform = "@my//platform:linux",
         testonly = True,
-        resolution_marker_exprs = res_exprs,
     )
+    env.expect.that_str(trans_partial.build).contains('actual = "@ws__pkg_tomli//:pkg",')
     env.expect.that_str(trans_partial.build).contains('actual = "//__actual/tomli:maybe"')
     trans_maybe_block = trans_partial.build.split('name = "maybe"')[1].split("\n)")[0]
     env.expect.that_str(trans_maybe_block).contains("testonly = True,")
     env.expect.that_str(trans_partial.actual_build).contains('name = "maybe"')
-    env.expect.that_str(trans_partial.actual_build).contains('"//_markers:is_res_py311": "//__actual/tomli:pkg"')
+    env.expect.that_str(trans_partial.actual_build).contains('"{}": "@ws__pkg_tomli//:pkg"'.format(s0))
+
+    # Variant-bearing single-slot pins still gate :pkg via __actual/triton:pkg select().
+    trans_variant = _pin_build(
+        target_name = "triton",
+        pin_val = [{"target": "triton", "variant": "extra_gpu"}],
+        workspace_name = "ws",
+        sets_by_qname = {"extra_gpu": ["cpu_gpu"]},
+        target_platform = "@my//platform:linux",
+        testonly = True,
+    )
+    tv_s0 = member_pin_slot_label(trans_variant.base_plan.resolver, 0)
+    env.expect.that_str(trans_variant.build).contains('actual = "//__actual/triton:pkg",')
+    env.expect.that_str(trans_variant.actual_build).contains('"{}": "@ws__pkg_triton//:pkg"'.format(tv_s0))
+    env.expect.that_str(trans_variant.actual_build).contains('"{}": "//__actual/triton:pkg"'.format(tv_s0))
 
 def _test_partial_fork_maybe_and_testonly(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1602,9 +1587,9 @@ def _test_pin_build_emits_empty_brackets_when_aggregated_without_extras_impl(env
     # Direct extras emit pycross_library_proxy on :pkg and a base-only :[] target.
     with_extra = _pin_build(
         "foo",
-        {"": "foo"},
+        "foo",
         "ws",
-        extras_dict = {"opt": {"": "foo[opt]"}},
+        extras = {"opt": "foo[opt]"},
     )
     env.expect.that_str(with_extra.build).contains("pycross_library_proxy(")
     env.expect.that_str(with_extra.build).contains('actual = "@ws__pkg_foo//:pkg",')
@@ -1616,9 +1601,9 @@ def _test_pin_build_emits_empty_brackets_when_aggregated_without_extras_impl(env
     # Without direct extras, :pkg stays a lean pycross_thin_library_proxy and :[] is omitted.
     bare = _pin_build(
         "foo",
-        {"": "foo"},
+        "foo",
         "ws",
-        extras_dict = {},
+        extras = {},
     )
     env.expect.that_bool("pycross_library_proxy(" in bare.build).equals(False)
     env.expect.that_bool('name = "[]"' in bare.build).equals(False)
@@ -1716,76 +1701,65 @@ def _test_render_transition_bzl_and_maybe_build(name):
 
 # buildifier: disable=unused-variable
 def _test_effective_base_target_dict_all_shapes_impl(env, target):
-    """effective_base_target_dict handles extras-only, Airflow, disjoint, and cross-version extra shapes."""
+    """effective_base_pin handles extras-only, Airflow, disjoint, cross-version, and fallback shapes."""
 
     # 1. Extras-only pin derives base key from extras.
-    env.expect.that_dict(effective_base_target_dict({
+    env.expect.that_str(effective_base_pin({
         "base_target": None,
-        "extras": {"opt": {"": "only[opt]@1.0"}},
-    })).contains_exactly({"": "only@1.0"})
+        "extras": {"opt": "only[opt]@1.0"},
+    })).equals("only@1.0")
 
-    # 2. Airflow shape (unconditional base + variant-gated extra on same version) avoids redundant select().
-    env.expect.that_dict(effective_base_target_dict({
-        "base_target": {"": "pkg@1.0"},
-        "extras": {"openai": {"is_openai": "pkg[openai]@1.0"}},
-    })).contains_exactly({"": "pkg@1.0"})
+    # 2. Airflow shape (unconditional base + variant-gated extra on same version) collapses to bare string.
+    env.expect.that_str(effective_base_pin({
+        "base_target": "pkg@1.0",
+        "extras": {"openai": [{"target": "pkg[openai]@1.0", "variant": "is_openai"}]},
+    })).equals("pkg@1.0")
 
-    # 3. Disjoint constraints include both base and extra constraints.
-    env.expect.that_dict(effective_base_target_dict({
-        "base_target": {"is_a": "pkg@1.0"},
-        "extras": {"opt": {"is_b": "pkg[opt]@1.0"}},
-    })).contains_exactly({"is_a": "pkg@1.0", "is_b": "pkg@1.0"})
+    # 3. Disjoint constraints include both base and extra rules.
+    env.expect.that_collection(effective_base_pin({
+        "base_target": [{"target": "pkg@1.0", "variant": "is_a"}],
+        "extras": {"opt": [{"target": "pkg[opt]@1.0", "variant": "is_b"}]},
+    })).contains_exactly([
+        {"target": "pkg@1.0", "variant": "is_a"},
+        {"target": "pkg@1.0", "variant": "is_b"},
+    ])
 
-    # 4. Different base version on extra adds that constraint without dropping default.
-    env.expect.that_dict(effective_base_target_dict({
-        "base_target": {"": "pkg@2.0"},
-        "extras": {"opt": {"is_a": "pkg[opt]@1.0"}},
-    })).contains_exactly({"": "pkg@2.0", "is_a": "pkg@1.0"})
+    # 4. Different base version on extra adds that rule without dropping unconditional base.
+    env.expect.that_collection(effective_base_pin({
+        "base_target": "pkg@2.0",
+        "extras": {"opt": [{"target": "pkg[opt]@1.0", "variant": "is_a"}]},
+    })).contains_exactly([
+        {"target": "pkg@2.0"},
+        {"target": "pkg@1.0", "variant": "is_a"},
+    ])
 
-    # 5. Extras-only pin with unconditional + variant-gated extras avoids redundant select().
-    env.expect.that_dict(effective_base_target_dict({
+    # 5. Extras-only pin with unconditional + variant-gated extras collapses to bare string.
+    env.expect.that_str(effective_base_pin({
         "base_target": None,
         "extras": {
-            "a": {"": "pkg[a]@1.0"},
-            "b": {"is_b": "pkg[b]@1.0"},
+            "a": "pkg[a]@1.0",
+            "b": [{"target": "pkg[b]@1.0", "variant": "is_b"}],
         },
-    })).contains_exactly({"": "pkg@1.0"})
+    })).equals("pkg@1.0")
 
-    # 6. Forked resolution-marker base + compound or plain variant-gated extras does not
-    #    inject colliding variant/compound keys into the base target dict.
-    fork_res_exprs = {
-        "res_py_lt_310": "python_version < '3.10'",
-        "res_py_ge_310": "python_version >= '3.10'",
-        "extra_alpha_res_py_lt_310": {"variant": "extra_alpha", "marker": "res_py_lt_310"},
-        "extra_alpha_res_py_ge_310": {"variant": "extra_alpha", "marker": "res_py_ge_310"},
-    }
-    fork_variants = {
-        "extra_alpha": ["alpha_beta"],
-        "extra_alpha_res_py_lt_310": ["alpha_beta"],
-        "extra_alpha_res_py_ge_310": ["alpha_beta"],
-    }
-    env.expect.that_dict(effective_base_target_dict(
-        {
-            "base_target": {"res_py_lt_310": "foo@1", "res_py_ge_310": "foo@2"},
-            "extras": {
-                "opt": {
-                    "extra_alpha_res_py_lt_310": "foo[opt]@1",
-                    "extra_alpha_res_py_ge_310": "foo[opt]@2",
-                },
-            },
+    # 6. Base fallback takes precedence over extra fallback (e.g. <ws>__build).
+    env.expect.that_collection(effective_base_pin({
+        "base_target": [
+            {"target": "pkg@1.0", "variant": "cpu"},
+            {"target": "pkg@2.0", "variant": "gpu"},
+            {"target": "pkg@2.0", "fallback": True},
+        ],
+        "extras": {
+            "opt": [
+                {"target": "pkg[opt]@1.0", "variant": "cpu"},
+                {"target": "pkg[opt]@1.0", "fallback": True},
+            ],
         },
-        resolution_marker_exprs = fork_res_exprs,
-        variant_constraints = fork_variants,
-    )).contains_exactly({"res_py_lt_310": "foo@1", "res_py_ge_310": "foo@2"})
-
-    env.expect.that_dict(effective_base_target_dict(
-        {
-            "base_target": {"res_py_lt_310": "foo@1", "res_py_ge_310": "foo@2"},
-            "extras": {"opt": {"extra_alpha": "foo[opt]@2"}},
-        },
-        resolution_marker_exprs = fork_res_exprs,
-        variant_constraints = fork_variants,
-    )).contains_exactly({"res_py_lt_310": "foo@1", "res_py_ge_310": "foo@2"})
+    })).contains_exactly([
+        {"target": "pkg@1.0", "variant": "cpu"},
+        {"target": "pkg@2.0", "variant": "gpu"},
+        {"target": "pkg@2.0", "fallback": True},
+    ])
 
 def _test_effective_base_target_dict_all_shapes(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1797,102 +1771,106 @@ def _test_pin_build_direct_extras_aggregation_shapes_impl(env, target):
 
     # Shape A: ungated base + variant-gated direct extra under transition -> post-transition
     # empty-default select() in __actual/wrapper:pkg (no no_match_error or _no_variant on pkg).
-    fallbacks = variant_fallbacks({"extra_alpha": ["alpha_beta"]})
     shape_a = _pin_build(
         target_name = "wrapper",
-        pin_target_dict = {"": "wrapper"},
-        extras_dict = {"v1": {"extra_alpha": "wrapper[v1]"}},
+        pin_val = "wrapper",
+        extras = {"v1": [{"target": "wrapper[v1]", "variant": "extra_alpha"}]},
         workspace_name = "ws",
-        no_variant_fallbacks = fallbacks,
+        sets_by_qname = {"extra_alpha": ["alpha_beta"]},
         transition_bzl = "//:_transition.bzl",
     )
+    ev1 = member_pin_slot_label(shape_a.extra_plans["v1"].resolver, 0)
     env.expect.that_str(shape_a.build).contains('actual = "//__actual/wrapper:pkg",')
     env.expect.that_str(shape_a.actual_build).contains('load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")')
     pkg_block_a = shape_a.actual_build.split('name = "pkg"')[1].split("\n)")[0]
     env.expect.that_str(pkg_block_a).contains('actual = "@ws__pkg_wrapper//:pkg",')
-    env.expect.that_str(pkg_block_a).contains('"@ws__state//:is_extra_alpha": [')
+    env.expect.that_str(pkg_block_a).contains('"{}": ['.format(ev1))
     env.expect.that_str(pkg_block_a).contains('"@ws__pkg_wrapper//:[v1]",')
     env.expect.that_str(pkg_block_a).contains('"//conditions:default": [],')
     env.expect.that_bool("no_match_error" in pkg_block_a).equals(False)
     env.expect.that_bool("_no_variant_" in pkg_block_a).equals(False)
     env.expect.that_bool('":[v1]"' in pkg_block_a).equals(False)
 
-    # Shape B: multi-version mixed pin ({cpu: foo@s0, gpu: foo@s1, "": foo@s1}) +
-    # foo[opt]: {cpu: foo[opt]@s0, "": foo[opt]@s0} -> gpu and "" get bare foo@s1, ONLY cpu gets foo[opt]@s0.
+    # Shape B: multi-version mixed pin with fallback + extra on s0 -> ONLY s0 gets foo[opt]@s0.
     shape_b = _pin_build(
         target_name = "foo",
-        pin_target_dict = {"cpu": "foo@s0", "gpu": "foo@s1", "": "foo@s1"},
-        extras_dict = {"opt": {"cpu": "foo[opt]@s0", "": "foo[opt]@s0"}},
+        pin_val = [
+            {"target": "foo@s0", "variant": "cpu"},
+            {"target": "foo@s1", "variant": "gpu"},
+            {"target": "foo@s1", "fallback": True},
+        ],
+        extras = {
+            "opt": [
+                {"target": "foo[opt]@s0", "variant": "cpu"},
+                {"target": "foo[opt]@s0", "fallback": True},
+            ],
+        },
         workspace_name = "ws",
+        sets_by_qname = {"cpu": ["cpu_gpu"], "gpu": ["cpu_gpu"]},
     )
-    env.expect.that_str(shape_b.build).contains('name = "_pkg_foo_s0",')
-    pkg_foo_1_block = shape_b.build.split('name = "_pkg_foo_s0"')[1].split("\n)")[0]
+    bs0 = member_pin_slot_label(shape_b.base_plan.resolver, 0)
+    bs1 = member_pin_slot_label(shape_b.base_plan.resolver, 1)
+    env.expect.that_str(shape_b.build).contains('name = "_pkg_foo__s0",')
+    pkg_foo_1_block = shape_b.build.split('name = "_pkg_foo__s0"')[1].split("\n)")[0]
     env.expect.that_str(pkg_foo_1_block).contains('actual = "@ws__pkg_foo//:pkg_s0",')
     env.expect.that_str(pkg_foo_1_block).contains('"@ws__pkg_foo//:[opt]_s0",')
     pkg_block_b = shape_b.build.split('name = "pkg"')[1].split("\n)")[0]
-    env.expect.that_str(pkg_block_b).contains('"@ws__state//:is_cpu": ":_pkg_foo_s0",')
-    env.expect.that_str(pkg_block_b).contains('"@ws__state//:is_gpu": "@ws__pkg_foo//:pkg_s1",')
-    env.expect.that_str(pkg_block_b).contains('"//conditions:default": "@ws__pkg_foo//:pkg_s1",')
+    env.expect.that_str(pkg_block_b).contains('"{}": ":_pkg_foo__s0",'.format(bs0))
+    env.expect.that_str(pkg_block_b).contains('"{}": "@ws__pkg_foo//:pkg_s1",'.format(bs1))
     env.expect.that_bool("[opt]" in pkg_block_b).equals(False)
-    env.expect.that_bool("_pkg_foo_s1" in shape_b.build).equals(False)
+    env.expect.that_bool("_pkg_foo__s1" in shape_b.build).equals(False)
 
     # Shape C: disjoint constraints (base under is_a, extra under is_b).
-    disjoint_base = effective_base_target_dict({
-        "base_target": {"is_a": "foo"},
-        "extras": {"opt": {"is_b": "foo[opt]"}},
+    disjoint_base = effective_base_pin({
+        "base_target": [{"target": "foo", "variant": "is_a"}],
+        "extras": {"opt": [{"target": "foo[opt]", "variant": "is_b"}]},
     })
     shape_c = _pin_build(
         target_name = "foo",
-        pin_target_dict = disjoint_base,
-        extras_dict = {"opt": {"is_b": "foo[opt]"}},
+        pin_val = disjoint_base,
+        extras = {"opt": [{"target": "foo[opt]", "variant": "is_b"}]},
         workspace_name = "ws",
     )
+    cs0 = member_pin_slot_label(shape_c.base_plan.resolver, 0)
+    ces0 = member_pin_slot_label(shape_c.extra_plans["opt"].resolver, 0)
     pkg_block_c = shape_c.build.split('name = "pkg"')[1].split("\n)")[0]
-    env.expect.that_str(pkg_block_c).contains('"@ws__state//:is_is_a": "@ws__pkg_foo//:pkg",')
-    env.expect.that_str(pkg_block_c).contains('"@ws__state//:is_is_b": "@ws__pkg_foo//:pkg",')
-    env.expect.that_str(pkg_block_c).contains('"@ws__state//:is_is_b": [')
+    env.expect.that_str(pkg_block_c).contains('"{}": "@ws__pkg_foo//:pkg",'.format(cs0))
+    env.expect.that_str(pkg_block_c).contains('"{}": ['.format(ces0))
     env.expect.that_str(pkg_block_c).contains('"@ws__pkg_foo//:[opt]",')
     env.expect.that_str(pkg_block_c).contains('"//conditions:default": [],')
 
-    # Shape D: direct extra with availability_markers (single marker, variant + marker match_all, multi-marker match_any).
-    ev_win = marker_evaluator_name("sys_platform == 'win32'", "")
-    ev_linux = marker_evaluator_name("sys_platform == 'linux'", "")
-    ev_darwin = marker_evaluator_name("sys_platform == 'darwin'", "")
+    # Shape D: direct extras with markers/variants/multi-markers all use pin resolver slots (zero selects groups).
     shape_d = _pin_build(
         target_name = "foo",
-        pin_target_dict = {"": "foo"},
-        extras_dict = {
-            "win": {"": "foo[win]"},
-            "var_win": {"extra_a": "foo[var-win]"},
-            "unix": {"": "foo[unix]"},
+        pin_val = "foo",
+        extras = {
+            "win": [{"target": "foo[win]", "marker": "sys_platform == 'win32'"}],
+            "var_win": [{"target": "foo[var-win]", "variant": "extra_a", "marker": "sys_platform == 'win32'"}],
+            "unix": [
+                {"target": "foo[unix]", "marker": "sys_platform == 'linux'"},
+                {"target": "foo[unix]", "marker": "sys_platform == 'darwin'"},
+            ],
         },
         workspace_name = "ws",
-        packages = {
-            "foo": {},
-            "foo[win]": {"availability_markers": ["sys_platform == 'win32'"]},
-            "foo[var-win]": {"availability_markers": ["sys_platform == 'win32'"]},
-            "foo[unix]": {"availability_markers": ["sys_platform == 'linux'", "sys_platform == 'darwin'"]},
-        },
     )
-    env.expect.that_str(shape_d.build).contains('load("@bazel_skylib//lib:selects.bzl", "selects")')
-    env.expect.that_str(shape_d.build).contains('"//_markers:{}_match": ['.format(ev_win))
-    env.expect.that_str(shape_d.build).contains("match_all = [")
-    env.expect.that_str(shape_d.build).contains('"@ws__state//:is_extra_a",')
-    env.expect.that_str(shape_d.build).contains('"//_markers:{}_match",'.format(ev_win))
-    env.expect.that_str(shape_d.build).contains('name = "_extra_avail_foo_unix_",')
-    env.expect.that_str(shape_d.build).contains("match_any = [")
-    env.expect.that_str(shape_d.build).contains('"//_markers:{}_match",'.format(ev_linux))
-    env.expect.that_str(shape_d.build).contains('"//_markers:{}_match",'.format(ev_darwin))
+    env.expect.that_bool("selects.config_setting_group(" in shape_d.build).equals(False)
+    env.expect.that_str(shape_d.build).contains('"{}": ['.format(member_pin_slot_label(shape_d.extra_plans["win"].resolver, 0)))
+    env.expect.that_str(shape_d.build).contains('"{}": ['.format(member_pin_slot_label(shape_d.extra_plans["var_win"].resolver, 0)))
+    env.expect.that_str(shape_d.build).contains('"{}": ['.format(member_pin_slot_label(shape_d.extra_plans["unix"].resolver, 0)))
 
-    # Multi-constraint same extra emits match_any without duplicate labels in deps.
+    # Multi-variant same extra uses a single resolver slot without duplicate labels or selects groups.
     multi_c = _pin_build(
         target_name = "foo",
-        pin_target_dict = {"": "foo"},
-        extras_dict = {"opt": {"is_a": "foo[opt]", "is_b": "foo[opt]"}},
+        pin_val = "foo",
+        extras = {
+            "opt": [
+                {"target": "foo[opt]", "variant": "is_a"},
+                {"target": "foo[opt]", "variant": "is_b"},
+            ],
+        },
         workspace_name = "ws",
     )
-    env.expect.that_str(multi_c.build).contains('load("@bazel_skylib//lib:selects.bzl", "selects")')
-    env.expect.that_str(multi_c.build).contains("match_any = [")
+    env.expect.that_bool("selects.config_setting_group(" in multi_c.build).equals(False)
     pkg_block_mc = multi_c.build.split('name = "pkg"')[1].split("\n)")[0]
     env.expect.that_int(pkg_block_mc.count('"@ws__pkg_foo//:[opt]"')).equals(1)
 
@@ -1901,121 +1879,88 @@ def _test_pin_build_direct_extras_aggregation_shapes_impl(env, target):
     append_root_aliases(
         root_lines,
         {
-            "bare": {"base_target": {"": "bare"}, "extras": {}},
-            "with-extra": {"base_target": {"": "with-extra"}, "extras": {"opt": {"": "with-extra[opt]"}}},
+            "bare": {"base_target": "bare", "extras": {}},
+            "with-extra": {"base_target": "with-extra", "extras": {"opt": "with-extra[opt]"}},
         },
     )
     root_text = "\n".join(root_lines)
     env.expect.that_bool('name = "bare[]"' in root_text).equals(False)
     env.expect.that_bool('name = "with-extra[]"' in root_text).equals(True)
 
-    # Forked base + compound variant-gated extra: no _unselected_ or extra_alpha_* in
-    # pkg/wheel/[] selects, and each slot branch gets its own conditional extra dep.
-    fork_res_exprs = {
-        "res_py_lt_310": "python_version < '3.10'",
-        "res_py_ge_310": "python_version >= '3.10'",
-        "extra_alpha_res_py_lt_310": {"variant": "extra_alpha", "marker": "res_py_lt_310"},
-        "extra_alpha_res_py_ge_310": {"variant": "extra_alpha", "marker": "res_py_ge_310"},
-    }
-    fork_fallbacks = variant_fallbacks({
-        "extra_alpha": ["alpha_beta"],
-        "extra_alpha_res_py_lt_310": ["alpha_beta"],
-        "extra_alpha_res_py_ge_310": ["alpha_beta"],
-    })
-    fork_compound_base = effective_base_target_dict(
-        {
-            "base_target": {"res_py_lt_310": "foo@s0", "res_py_ge_310": "foo@s1"},
-            "extras": {
-                "opt": {
-                    "extra_alpha_res_py_lt_310": "foo[opt]@s0",
-                    "extra_alpha_res_py_ge_310": "foo[opt]@s1",
-                },
-            },
+    # Forked base + compound variant-gated extra: each slot helper gates its extra on the extra's resolver slot.
+    fork_sets = {"extra_alpha": ["alpha_beta"]}
+    fork_compound_base = effective_base_pin({
+        "base_target": [
+            {"target": "foo@s0", "marker": "python_version < '3.10'"},
+            {"target": "foo@s1", "marker": "python_version >= '3.10'"},
+        ],
+        "extras": {
+            "opt": [
+                {"target": "foo[opt]@s0", "variant": "extra_alpha", "marker": "python_version < '3.10'"},
+                {"target": "foo[opt]@s1", "variant": "extra_alpha", "marker": "python_version >= '3.10'"},
+            ],
         },
-        resolution_marker_exprs = fork_res_exprs,
-        variant_constraints = fork_fallbacks.sets,
-    )
+    })
     fork_compound = _pin_build(
         target_name = "foo",
-        pin_target_dict = fork_compound_base,
-        extras_dict = {
-            "opt": {
-                "extra_alpha_res_py_lt_310": "foo[opt]@s0",
-                "extra_alpha_res_py_ge_310": "foo[opt]@s1",
-            },
+        pin_val = fork_compound_base,
+        extras = {
+            "opt": [
+                {"target": "foo[opt]@s0", "variant": "extra_alpha", "marker": "python_version < '3.10'"},
+                {"target": "foo[opt]@s1", "variant": "extra_alpha", "marker": "python_version >= '3.10'"},
+            ],
         },
         workspace_name = "ws",
-        no_variant_fallbacks = fork_fallbacks,
-        resolution_marker_exprs = fork_res_exprs,
+        sets_by_qname = fork_sets,
     )
-    for target_hdr in ('name = "pkg"', 'name = "wheel"', 'name = "[]"'):
-        block = fork_compound.build.split(target_hdr)[1].split("\n)")[0]
-        env.expect.that_bool("_unselected_" in block).equals(False)
-        env.expect.that_bool("extra_alpha" in block).equals(False)
-    fc_pkg_1 = fork_compound.build.split('name = "_pkg_foo_s0"')[1].split("\n)")[0]
-    env.expect.that_str(fc_pkg_1).contains('"//_markers:is_extra_alpha_res_py_lt_310": [')
+    fc_pkg_1 = fork_compound.build.split('name = "_pkg_foo__s0"')[1].split("\n)")[0]
+    env.expect.that_str(fc_pkg_1).contains('"{}": ['.format(member_pin_slot_label(fork_compound.extra_plans["opt"].resolver, 0)))
     env.expect.that_str(fc_pkg_1).contains('"@ws__pkg_foo//:[opt]_s0",')
     env.expect.that_str(fc_pkg_1).contains('"//conditions:default": [],')
-    fc_pkg_2 = fork_compound.build.split('name = "_pkg_foo_s1"')[1].split("\n)")[0]
-    env.expect.that_str(fc_pkg_2).contains('"//_markers:is_extra_alpha_res_py_ge_310": [')
+    fc_pkg_2 = fork_compound.build.split('name = "_pkg_foo__s1"')[1].split("\n)")[0]
+    env.expect.that_str(fc_pkg_2).contains('"{}": ['.format(member_pin_slot_label(fork_compound.extra_plans["opt"].resolver, 1)))
     env.expect.that_str(fc_pkg_2).contains('"@ws__pkg_foo//:[opt]_s1",')
     env.expect.that_str(fc_pkg_2).contains('"//conditions:default": [],')
 
     # Forked base + plain variant extra attaches only to the matching slot branch.
-    fork_plain_base = effective_base_target_dict(
-        {
-            "base_target": {"res_py_lt_310": "foo@s0", "res_py_ge_310": "foo@s1"},
-            "extras": {"opt": {"extra_alpha": "foo[opt]@s1"}},
-        },
-        resolution_marker_exprs = fork_res_exprs,
-        variant_constraints = fork_fallbacks.sets,
-    )
     fork_plain = _pin_build(
         target_name = "foo",
-        pin_target_dict = fork_plain_base,
-        extras_dict = {"opt": {"extra_alpha": "foo[opt]@s1"}},
+        pin_val = [
+            {"target": "foo@s0", "marker": "python_version < '3.10'"},
+            {"target": "foo@s1", "marker": "python_version >= '3.10'"},
+        ],
+        extras = {"opt": [{"target": "foo[opt]@s1", "variant": "extra_alpha"}]},
         workspace_name = "ws",
-        no_variant_fallbacks = fork_fallbacks,
-        resolution_marker_exprs = fork_res_exprs,
+        sets_by_qname = fork_sets,
     )
     fp_pkg = fork_plain.build.split('name = "pkg"')[1].split("\n)")[0]
-    env.expect.that_bool("_unselected_" in fp_pkg).equals(False)
-    env.expect.that_bool("extra_alpha" in fp_pkg).equals(False)
-    env.expect.that_str(fp_pkg).contains('"//_markers:is_res_py_lt_310": "@ws__pkg_foo//:pkg_s0",')
-    env.expect.that_str(fp_pkg).contains('"//_markers:is_res_py_ge_310": ":_pkg_foo_s1",')
-    fp_pkg_2 = fork_plain.build.split('name = "_pkg_foo_s1"')[1].split("\n)")[0]
-    env.expect.that_str(fp_pkg_2).contains('"@ws__state//:is_extra_alpha": [')
+    env.expect.that_str(fp_pkg).contains('"{}": "@ws__pkg_foo//:pkg_s0",'.format(member_pin_slot_label(fork_plain.base_plan.resolver, 0)))
+    env.expect.that_str(fp_pkg).contains('"{}": ":_pkg_foo__s1",'.format(member_pin_slot_label(fork_plain.base_plan.resolver, 1)))
+    fp_pkg_2 = fork_plain.build.split('name = "_pkg_foo__s1"')[1].split("\n)")[0]
+    env.expect.that_str(fp_pkg_2).contains('"{}": ['.format(member_pin_slot_label(fork_plain.extra_plans["opt"].resolver, 0)))
     env.expect.that_str(fp_pkg_2).contains('"@ws__pkg_foo//:[opt]_s1",')
-
-    # Multi-version pin with orthogonal extra on non-default + default branches shares _pkg_foo_s1.
-    ortho = _pin_build(
-        target_name = "foo",
-        pin_target_dict = {"cpu": "foo@s0", "gpu": "foo@s1", "": "foo@s1"},
-        extras_dict = {"opt": {"extra_x": "foo[opt]@s1"}},
-        workspace_name = "ws",
-    )
-    ortho_pkg = ortho.build.split('name = "pkg"')[1].split("\n)")[0]
-    env.expect.that_str(ortho_pkg).contains('"@ws__state//:is_cpu": "@ws__pkg_foo//:pkg_s0",')
-    env.expect.that_str(ortho_pkg).contains('"@ws__state//:is_gpu": ":_pkg_foo_s1",')
-    env.expect.that_str(ortho_pkg).contains('"//conditions:default": ":_pkg_foo_s1",')
-    env.expect.that_int(ortho.build.count('name = "_pkg_foo_s1"')).equals(1)
-    ortho_pkg_2 = ortho.build.split('name = "_pkg_foo_s1"')[1].split("\n)")[0]
-    env.expect.that_str(ortho_pkg_2).contains('"@ws__state//:is_extra_x": [')
-    env.expect.that_str(ortho_pkg_2).contains('"@ws__pkg_foo//:[opt]_s1",')
 
     # Multi-version testonly pin propagates testonly = True to _pkg_* and :[] with and without transition.
     for trans_bzl in (None, "//:_transition.bzl"):
         to_res = _pin_build(
             target_name = "foo",
-            pin_target_dict = {"cpu": "foo@s0", "gpu": "foo@s1"},
-            extras_dict = {"opt": {"cpu": "foo[opt]@s0", "gpu": "foo[opt]@s1"}},
+            pin_val = [
+                {"target": "foo@s0", "variant": "cpu"},
+                {"target": "foo@s1", "variant": "gpu"},
+            ],
+            extras = {
+                "opt": [
+                    {"target": "foo[opt]@s0", "variant": "cpu"},
+                    {"target": "foo[opt]@s1", "variant": "gpu"},
+                ],
+            },
             workspace_name = "ws",
             transition_bzl = trans_bzl,
             testonly = True,
         )
         helper_src = to_res.actual_build if trans_bzl else to_res.build
-        env.expect.that_str(helper_src.split('name = "_pkg_foo_s0"')[1].split("\n)")[0]).contains("testonly = True,")
-        env.expect.that_str(helper_src.split('name = "_pkg_foo_s1"')[1].split("\n)")[0]).contains("testonly = True,")
+        env.expect.that_str(helper_src.split('name = "_pkg_foo__s0"')[1].split("\n)")[0]).contains("testonly = True,")
+        env.expect.that_str(helper_src.split('name = "_pkg_foo__s1"')[1].split("\n)")[0]).contains("testonly = True,")
         env.expect.that_str(to_res.build.split('name = "[]"')[1].split("\n)")[0]).contains("testonly = True,")
 
 def _test_pin_build_direct_extras_aggregation_shapes(name):
@@ -2043,8 +1988,8 @@ def _test_env_bundle_and_pin_build_env_target_impl(env, target):
     # Non-transitioned pin merges //:_env directly in <pkg>/BUILD.bazel.
     plain = _pin_build(
         target_name = "requests",
-        pin_target_dict = {"": "requests"},
-        extras_dict = {"socks": {"": "requests[socks]"}},
+        pin_val = "requests",
+        extras = {"socks": "requests[socks]"},
         workspace_name = "ws",
         env_target = "//:_env",
     )
@@ -2059,14 +2004,13 @@ def _test_env_bundle_and_pin_build_env_target_impl(env, target):
     extra_block = plain.build.split('name = "[socks]"')[1].split("\n)")[0]
     env.expect.that_str(extra_block).contains('"//:_env",')
 
-    # Transitioned pin with maybe_available_keys and testonly merges //:_env inside __actual/<pkg>/BUILD.bazel.
+    # Transitioned marked pin with testonly merges //:_env inside __actual/<pkg>/BUILD.bazel.
     trans = _pin_build(
         target_name = "requests",
-        pin_target_dict = {"": "requests"},
+        pin_val = [{"target": "requests", "marker": 'sys_platform == "win32"'}],
         workspace_name = "ws",
         target_platform = "@my//platform:linux",
-        maybe_available_keys = ["requests"],
-        packages = {"requests": {"availability_markers": ['sys_platform == "win32"']}},
+        packages = {"requests": {}},
         testonly = True,
         env_target = "//:_env",
     )
@@ -2082,20 +2026,123 @@ def _test_env_bundle_and_pin_build_env_target_impl(env, target):
     # Multi-version fork with extras and env_target attaches //:_env to every branch.
     fork_env = _pin_build(
         target_name = "greenlet",
-        pin_target_dict = {"res_lt310": "greenlet@s0", "res_ge310": "greenlet@s1"},
-        extras_dict = {"opt": {"res_ge310": "greenlet[opt]@s1"}},
+        pin_val = [
+            {"target": "greenlet@s0", "marker": 'python_version < "3.10"'},
+            {"target": "greenlet@s1", "marker": 'python_version >= "3.10"'},
+        ],
+        extras = {"opt": [{"target": "greenlet[opt]@s1", "marker": 'python_version >= "3.10"'}]},
         workspace_name = "ws",
-        resolution_marker_exprs = {"res_lt310": 'python_version < "3.10"', "res_ge310": 'python_version >= "3.10"'},
         env_target = "//:_env",
     )
-    env.expect.that_str(fork_env.build.split('name = "_pkg_greenlet_s0"')[1].split("\n)")[0]).contains('"//:_env",')
-    s1_block = fork_env.build.split('name = "_pkg_greenlet_s1"')[1].split("\n)")[0]
+    env.expect.that_str(fork_env.build.split('name = "_pkg_greenlet__s0"')[1].split("\n)")[0]).contains('"//:_env",')
+    s1_block = fork_env.build.split('name = "_pkg_greenlet__s1"')[1].split("\n)")[0]
     env.expect.that_str(s1_block).contains('"//:_env",')
     env.expect.that_str(s1_block).contains('"@ws__pkg_greenlet//:[opt]_s1",')
 
 def _test_env_bundle_and_pin_build_env_target(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_env_bundle_and_pin_build_env_target_impl)
+
+# buildifier: disable=unused-variable
+def _test_requirements_bzl_base_plans_parity_impl(env, target):
+    """requirements_bzl uses base_plans so :maybe targets stay in lockstep with pin_build."""
+    mock_rctx = struct(name = "my_repo")
+    pins = {
+        # Conditional base + unconditional extra -> effective_base_pin becomes unconditional.
+        "foo": [{"target": "foo@1.0", "marker": 'sys_platform == "linux"'}],
+        "foo[opt]": "foo[opt]@1.0",
+        # Universal base + extra introducing a wheel-only platform-specific slot -> effective base needs :maybe.
+        "bar": "bar@1.0",
+        "bar[native]": [{"target": "bar[native]@2.0", "marker": 'sys_platform == "win32"'}],
+    }
+    packages = {
+        "foo@1.0": {"sdist_file": {"key": "foo_sdist"}},
+        "foo[opt]@1.0": {},
+        "bar@1.0": {"wheel_candidates": [{"filename": "bar-1.0-py3-none-any.whl"}]},
+        "bar@2.0": {"wheel_candidates": [{"filename": "bar-2.0-cp312-cp312-win_amd64.whl"}]},
+        "bar[native]@2.0": {},
+    }
+    resolvers = {}
+    pin_plans = _compile_plans(pins, resolvers = resolvers)
+    base_plans = {
+        "foo": compile_pin_plan(
+            effective_base_pin({"base_target": pins["foo"], "extras": {"opt": pins["foo[opt]"]}}),
+            {},
+            resolvers,
+        ),
+        "bar": compile_pin_plan(
+            effective_base_pin({"base_target": pins["bar"], "extras": {"native": pins["bar[native]"]}}),
+            {},
+            resolvers,
+        ),
+    }
+    res = requirements_bzl(mock_rctx, pin_plans, packages, base_plans = base_plans)
+
+    env.expect.that_bool('"@@my_repo//foo"' in res).equals(True)
+    env.expect.that_bool("@@my_repo//foo:maybe" in res).equals(False)
+    env.expect.that_bool("@@my_repo//bar:maybe" in res).equals(True)
+    env.expect.that_bool("@@my_repo//bar:[native]_maybe" in res).equals(True)
+
+def _test_requirements_bzl_base_plans_parity(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_requirements_bzl_base_plans_parity_impl)
+
+def _conflicting_fallback_subject_impl(_ctx):
+    compile_pin_plan(
+        [
+            {"target": "pkg@1.0", "fallback": True},
+            {"target": "pkg@2.0", "fallback": True},
+        ],
+        {},
+        {},
+    )
+    return []
+
+_conflicting_fallback_subject = rule(implementation = _conflicting_fallback_subject_impl)
+
+# buildifier: disable=unused-variable
+def _test_compile_pin_plan_fallback_rules_and_variants_impl(env, target):
+    """compile_pin_plan handles conditional fallback_rules and tracks uses_variants for unknown-set variants."""
+    resolvers = {}
+    plan = compile_pin_plan(
+        [
+            {"target": "pkg@1.0", "marker": 'sys_platform == "linux" and python_version ~= "3.10"'},
+            {"target": "pkg@2.0", "marker": 'sys_platform == "linux"', "fallback": True},
+        ],
+        {},
+        resolvers,
+    )
+    env.expect.that_str(plan.fallback).equals("")
+    spec = resolvers[plan.resolver]
+    env.expect.that_collection(spec.fallback_rules).contains_exactly([['sys_platform == "linux"', "1"]])
+    env.expect.that_bool(spec.uses_variants).equals(False)
+
+    # A variant rule whose qname is absent from sets_by_qname still sets uses_variants = True.
+    v_resolvers = {}
+    v_plan = compile_pin_plan([{"target": "pkg@1.0", "variant": "orphan_var"}], {}, v_resolvers)
+    env.expect.that_bool(v_plan.has_variants).equals(True)
+    env.expect.that_bool(v_resolvers[v_plan.resolver].uses_variants).equals(True)
+
+def _test_compile_pin_plan_fallback_rules_and_variants(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    util.helper_target(_conflicting_fallback_subject, name = name + "_conflict_subject")
+    analysis_test(
+        name = name + "_ok",
+        target = ":" + name + "_subject",
+        impl = _test_compile_pin_plan_fallback_rules_and_variants_impl,
+    )
+    analysis_test(
+        name = name + "_conflict_fails",
+        target = ":" + name + "_conflict_subject",
+        expect_failure = True,
+        impl = lambda env, target: env.expect.that_target(target).failures().contains_predicate(
+            matching.contains("Conflicting fallback slots"),
+        ),
+    )
+    native.test_suite(
+        name = name,
+        tests = [":" + name + "_ok", ":" + name + "_conflict_fails"],
+    )
 
 def thin_package_repo_test_suite(name):
     test_suite(
@@ -2104,6 +2151,8 @@ def thin_package_repo_test_suite(name):
             _test_effective_base_target_dict_all_shapes,
             _test_pin_build_direct_extras_aggregation_shapes,
             _test_env_bundle_and_pin_build_env_target,
+            _test_requirements_bzl_base_plans_parity,
+            _test_compile_pin_plan_fallback_rules_and_variants,
             _test_variants_build_shared_flag,
             _test_variants_build_repo_default,
             _test_variants_build_shared_flag_pinned,

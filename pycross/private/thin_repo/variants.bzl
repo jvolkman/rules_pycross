@@ -179,7 +179,7 @@ def transition_settings(variant_info, variant_pins, member_name, has_other_flags
         excluded = excluded,
     )
 
-def variants_build(variant_info, state_repo, repo_name, unselected_groups = None, pins_by_set = None, defaults_by_set = None, excluded = None, expose_variant_flags = True):
+def variants_build(variant_info, state_repo, repo_name, pins_by_set = None, defaults_by_set = None, excluded = None, expose_variant_flags = True):
     """Render _variants/BUILD.bazel: this repo's variant flags.
 
     The workspace state repo's variant resolvers read these bool_flags (see
@@ -193,8 +193,6 @@ def variants_build(variant_info, state_repo, repo_name, unselected_groups = None
         variant_info: Result of collect_variants.
         state_repo: Apparent name of the workspace's `@<ws>__state` repo.
         repo_name: This repo's apparent name, for messages.
-        unselected_groups: {name: [set suffixes]} of `_unselected_all_*`
-            groups that the repo's selects reference.
         pins_by_set: {set suffix: qname} this repo's transition pins.
         defaults_by_set: Optional precomputed {set suffix: default qname}
             (from `transition_settings`). Computed from `variant_info` when omitted.
@@ -232,7 +230,7 @@ def variants_build(variant_info, state_repo, repo_name, unselected_groups = None
 
     # `_selected_<qname>` for each item this repo pins or defaults to: active,
     # or nothing in its sets is selected (outside the repo's transition).
-    groups = dict(unselected_groups or {})
+    groups = {}
     selected = {}  # qname -> condition label
     for qname, set_suffixes in sorted(defaults.items()):
         needs_selects = True

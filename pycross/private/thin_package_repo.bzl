@@ -2,25 +2,26 @@
 
 Each user-facing repo is "thin" and 100% version-free: it only contains
 version-free pin aliases pointing to `@<ws>__pkg_<name>` spokes, variant
-flags referencing `@<ws>__state`, member-local `_markers/` evaluators,
+flags referencing `@<ws>__state`, member-local `_markers/` pin resolvers,
 `requirements.bzl`, and `modules_mapping`.
 
 The file structure is as follows:
 - BUILD.bazel              - Root aliases (`//:package`) and `modules_mapping`.
 - requirements.bzl         - Provides `requirement()`, `all_requirements`, and `all_testonly_requirements`.
 - <package>/BUILD.bazel    - Pin proxies pointing to `@<ws>__pkg_<name>` targets.
-- _markers/BUILD.bazel     - Member-local PEP 508 and resolution-marker evaluators (when needed).
+- _markers/BUILD.bazel     - Member-local deduplicated `pycross_pin_resolver` targets (when needed).
 - _variants/BUILD.bazel    - This repo's variant flags, `is_<flag>` config_settings, and no-variant errors.
 - _backend/<rule>.bzl      - Forwarding aliases to `@<ws>__state//_backend/<rule>.bzl`.
 - <subdir>/BUILD.bazel     - Version-free aliases to per-spoke hook targets (e.g. `_cargo/`).
 """
 
 load("//pycross/private/thin_repo:availability.bzl", "render_maybe_build")
+load("//pycross/private/thin_repo:common.bzl", "effective_base_pin")
 load("//pycross/private/thin_repo:markers.bzl", "render_member_markers_build")
 load("//pycross/private/thin_repo:metadata.bzl", "emit_backend_files", "hook_subdir_build", "requirements_bzl")
 load("//pycross/private/thin_repo:modules_mapping_deps.bzl", "modules_mapping_deps")
 load("//pycross/private/thin_repo:pins.bzl", "append_root_aliases", "emit_pin_directories", "render_env_bundle_lines")
-load("//pycross/private/thin_repo:selects.bzl", "variant_fallbacks")
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
 load("//pycross/private/thin_repo:transition.bzl", "render_transition_bzl")
 load("//pycross/private/thin_repo:variants.bzl", "collect_variants", "transition_settings", "variants_build")
 load(":lock_contract.bzl", "state_flag_label", "state_repo_name")
@@ -34,48 +35,56 @@ def _thin_package_repo_impl(rctx):
     pins = lock["pins"]
     testonly_pins_set = {p: True for p in lock.get("testonly_pins", [])}
 
-    # Normalize pin values: bare strings (unconditional) become {"": value}.
-    for pin_name in pins.keys():
-        if type(pins[pin_name]) == "string":
-            pins[pin_name] = {"": pins[pin_name]}
-
     # This repo's variant flags and conflict sets.
     variant_info = collect_variants(lock.get("variants", []))
-    sets_by_constraint = {}  # constraint -> [conflict set suffixes]
+    sets_by_qname = {}  # variant_qname -> [conflict set suffixes]
     for set_suffix, vset in sorted(variant_info.sets.items()):
         for qname in vset.qnames:
-            sets_by_constraint.setdefault(qname, []).append(set_suffix)
+            sets_by_qname.setdefault(qname, []).append(set_suffix)
 
-    resolution_marker_exprs = lock.get("resolution_marker_exprs", {})
-    for cname, expr in resolution_marker_exprs.items():
-        if type(expr) == "dict" and expr.get("variant") in sets_by_constraint:
-            sets_by_constraint[cname] = sets_by_constraint[expr["variant"]]
-    no_variant_fallbacks = variant_fallbacks(sets_by_constraint)
+    # Compile version-free pin plans and deduplicate `_markers` resolvers once.
+    resolvers = {}
+    pin_plans = {}
+    grouped_pins = {}
+    extra_plans_by_base = {}
+    for pin_name in sorted(pins.keys()):
+        pin_val = pins[pin_name]
+        plan = compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = True)
+        pin_plans[pin_name] = plan
+        parts = parse_package_key(pin_name)
+        if parts.name not in grouped_pins:
+            grouped_pins[parts.name] = {"base_target": None, "extras": {}}
+        if parts.extra:
+            grouped_pins[parts.name]["extras"][parts.extra] = pin_val
+            extra_plans_by_base.setdefault(parts.name, {})[parts.extra] = plan
+        else:
+            grouped_pins[parts.name]["base_target"] = pin_val
+
+    base_plans = {}
+    for base_name in sorted(grouped_pins.keys()):
+        group = grouped_pins[base_name]
+        if not group["extras"]:
+            base_plans[base_name] = pin_plans[base_name]
+            continue
+        eff_base = effective_base_pin(group)
+        if eff_base != None:
+            base_plans[base_name] = compile_pin_plan(eff_base, sets_by_qname, resolvers, needs_mm = False)
 
     rctx.file("REPO.bazel", "")
-    rctx.file("requirements.bzl", requirements_bzl(rctx, pins, packages, testonly_pins_set))
+    rctx.file(
+        "requirements.bzl",
+        requirements_bzl(rctx, pin_plans, packages, testonly_pins_set, base_plans = base_plans),
+    )
 
     env_packages = lock.get("env_packages", {})
     markers_content = render_member_markers_build(
-        packages,
-        resolution_marker_exprs,
+        resolvers,
         state_repo,
         has_variants = bool(variant_info.sets),
         env_packages = env_packages,
     )
     if markers_content:
         rctx.file("_markers/BUILD.bazel", markers_content)
-
-    # Group pins by base package name to identify extras.
-    grouped_pins = {}
-    for pin_name, pin_target in pins.items():
-        parts = parse_package_key(pin_name)
-        if parts.name not in grouped_pins:
-            grouped_pins[parts.name] = {"base_target": None, "extras": {}}
-        if parts.extra:
-            grouped_pins[parts.name]["extras"][parts.extra] = pin_target
-        else:
-            grouped_pins[parts.name]["base_target"] = pin_target
 
     root_build_lines = [
         'load("@rules_pycross//pycross/private:modules_mapping.bzl", "pycross_modules_mapping")',
@@ -128,22 +137,8 @@ def _thin_package_repo_impl(rctx):
             ),
         )
 
-    unselected_groups = {}
-
     # Collect conditional deps and platform-specific packages for modules_mapping.
-    mm = modules_mapping_deps(
-        pins,
-        packages,
-        workspace_name,
-        state_repo = state_repo,
-        variant_info = variant_info,
-        no_variant_fallbacks = no_variant_fallbacks,
-        pins_by_set = pins_by_set,
-        defaults_by_set = defaults_by_set,
-        excluded = excluded,
-        resolution_marker_exprs = resolution_marker_exprs,
-    )
-    unselected_groups.update(mm.unselected_groups)
+    mm = modules_mapping_deps(pin_plans, packages, workspace_name)
     if mm.needs_selects:
         root_build_lines.insert(0, 'load("@bazel_skylib//lib:selects.bzl", "selects")')
 
@@ -192,19 +187,18 @@ def _thin_package_repo_impl(rctx):
     append_root_aliases(root_build_lines, grouped_pins)
     rctx.file("BUILD.bazel", "\n".join(root_build_lines))
 
-    unselected_groups.update(emit_pin_directories(
+    emit_pin_directories(
         rctx,
         grouped_pins,
+        base_plans,
+        extra_plans_by_base,
         packages,
         workspace_name,
-        no_variant_fallbacks,
         target_platform,
         has_flags,
         testonly_pins_set,
-        state_repo = state_repo,
-        resolution_marker_exprs = resolution_marker_exprs,
         env_target = "//:_env" if env_packages else None,
-    ))
+    )
     emit_backend_files(rctx, rctx.attr.backend_names, state_repo)
 
     # Emit <subdir>/BUILD.bazel for any hook subdirs present in this member's pins.
@@ -213,25 +207,14 @@ def _thin_package_repo_impl(rctx):
         for subdir in pkg.get("hook_subdirs", []):
             hook_subdirs[subdir] = True
     for subdir in sorted(hook_subdirs.keys()):
-        hook_result = hook_subdir_build(
-            grouped_pins,
-            packages,
-            workspace_name,
-            state_repo = state_repo,
-            no_variant_fallbacks = no_variant_fallbacks,
-            subdir = subdir,
-            resolution_marker_exprs = resolution_marker_exprs,
-        )
-        if hook_result:
-            unselected_groups.update(hook_result.unselected_groups)
-            rctx.file("{}/BUILD.bazel".format(subdir), hook_result.build)
+        hook_content = hook_subdir_build(base_plans, packages, workspace_name, subdir = subdir)
+        if hook_content:
+            rctx.file("{}/BUILD.bazel".format(subdir), hook_content)
 
-    # _variants/ BUILD: this repo's variant flags, including every `_unselected_all_*` group.
     variants_content = variants_build(
         variant_info,
         state_repo,
         rctx.attr.member_name,
-        unselected_groups = unselected_groups,
         pins_by_set = pins_by_set,
         defaults_by_set = defaults_by_set,
         excluded = excluded,

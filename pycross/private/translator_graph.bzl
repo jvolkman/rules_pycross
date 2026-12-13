@@ -10,14 +10,12 @@ load(
     "combine_markers",
     "format_raw_lock",
     "record_edge_testonly",
-    "record_root_marker",
 )
 load(
     ":util.bzl",
     "base_package_key",
     "format_package_key",
-    "record_resolution_marker",
-    "resolution_marker_constraint_name",
+    "pin_target_keys",
 )
 
 def find_package_marker_forks(packages, markers_by_pkg = None, allow_unmarked_fallback = False):
@@ -28,13 +26,11 @@ def find_package_marker_forks(packages, markers_by_pkg = None, allow_unmarked_fa
         markers_by_pkg: Optional `{name: {version: marker_expr}}` lookup overriding
             `pkg.get("markers", "")`.
         allow_unmarked_fallback: If True, keep one unmarked version under `""`
-            (the default branch) when at least one sibling version has a marker.
+            (the fallback branch) when at least one sibling version has a marker.
 
     Returns:
-        A `(resolution_marker_exprs, forks_by_name)` tuple where
-        `resolution_marker_exprs` maps constraint names to PEP 508 marker
-        expressions, and `forks_by_name` maps each forked package name to
-        `{version: constraint_name}`.
+        `forks_by_name`: dict mapping each forked package name to
+        `{version: marker_expr}` (where `""` marks an unmarked fallback sibling).
     """
     fork_versions = {}  # {name: {version: marker_expr}}
     for pkg in packages:
@@ -48,98 +44,37 @@ def find_package_marker_forks(packages, markers_by_pkg = None, allow_unmarked_fa
             continue
         fork_versions.setdefault(fname, {})[fver] = marker
 
-    resolution_marker_exprs = {}
     forks_by_name = {}
     for fname, versions in fork_versions.items():
         if len(versions) <= 1 or not any(versions.values()):
             continue
-        version_constraints = {}
-        seen_unmarked = False
-        for fversion, marker_expr in sorted(versions.items()):
-            if not marker_expr:
-                if seen_unmarked:
-                    continue
-                seen_unmarked = True
-                version_constraints[fversion] = ""
-                continue
 
-            # Note: if two versions of the same package carry identical marker
-            # strings, they intentionally share `cname` and the resolver selects
-            # the highest version (preserving pre-existing fork semantics).
-            cname = resolution_marker_constraint_name(marker_expr)
-            version_constraints[fversion] = cname
-            record_resolution_marker(resolution_marker_exprs, cname, marker_expr)
-        forks_by_name[fname] = version_constraints
+        # When multiple versions share an identical marker string (including
+        # unmarked fallbacks), keep the highest version so conditional rules do
+        # not collide on the same marker expression.
+        best_by_marker = {}  # marker_expr -> fversion
+        for fversion, marker_expr in sorted(versions.items(), key = lambda item: (_version_key(item[0]), item[0])):
+            best_by_marker[marker_expr] = fversion
+        forks_by_name[fname] = {fver: m for m, fver in best_by_marker.items()}
 
-    return resolution_marker_exprs, forks_by_name
+    return forks_by_name
 
-def fork_constraints_by_key(forks_by_name):
-    """Flatten `{name: {version: constraint_name}}` into `{name@version: constraint_name}`.
+def fork_markers_by_key(forks_by_name):
+    """Flatten `{name: {version: marker_expr}}` into `{name@version: marker_expr}`.
 
     Args:
         forks_by_name: Mapping returned by `find_package_marker_forks`.
 
     Returns:
         Dict mapping base package key (`name@version`) to its non-empty
-        resolution-marker constraint name.
+        resolution-marker expression.
     """
     result = {}
     for fname, ver_map in forks_by_name.items():
-        for fver, cname in ver_map.items():
-            if cname:
-                result[format_package_key(fname, fver)] = cname
+        for fver, marker_expr in ver_map.items():
+            if marker_expr:
+                result[format_package_key(fname, fver)] = marker_expr
     return result
-
-def apply_package_marker_forks(pins, forks_by_name, pin_value_fn = None):
-    """Rewrite pins in place for packages that have resolution-marker forks.
-
-    Args:
-        pins: Dict of `pin_name -> value`, mutated in place for forked packages.
-        forks_by_name: Dict `{package_name: {version: constraint_name}}` returned
-            by `find_package_marker_forks`.
-        pin_value_fn: Optional `fn(pin_name, version)` producing each conditional
-            pin value; defaults to `lambda _pin_name, version: "===" + version`.
-    """
-    if not forks_by_name:
-        return
-    for pin_name in list(pins.keys()):
-        base_name = pin_name.split("[")[0]
-        version_constraints = forks_by_name.get(base_name)
-        if not version_constraints:
-            continue
-        pins[pin_name] = {
-            cname: pin_value_fn(pin_name, fversion) if pin_value_fn else "===" + fversion
-            for fversion, cname in version_constraints.items()
-        }
-
-def detect_package_marker_forks(
-        packages,
-        pins,
-        markers_by_pkg = None,
-        pin_value_fn = None,
-        allow_unmarked_fallback = False):
-    """Detect resolution-marker forks (same package name with multiple versions) and update pins.
-
-    Args:
-        packages: Iterable of translated package dicts.
-        pins: Dict of `pin_name -> value`, mutated in place for forked packages.
-        markers_by_pkg: Optional `{name: {version: marker_expr}}` lookup overriding
-            `pkg.get("markers", "")`.
-        pin_value_fn: Optional `fn(pin_name, version)` producing each conditional
-            pin value; defaults to `lambda _pin_name, version: "===" + version`.
-        allow_unmarked_fallback: If True, keep one unmarked version under `""`
-            (the default branch) when at least one sibling version has a marker.
-
-    Returns:
-        Dict of constraint_name -> PEP 508 marker expression string.
-    """
-    resolution_marker_exprs, forks_by_name = find_package_marker_forks(
-        packages,
-        markers_by_pkg = markers_by_pkg,
-        allow_unmarked_fallback = allow_unmarked_fallback,
-    )
-    apply_package_marker_forks(pins, forks_by_name, pin_value_fn = pin_value_fn)
-    return resolution_marker_exprs
 
 def _parse_specifier_parts(specifier_str):
     """Pre-parse a specifier string (possibly with `||` unions) once for repeated checks.
@@ -170,26 +105,21 @@ def _version_key(version_str):
     """Parse a version string into a comparable key tuple."""
     return pypackaging.version.parse(version_str).key
 
-def _cand_fork_marker(cand, fork_constraints, resolution_marker_exprs):
+def _cand_fork_marker(cand, fork_markers):
     """Return a candidate package's resolution marker expression, or empty string."""
     marker = cand.get("markers", "")
     if marker:
         return marker
-    if not fork_constraints:
+    if not fork_markers:
         return ""
     base_key = format_package_key(cand["name"].split("[")[0], cand["version"], tag = cand.get("tag", ""))
-    cname = fork_constraints.get(base_key)
-    if not cname:
-        return ""
-    expr = resolution_marker_exprs.get(cname)
-    return expr if type(expr) == "string" else ""
+    return fork_markers.get(base_key, "")
 
 def _resolve_candidates(
         candidates,
         parsed_spec,
         dep_marker,
-        resolution_marker_exprs,
-        fork_constraints = None,
+        fork_markers = None,
         req_extra = "",
         cand_extras_by_key = None,
         break_on_first = True,
@@ -213,7 +143,7 @@ def _resolve_candidates(
     marked_candidates = [
         True
         for c in candidates
-        if _cand_fork_marker(c, fork_constraints, resolution_marker_exprs)
+        if _cand_fork_marker(c, fork_markers)
     ]
     is_exact_pin = (
         parsed_spec != None and
@@ -235,7 +165,7 @@ def _resolve_candidates(
             continue
         edge_marker = dep_marker
         if is_forked:
-            cand_marker = _cand_fork_marker(cand, fork_constraints, resolution_marker_exprs)
+            cand_marker = _cand_fork_marker(cand, fork_markers)
             edge_marker = combine_markers(dep_marker, cand_marker)
         has_extra = True
         if req_extra:
@@ -256,8 +186,7 @@ def _resolve_with_extra_fallback(
         name,
         parsed_spec,
         marker,
-        resolution_marker_exprs,
-        fork_constraints = None,
+        fork_markers = None,
         req_extra = "",
         cand_extras_by_key = None,
         break_on_first = True,
@@ -272,8 +201,7 @@ def _resolve_with_extra_fallback(
             candidates,
             parsed_spec,
             marker,
-            resolution_marker_exprs,
-            fork_constraints = fork_constraints,
+            fork_markers = fork_markers,
             req_extra = req_extra,
             cand_extras_by_key = cand_extras_by_key,
             break_on_first = break_on_first,
@@ -290,8 +218,7 @@ def _resolve_with_extra_fallback(
                 base_candidates,
                 parsed_spec,
                 marker,
-                resolution_marker_exprs,
-                fork_constraints = fork_constraints,
+                fork_markers = fork_markers,
                 break_on_first = break_on_first,
                 dep_source_id = dep_source_id,
             )
@@ -300,27 +227,23 @@ def _resolve_with_extra_fallback(
 
     return [], name
 
-def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependencies = True, fork_constraints = None):
+def build_lock_graph(packages, strict_dependencies = True, fork_markers = None):
     """Deduplicate packages, index by name, resolve inter-package dependencies, and precompute raw lock packages.
 
     Args:
         packages: List of package dicts (`name`, `version`, `dependencies`,
             `files`, and optional `is_local`, `extras`, `markers`,
             `source_dir`, `tag`, `source_id`, `source`).
-        resolution_marker_exprs: Optional dict mapping constraint names to PEP
-            508 marker expressions (used for resolution-marker fork expansion).
         strict_dependencies: If True, fail when a dependency matches no package.
-        fork_constraints: Optional dict mapping base package keys (`name@version[~tag]`)
-            to their resolution-marker constraint names.
+        fork_markers: Optional dict mapping base package keys (`name@version[~tag]`)
+            to their PEP 508 resolution-marker expression string.
 
     Returns:
         Struct with `distinct_packages`, `packages_by_name`, `resolved_deps`,
-        `resolution_marker_exprs`, `fork_constraints`, and `lock_packages`.
+        `fork_markers`, and `lock_packages`.
     """
-    if resolution_marker_exprs == None:
-        resolution_marker_exprs = {}
-    if fork_constraints == None:
-        fork_constraints = {}
+    if fork_markers == None:
+        fork_markers = {}
 
     # Deduplicate: merge packages with same key.
     distinct_packages = {}
@@ -418,8 +341,7 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
                     dep_name,
                     parsed_spec,
                     dep_marker,
-                    resolution_marker_exprs,
-                    fork_constraints = fork_constraints,
+                    fork_markers = fork_markers,
                     req_extra = norm_req_extra,
                     cand_extras_by_key = cand_extras_by_key,
                     break_on_first = bool(dep_specifier),
@@ -487,8 +409,7 @@ def build_lock_graph(packages, resolution_marker_exprs = None, strict_dependenci
         distinct_packages = distinct_packages,
         packages_by_name = packages_by_name,
         resolved_deps = resolved_deps,
-        resolution_marker_exprs = resolution_marker_exprs,
-        fork_constraints = fork_constraints,
+        fork_markers = fork_markers,
         lock_packages = lock_packages,
     )
 
@@ -515,14 +436,13 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
 
     Returns:
         List of non-local edge structs with `pin_name`, `pkg_key`, `constraint`,
-        `is_testonly`, `pin_marker`, `avail_marker`, and `from_local`.
+        `is_testonly`, `marker`, and `from_local`.
     """
     distinct_packages = graph.distinct_packages
     packages_by_name = graph.packages_by_name
     resolved_deps = graph.resolved_deps
-    resolution_marker_exprs = graph.resolution_marker_exprs
 
-    # Queue entries: (pin_name, pkg_key, constraint, is_testonly, pin_marker, avail_marker, from_local, path)
+    # Queue entries: (pin_name, pkg_key, constraint, is_testonly, marker, from_local, path)
     queue = []
     for edge in root_edges:
         pin_name = edge.pin_name
@@ -541,33 +461,32 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
             pin_name,
             parsed_spec,
             marker,
-            resolution_marker_exprs,
-            fork_constraints = graph.fork_constraints,
+            fork_markers = graph.fork_markers,
             break_on_first = True,
             dep_source_id = source_id,
         )
         if not matches and strict_dependencies:
             fail("Found no packages to satisfy pin (name={}, spec={})".format(pin_name, specifier))
         for cand, edge_marker, _ in matches:
-            pin_marker = edge_marker
+            folded_marker = edge_marker
             if fold_pin_marker != None:
-                pin_marker = fold_pin_marker(constraint, pin_marker)
-                if pin_marker == None:
+                folded_marker = fold_pin_marker(constraint, folded_marker)
+                if folded_marker == None:
                     continue
 
             # Keep `pin_name` even on base fallback so lock_resolver synthesizes
             # `name[extra]` when no separate extra package exists.
             pkg_key = format_package_key(pin_name, cand["version"], tag = cand.get("tag", ""))
-            queue.append((pin_name, pkg_key, constraint, is_testonly, pin_marker, edge_marker, False, ()))
+            queue.append((pin_name, pkg_key, constraint, is_testonly, folded_marker, False, ()))
 
     expanded = []
-    expanded_local = {}  # (local_key, constraint, pin_marker, avail_marker) -> is_testonly
+    expanded_local = {}  # (local_key, constraint, marker) -> is_testonly
     max_steps = max(10000, 20 * len(distinct_packages) + len(queue) + 1)
     head = 0
     for _ in range(max_steps):
         if head >= len(queue):
             break
-        pin_name, pkg_key, constraint, is_testonly, pin_marker, avail_marker, from_local, path = queue[head]
+        pin_name, pkg_key, constraint, is_testonly, marker, from_local, path = queue[head]
         head += 1
 
         local_key = _local_pkg_key(distinct_packages, pin_name, pkg_key)
@@ -577,15 +496,14 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
                 pkg_key = pkg_key,
                 constraint = constraint,
                 is_testonly = is_testonly,
-                pin_marker = pin_marker,
-                avail_marker = avail_marker,
+                marker = marker,
                 from_local = from_local,
             ))
             continue
 
         if local_key in path:
             continue
-        visit_key = (local_key, constraint, pin_marker, avail_marker)
+        visit_key = (local_key, constraint, marker)
         if visit_key in expanded_local and (is_testonly or not expanded_local[visit_key]):
             continue
         expanded_local[visit_key] = is_testonly
@@ -598,13 +516,12 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
             if dep_key not in distinct_packages:
                 dep_pin_name = dep_base_name
                 dep_key = base_package_key(dep_key)
-            combined_avail = combine_markers(avail_marker, dep["marker"])
-            combined_pin = combine_markers(pin_marker, dep["marker"])
+            combined = combine_markers(marker, dep["marker"])
             if fold_pin_marker != None:
-                combined_pin = fold_pin_marker(constraint, combined_pin)
-                if combined_pin == None:
+                combined = fold_pin_marker(constraint, combined)
+                if combined == None:
                     continue
-            queue.append((dep_pin_name, dep_key, constraint, is_testonly, combined_pin, combined_avail, True, next_path))
+            queue.append((dep_pin_name, dep_key, constraint, is_testonly, combined, True, next_path))
 
     if head < len(queue):
         fail("Local package expansion exceeded step bound")
@@ -612,29 +529,23 @@ def expand_root_edges(graph, root_edges, strict_dependencies = True, fold_pin_ma
 
 def finalize_lock_graph(
         graph,
-        pinned_keys,
+        pinned_rules,
         variants = None,
-        resolution_marker_exprs = None,
         testonly_pins = None,
         expanded_testonly_pins = None,
-        non_testonly_pins = None,
-        root_dependency_markers = None):
+        non_testonly_pins = None):
     """Compute final testonly pins and serialize a resolved lock graph to raw_lock format.
 
     Args:
         graph: Struct returned by `build_lock_graph`.
-        pinned_keys: Dict mapping pin name -> `{constraint: pkg_key}`.
+        pinned_rules: Dict mapping pin name -> pkg_key string or list of rule dicts.
         variants: Optional list of variant set dicts.
-        resolution_marker_exprs: Optional dict mapping constraint names to marker
-            expressions or compound dicts.
         testonly_pins: Optional iterable of explicitly testonly pin names.
         expanded_testonly_pins: Optional iterable of pin base names reached as
             testonly only via expanded local packages (cleared if reachable at
             runtime from a non-testonly pin).
         non_testonly_pins: Optional iterable of pin base names reached from
             non-testonly groups.
-        root_dependency_markers: Optional dict mapping pin names to list of
-            environment marker strings (or None for unconditional).
 
     Returns:
         A dict in raw_lock.json format.
@@ -648,7 +559,7 @@ def finalize_lock_graph(
         non_testonly_set = {name: True for name in non_testonly_pins}
     else:
         non_testonly_set = {}
-        for name in pinned_keys.keys():
+        for name in pinned_rules.keys():
             base = name.split("[")[0]
             if name not in testonly_set and base not in testonly_set and name not in expanded_testonly and base not in expanded_testonly:
                 non_testonly_set[base] = True
@@ -661,10 +572,10 @@ def finalize_lock_graph(
     if expanded_testonly:
         queue = []
         visited = {}
-        for pin_name, constraints in pinned_keys.items():
+        for pin_name, pin_val in pinned_rules.items():
             pin_base = pin_name.split("[")[0]
             if pin_base in non_testonly_set:
-                for key in constraints.values():
+                for key in pin_target_keys(pin_val):
                     if key not in visited:
                         visited[key] = True
                         queue.append(key)
@@ -694,60 +605,48 @@ def finalize_lock_graph(
         if (
             name not in non_testonly_set and
             name.split("[")[0] not in non_testonly_set and
-            (name in pinned_keys or any([p.split("[")[0] == name for p in pinned_keys.keys()]))
+            (name in pinned_rules or any([p.split("[")[0] == name for p in pinned_rules.keys()]))
         )
     ])
 
     return format_raw_lock(
         graph.lock_packages,
-        pinned_keys,
+        pinned_rules,
         testonly_pins = final_testonly_pins,
         variants = variants,
-        resolution_marker_exprs = resolution_marker_exprs,
-        root_dependency_markers = root_dependency_markers,
-        fork_constraints = graph.fork_constraints,
+        fork_markers = graph.fork_markers,
     )
 
 def resolve_lock_graph(
         packages,
         pinned_package_specs,
         strict_dependencies = True,
-        resolution_marker_exprs = None,
         testonly_pins = None,
         root_dependency_markers = None,
-        graph = None):
+        graph = None,
+        forks_by_name = None):
     """Resolve a dependency graph of packages into raw lock data.
-
-    Each package in `packages` should be a dict with `name`, `version`,
-    `dependencies`, `files`, and optional `is_local` and `extras`. Each
-    `pinned_package_specs` entry maps a dependency name to a dict of
-    `{constraint_label: specifier_str}`.
 
     Args:
         packages: List of package dicts (ignored when `graph` is provided).
-        pinned_package_specs: Dict mapping pin name to `{constraint: specifier}`.
+        pinned_package_specs: Dict mapping pin name to specifier string.
         strict_dependencies: If True, fail on unresolved deps.
-        resolution_marker_exprs: Optional dict mapping constraint names to PEP 508
-            marker expressions for resolution-marker forks. When `graph` is provided
-            and this argument is `None`, defaults to `graph.resolution_marker_exprs`;
-            if passed explicitly alongside `graph`, it should match
-            `graph.resolution_marker_exprs`.
         testonly_pins: Optional list of pin names exclusively reachable from testonly groups.
         root_dependency_markers: Optional dict mapping root pin names (including
             extras) to the list of PEP 508 environment markers on the root
-            projects' dependency edges to them.
+            projects' dependency edges to them (or `None` when unconditional).
         graph: Optional precomputed graph struct from `build_lock_graph`. When
             provided, `packages` is ignored.
+        forks_by_name: Optional `{name: {version: marker_expr}}` mapping from
+            `find_package_marker_forks`.
 
     Returns:
         A dict in raw_lock.json format.
     """
-    if resolution_marker_exprs == None:
-        resolution_marker_exprs = graph.resolution_marker_exprs if graph != None else {}
     if graph == None:
         graph = build_lock_graph(
             packages,
-            resolution_marker_exprs = resolution_marker_exprs,
+            fork_markers = fork_markers_by_key(forks_by_name) if forks_by_name else None,
             strict_dependencies = strict_dependencies,
         )
 
@@ -758,16 +657,27 @@ def resolve_lock_graph(
         if markers != None
     }
     root_edges = []
-    for pin_name, pin_specs in pinned_package_specs.items():
+    for pin_name, spec in pinned_package_specs.items():
         base = pin_name.split("[")[0]
         is_testonly = pin_name in testonly_set or base in testonly_set
         edge_markers = input_markers.get(pin_name) or [""]
-        for constraint, specifier in pin_specs.items():
+        fork_versions = (forks_by_name or {}).get(base)
+        if fork_versions:
+            for fver, fork_marker in sorted(fork_versions.items()):
+                for marker in edge_markers:
+                    root_edges.append(struct(
+                        pin_name = pin_name,
+                        specifier = "===" + fver,
+                        constraint = "",
+                        is_testonly = is_testonly,
+                        marker = combine_markers(marker, fork_marker),
+                    ))
+        else:
             for marker in edge_markers:
                 root_edges.append(struct(
                     pin_name = pin_name,
-                    specifier = specifier,
-                    constraint = constraint,
+                    specifier = spec,
+                    constraint = "",
                     is_testonly = is_testonly,
                     marker = marker,
                 ))
@@ -778,24 +688,20 @@ def resolve_lock_graph(
         strict_dependencies = strict_dependencies,
     )
 
-    pinned_keys = {}
-    final_root_markers = {}
+    pinned_rules = {}
     direct_testonly = {}
     expanded_testonly = {}
     non_testonly = {}
     for edge in expanded_edges:
-        base = edge.pin_name.split("[")[0]
-        constraint = edge.constraint
-        if edge.from_local and not constraint:
-            base_key = base_package_key(edge.pkg_key)
-            cname = graph.fork_constraints.get(base_key)
-            if cname and cname in resolution_marker_exprs:
-                constraint = cname
-        pinned_keys.setdefault(edge.pin_name, {})[constraint] = edge.pkg_key
-
-        record_root_marker(final_root_markers, edge.pin_name, edge.avail_marker)
-        if edge.from_local and edge.pin_name != base:
-            record_root_marker(final_root_markers, base, edge.avail_marker)
+        eff_marker = edge.marker
+        if edge.from_local:
+            fork_marker = graph.fork_markers.get(base_package_key(edge.pkg_key), "")
+            if fork_marker and fork_marker != eff_marker:
+                eff_marker = combine_markers(eff_marker, fork_marker)
+        rule = {"target": edge.pkg_key}
+        if eff_marker:
+            rule["marker"] = eff_marker
+        pinned_rules.setdefault(edge.pin_name, []).append(rule)
 
         record_edge_testonly(
             edge,
@@ -807,10 +713,8 @@ def resolve_lock_graph(
 
     return finalize_lock_graph(
         graph,
-        pinned_keys,
-        resolution_marker_exprs = resolution_marker_exprs,
+        pinned_rules,
         testonly_pins = direct_testonly.keys(),
         expanded_testonly_pins = expanded_testonly.keys(),
         non_testonly_pins = non_testonly.keys(),
-        root_dependency_markers = final_root_markers,
     )

@@ -179,7 +179,42 @@ def _variant_state_impl(ctx):
                 ),
             )
 
-    return [VariantStateInfo(sets = resolved, active_items = active_items)]
+    unusable_anywhere = {}
+    usable_somewhere = {}
+    for set_key, set_items in sorted(sets.items()):
+        if resolved[set_key]:
+            continue
+        usable = usable_by_set.get(set_key)
+        for item in set_items:
+            if usable == None or item in usable:
+                usable_somewhere[item] = True
+            else:
+                unusable_anywhere[item] = True
+
+    excluded = excluded_variant_items(sets.values(), active_items)
+    for item in unusable_anywhere:
+        if item not in active_items and item not in usable_somewhere:
+            excluded[item] = True
+
+    open_sets = {}
+    for set_key, set_items in sorted(sets.items()):
+        if resolved[set_key]:
+            continue
+        usable = usable_by_set.get(set_key)
+        remaining = [
+            item
+            for item in set_items
+            if item not in excluded and (usable == None or item in usable)
+        ]
+        if len(remaining) >= 2:
+            open_sets[set_key] = remaining
+
+    return [VariantStateInfo(
+        sets = resolved,
+        active_items = active_items,
+        excluded_items = excluded,
+        open_sets = open_sets,
+    )]
 
 variant_state = rule(
     implementation = _variant_state_impl,

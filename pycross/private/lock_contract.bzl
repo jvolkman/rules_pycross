@@ -124,24 +124,37 @@ def member_marker_match_label(eval_name):
     """Return repo-local `//_markers:<eval_name>_match`."""
     return "//{}:{}".format(MARKERS_PACKAGE, marker_match_target_name(eval_name))
 
-def member_constraint_label(state_repo, constraint, resolution_marker_exprs = None):
-    """Return the config_setting label for a pin constraint in a thin repo.
+def pin_resolver_name(sig_hash):
+    """Return the deduplicated `pycross_pin_resolver` target name `_pin_<hash>`."""
+    return "_pin_{}".format(sig_hash)
 
-    Resolution-marker constraints (and compound `{variant, marker}` constraints)
-    live in the member's local `//_markers` package; bare conflict variant
-    constraints live in `@<state_repo>`.
+def pin_slot_setting_name(resolver_name, slot_idx):
+    """Return the slot config_setting target name `<resolver>_<slot_idx>`."""
+    return "{}_{}".format(resolver_name, slot_idx)
 
-    Args:
-        state_repo: Apparent name of the workspace's `@<ws>__state` repo.
-        constraint: Constraint key from a pin dict.
-        resolution_marker_exprs: Optional member `resolution_marker_exprs` dict.
+def pin_no_variant_setting_name(resolver_name, set_idx):
+    """Return the no-variant config_setting target name `<resolver>_nv_<set_idx>`."""
+    return "{}_nv_{}".format(resolver_name, set_idx)
 
-    Returns:
-        Config setting label string.
-    """
-    if resolution_marker_exprs and constraint in resolution_marker_exprs:
-        return "//{}:{}".format(MARKERS_PACKAGE, constraint_setting_name(constraint))
-    return state_constraint_label(state_repo, constraint)
+def pin_mm_slot_eval_name(resolver_name, slot_idx):
+    """Return the modules_mapping slot projection target name `<resolver>_mm_<slot_idx>_eval`."""
+    return "{}_mm_{}_eval".format(resolver_name, slot_idx)
+
+def pin_mm_slot_setting_name(resolver_name, slot_idx):
+    """Return the modules_mapping slot config_setting target name `<resolver>_mm_<slot_idx>`."""
+    return "{}_mm_{}".format(resolver_name, slot_idx)
+
+def member_pin_slot_label(resolver_name, slot_idx):
+    """Return repo-local `//_markers:<resolver>_<slot_idx>`."""
+    return "//{}:{}".format(MARKERS_PACKAGE, pin_slot_setting_name(resolver_name, slot_idx))
+
+def member_pin_no_variant_label(resolver_name, set_idx):
+    """Return repo-local `//_markers:<resolver>_nv_<set_idx>`."""
+    return "//{}:{}".format(MARKERS_PACKAGE, pin_no_variant_setting_name(resolver_name, set_idx))
+
+def member_pin_mm_slot_label(resolver_name, slot_idx):
+    """Return repo-local `//_markers:<resolver>_mm_<slot_idx>`."""
+    return "//{}:{}".format(MARKERS_PACKAGE, pin_mm_slot_setting_name(resolver_name, slot_idx))
 
 # ---- Spoke repository target names & labels (`@<ws>__pkg_<name>`) ------------
 

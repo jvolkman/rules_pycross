@@ -11,10 +11,13 @@ load("//pycross/private:lock_resolver.bzl", "resolve", "resolve_workspace")
 load("//pycross/private:pdm_lock_model.bzl", "discover_pdm_all_members", "translate_pdm")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:pin_resolver.bzl", "resolve_pin_rules")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:translator_project.bzl", "read_project_dicts_for_testing")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:util.bzl", "resolution_marker_constraint_name")
+load("//pycross/private/thin_repo:selects.bzl", "compile_pin_plan")
 
 def _lock_model(
         projects = ["*"],
@@ -321,22 +324,18 @@ def _test_pdm_resolution_forks_impl(env, target):
     # Both versions should be present as separate packages
     env.expect.that_collection(result["packages"].keys()).contains_exactly(["greenlet@3.2.5", "greenlet@3.5.3"])
 
-    # Resolution marker expressions should be generated with version-free content-hashed keys
+    # Pinned specs should carry conditional marker rules that resolve per Python version
     m_325 = 'python_version < "3.10" and python_version >= "3.9"'
     m_353 = 'python_version >= "3.10"'
-    c_325 = resolution_marker_constraint_name(m_325)
-    c_353 = resolution_marker_constraint_name(m_353)
-    res_exprs = result.get("resolution_marker_exprs", {})
-    env.expect.that_bool(c_325 in res_exprs).equals(True)
-    env.expect.that_bool(c_353 in res_exprs).equals(True)
-
-    env.expect.that_str(res_exprs[c_325]).equals(m_325)
-    env.expect.that_str(res_exprs[c_353]).equals(m_353)
-
-    # Pinned specs should be conditional
-    pins = result["pins"]["greenlet"]
-    env.expect.that_str(pins[c_325]).equals("greenlet@3.2.5")
-    env.expect.that_str(pins[c_353]).equals("greenlet@3.5.3")
+    env.expect.that_dict(result["fork_markers"]).contains_exactly({
+        "greenlet@3.2.5": m_325,
+        "greenlet@3.5.3": m_353,
+    })
+    resolvers = {}
+    plan = compile_pin_plan(result["pins"]["greenlet"], {}, resolvers)
+    spec = resolvers[plan.resolver]
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, [], "", {"python_version": "3.9"}).value)]).equals("greenlet@3.2.5")
+    env.expect.that_str(plan.slots[int(resolve_pin_rules(spec.rules, [], "", {"python_version": "3.10"}).value)]).equals("greenlet@3.5.3")
 
 def _test_pdm_resolution_forks(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -364,10 +363,10 @@ def _test_pdm_root_dependency_markers_impl(env, target):
     ])
     result = translate_pdm(project, lock, _lock_model())
 
-    markers = result["root_dependency_markers"]
-    env.expect.that_collection(markers.keys()).contains("foo")
-    env.expect.that_collection(markers.keys()).contains_none_of(["bar"])
-    env.expect.that_str(markers["foo"][0]).equals("sys_platform == \"linux\"")
+    env.expect.that_collection(result["pins"]["foo"]).contains_exactly([
+        {"marker": 'sys_platform == "linux"', "target": "foo@1.0"},
+    ])
+    env.expect.that_str(result["pins"]["bar"]).equals("bar@2.0")
 
 def _test_pdm_root_dependency_markers(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -750,7 +749,6 @@ def _test_pdm_workspace_cache_matches_standalone_impl(env, target):
             "remote_files": standalone_res.remote_files,
             "cycle_groups": standalone_res.cycle_groups,
             "variants": standalone_res.variants,
-            "resolution_marker_exprs": standalone_res.resolution_marker_exprs,
             "testonly_pins": standalone_res.testonly_pins,
         }
         env.expect.that_str(json.encode(hoisted_resolved[repo_name])).equals(json.encode(expected_dict))
@@ -865,8 +863,13 @@ def _test_pdm_unforked_marker_not_tied_to_other_fork_impl(env, target):
         },
     ])
     result = translate_pdm(project, lock, _lock_model())
-    env.expect.that_bool(type(result["pins"]["forked"]) == "dict").equals(True)
-    env.expect.that_str(result["pins"]["exceptiongroup"]).equals("exceptiongroup@1.2.0")
+    env.expect.that_collection(result["pins"]["forked"]).contains_exactly([
+        {"marker": 'python_version < "3.11"', "target": "forked@1.0.0"},
+        {"marker": 'python_version >= "3.11"', "target": "forked@2.0.0"},
+    ])
+    env.expect.that_collection(result["pins"]["exceptiongroup"]).contains_exactly([
+        {"marker": 'python_version < "3.11"', "target": "exceptiongroup@1.2.0"},
+    ])
 
 def _test_pdm_unforked_marker_not_tied_to_other_fork(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1106,12 +1109,10 @@ def _test_pdm_forked_package_with_extras_impl(env, target):
     )
 
     raw = translate_pdm(_minimal_project(deps = ["foo[all]"]), lock, _lock_model())
-    lt311 = resolution_marker_constraint_name('python_version < "3.11"')
-    ge311 = resolution_marker_constraint_name('python_version >= "3.11"')
-    env.expect.that_dict(raw["pins"]["foo[all]"]).contains_exactly({
-        lt311: "foo[all]@1.0",
-        ge311: "foo[all]@2.0",
-    })
+    env.expect.that_collection(raw["pins"]["foo[all]"]).contains_exactly([
+        {"marker": 'python_version < "3.11"', "target": "foo[all]@1.0"},
+        {"marker": 'python_version >= "3.11"', "target": "foo[all]@2.0"},
+    ])
     env.expect.that_dict({d["name"] + "@" + d["version"]: d["marker"] for d in raw["packages"]["foo[all]@1.0"]["dependencies"]}).contains_exactly({
         "foo@1.0": "",
         "foo[bar]@1.0": "",
@@ -1194,7 +1195,7 @@ def _test_pdm_local_editable_with_extras_impl(env, target):
 
     opt_res = translate_pdm(_minimal_project(deps = ["local-lib[opt]"]), lock, _lock_model())
     env.expect.that_collection(opt_res["pins"].keys()).contains_exactly(["base-dep", "opt-dep", "third[bar]"])
-    env.expect.that_bool("opt-dep" not in opt_res.get("root_dependency_markers", {})).equals(True)
+    env.expect.that_str(opt_res["pins"]["opt-dep"]).equals("opt-dep@1.0")
 
 def _test_pdm_local_editable_with_extras(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

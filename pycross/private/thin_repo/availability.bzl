@@ -1,18 +1,16 @@
-"""Availability conditions and `:maybe` / `__maybe` alias generation."""
+"""Wheel availability checks and `:maybe` / `__maybe` alias generation."""
 
-load("//pycross/private:build_text.bzl", "alias", "config_setting_group", "select_expr")
+load("//pycross/private:build_text.bzl", "alias", "select_expr")
 load(
     "//pycross/private:lock_contract.bzl",
     "is_extras_proxy",
-    "member_constraint_label",
-    "member_marker_match_label",
+    "member_pin_no_variant_label",
+    "member_pin_slot_label",
     "slot_key_id",
     "spoke_slot_label",
-    "state_repo_name",
 )
-load("//pycross/private:util.bzl", "base_package_key", "is_wheel_platform_specific", "marker_evaluator_name")
+load("//pycross/private:util.bzl", "base_package_key")
 load(":common.bzl", "NO_VARIANT_PREFIX")
-load(":selects.bzl", "unselected_branch")
 
 def _maybe_select_alias(name, avail_cond, target):
     """Emit an `alias` selecting `target` when `avail_cond` matches, else `//:_empty_library`."""
@@ -22,213 +20,101 @@ def _maybe_select_alias(name, avail_cond, target):
         actual_is_expr = True,
     )
 
-def markers_condition(lines, group_name, markers, used = None):
-    """Return a config_setting label matching when any marker in `markers` holds, or None.
+def wheel_availability_label(slot_key, packages, workspace_name):
+    """Return the spoke `_wheel_available` config_setting label for a slot key.
 
     Args:
-        lines: Output list of BUILD lines for a helper `match_any` group when needed.
-        group_name: Target name for the `config_setting_group` when >1 unique markers exist.
-        markers: Iterable of PEP 508 marker strings, or None.
-        used: Optional dict where `"selects"` is set to True when `selects.config_setting_group` is emitted.
+        slot_key: Version-free slot key (for a base package or extra).
+        packages: Slimmed member packages dict, or None.
+        workspace_name: Workspace name used to build the spoke repo label.
 
     Returns:
-        Config setting label string, or None when `markers` is empty.
-    """
-    unique_evals = []
-    seen_evals = {}
-    for m in markers or []:
-        ev = marker_evaluator_name(m, "")
-        if ev not in seen_evals:
-            seen_evals[ev] = True
-            unique_evals.append(ev)
-    if not unique_evals:
-        return None
-    if len(unique_evals) == 1:
-        return member_marker_match_label(unique_evals[0])
-    lines.extend(config_setting_group(
-        group_name,
-        "match_any",
-        [member_marker_match_label(ev) for ev in unique_evals],
-    ))
-    if used != None:
-        used["selects"] = True
-    return ":{}".format(group_name)
-
-def availability_condition(lines, helper_prefix, slot_key, packages, workspace_name, used = None):
-    """Return a config_setting label for a package's availability in this thin repo.
-
-    Composes this member's local `availability_markers` (via `//_markers:<eval>_match`)
-    with `@<ws>__pkg_<name>//:_wheel_available[_<slot>]` when wheel selection is
-    platform-specific.
-
-    Args:
-        lines: Output list of BUILD lines for helper `config_setting_group` targets.
-        helper_prefix: Target name prefix for generated helper groups.
-        slot_key: Version-free slot key (`foo`, `foo@s0`, `foo[extra]@s1`).
-        packages: Slimmed member packages dict keyed by slot key, or None.
-        workspace_name: Workspace name.
-        used: Optional dict where `"selects"` is set to True when `selects.config_setting_group` is emitted.
-
-    Returns:
-        Config setting label string that matches when `slot_key` is available.
+        Label string pointing to the spoke's `_wheel_available` config_setting.
     """
     if packages == None:
         return spoke_slot_label(workspace_name, slot_key, "wheel_available")
-
     pkg = packages.get(slot_key, {})
-    extras_proxy = is_extras_proxy(slot_key, pkg)
-    base_slot_key = base_package_key(slot_key) if extras_proxy else None
-    base_pkg = packages.get(base_slot_key, {}) if base_slot_key else {}
-
-    all_conditions = []
-    seen = {}
-
-    def _add_cond(cond):
-        if cond not in seen:
-            seen[cond] = True
-            all_conditions.append(cond)
-
-    wheel_pkg = base_pkg if extras_proxy else pkg
-    wheel_slot_key = base_slot_key if extras_proxy else slot_key
-    if is_wheel_platform_specific(wheel_pkg):
-        _add_cond(spoke_slot_label(workspace_name, wheel_slot_key, "wheel_available"))
-
-    key_san = slot_key_id(slot_key)
-    marker_groups = []
-    if extras_proxy and base_pkg.get("availability_markers"):
-        marker_groups.append(("base", base_pkg["availability_markers"]))
-    if pkg.get("availability_markers"):
-        marker_groups.append(("own", pkg["availability_markers"]))
-
-    for tag, markers in marker_groups:
-        cond = markers_condition(
-            lines,
-            "{}_markers_{}_{}".format(helper_prefix, tag, key_san),
-            markers,
-            used = used,
-        )
-        if cond:
-            _add_cond(cond)
-
-    if not all_conditions:
-        return spoke_slot_label(workspace_name, slot_key, "wheel_available")
-    if len(all_conditions) == 1:
-        return all_conditions[0]
-
-    combined_name = "{}_avail_{}".format(helper_prefix, key_san)
-    lines.extend(config_setting_group(combined_name, "match_all", all_conditions))
-    if used != None:
-        used["selects"] = True
-    return ":{}".format(combined_name)
+    wheel_slot_key = base_package_key(slot_key) if is_extras_proxy(slot_key, pkg) else slot_key
+    return spoke_slot_label(workspace_name, wheel_slot_key, "wheel_available")
 
 def emit_maybe_alias(
         lines,
         maybe_name,
         pkg_target,
-        target_dict,
+        plan,
         available_keys,
         workspace_name,
-        state_repo = None,
-        no_variant_fallbacks = None,
         helper_prefix = "_maybe",
-        packages = None,
-        used = None,
-        resolution_marker_exprs = None):
-    """Emit a `:maybe` or `:[extra]_maybe` alias supporting both single-branch and multi-branch pins.
+        packages = None):
+    """Emit a `:maybe` or `:[extra]_maybe` alias for a compiled pin plan.
 
     Args:
-        lines: Output list of BUILD lines.
-        maybe_name: Name of the emitted maybe alias target.
+        lines: Mutable list of BUILD file lines to append to.
+        maybe_name: Name of the alias target to emit.
         pkg_target: Target label selected when the package is available.
-        target_dict: Constraint -> slot key mapping for the pin.
-        available_keys: List of slot keys that need availability gating.
-        workspace_name: Workspace name.
-        state_repo: Optional apparent name of `@<ws>__state` (defaults to `state_repo_name(workspace_name)`).
-        no_variant_fallbacks: Result of variant_fallbacks, or None.
-        helper_prefix: Prefix for intermediate helper targets.
-        packages: Slimmed member packages dict, or None.
-        used: Optional dict tracking emitted helper loads (`"selects"`).
-        resolution_marker_exprs: Optional member `resolution_marker_exprs` dict.
-
-    Returns:
-        Dict of `{group_name: set_suffixes}` for any `_unselected_all_*` groups referenced.
+        plan: Compiled `pin_plan` struct, or None.
+        available_keys: Sequence of slot keys that require wheel availability checks.
+        workspace_name: Workspace name used to reference spoke repos.
+        helper_prefix: Prefix for per-slot availability helper aliases.
+        packages: Optional slimmed member packages dict.
     """
-    state_repo = state_repo or state_repo_name(workspace_name)
+    if plan == None:
+        return
     available_set = {k: True for k in (available_keys or [])}
-    if not target_dict or (not available_set and "" in target_dict):
-        return {}
 
-    if len(target_dict) == 1 and "" in target_dict:
-        only_key = target_dict[""]
-        if only_key not in available_set:
-            fail("Single-branch target '{}' not found in available_keys {}".format(only_key, available_keys))
-        avail_cond = availability_condition(lines, helper_prefix, only_key, packages, workspace_name, used = used)
+    if plan.unconditional != None:
+        if plan.unconditional not in available_set:
+            return
+        avail_cond = wheel_availability_label(plan.unconditional, packages, workspace_name)
         lines.extend(_maybe_select_alias(maybe_name, avail_cond, pkg_target))
-        return {}
+        return
+
+    if plan.fallback and not available_set:
+        return
 
     emitted_helpers = {}
-    branch_targets = {}
-    for constraint, slot_key in target_dict.items():
-        if slot_key not in available_set:
-            branch_targets[constraint] = pkg_target
-            continue
-        helper_name = "{}_{}".format(
-            helper_prefix,
-            slot_key_id(slot_key),
-        )
-        if slot_key not in emitted_helpers:
-            emitted_helpers[slot_key] = helper_name
-            avail_cond = availability_condition(lines, helper_prefix, slot_key, packages, workspace_name, used = used)
-            lines.extend(_maybe_select_alias(helper_name, avail_cond, pkg_target))
-        branch_targets[constraint] = ":{}".format(emitted_helpers[slot_key])
-
     branches = []
-    for constraint, branch_target in branch_targets.items():
-        if constraint == "":
-            branches.append(("//conditions:default", branch_target))
+    for idx, slot_key in enumerate(plan.slots):
+        if slot_key not in available_set:
+            branch_target = pkg_target
         else:
-            branches.append((member_constraint_label(state_repo, constraint, resolution_marker_exprs), branch_target))
+            if slot_key not in emitted_helpers:
+                helper_name = "{}_{}".format(helper_prefix, slot_key_id(slot_key))
+                emitted_helpers[slot_key] = helper_name
+                avail_cond = wheel_availability_label(slot_key, packages, workspace_name)
+                lines.extend(_maybe_select_alias(helper_name, avail_cond, pkg_target))
+            branch_target = ":{}".format(emitted_helpers[slot_key])
+        branches.append((member_pin_slot_label(plan.resolver, idx), branch_target))
 
-    default_target = None
-    unselected_groups = {}
-    if "" not in branch_targets:
-        unselected = unselected_branch(branch_targets.keys(), no_variant_fallbacks, state_repo)
-        if unselected:
-            branches.append((unselected.condition, NO_VARIANT_PREFIX + unselected.error_set))
-            unselected_groups.update(unselected.unselected_groups)
-        default_target = "//:_empty_library"
+    if not plan.fallback:
+        for set_idx, set_suffix in enumerate(plan.touched_sets):
+            branches.append((
+                member_pin_no_variant_label(plan.resolver, set_idx),
+                NO_VARIANT_PREFIX + set_suffix,
+            ))
 
     lines.extend(alias(
         maybe_name,
-        select_expr(branches, default = default_target, indent = 1),
+        select_expr(branches, default = "//:_empty_library", indent = 1),
         actual_is_expr = True,
     ))
-    return unselected_groups
 
 def render_maybe_build(maybe_mapping_targets, packages, workspace_name):
-    """Render `__maybe/BUILD.bazel` with platform-specific aliases reusing `//:_empty_library`.
+    """Render `__maybe/BUILD.bazel` with wheel-availability aliases.
 
     Args:
-        maybe_mapping_targets: Dict mapping maybe target name -> `(slot_key, spoke_raw_label)`.
+        maybe_mapping_targets: Dict mapping alias name to `(slot_key, spoke_label)`.
         packages: Slimmed member packages dict.
-        workspace_name: Workspace name.
+        workspace_name: Workspace name used to reference spoke repos.
 
     Returns:
-        Generated `__maybe/BUILD.bazel` file content.
+        Generated `__maybe/BUILD.bazel` content as a string.
     """
-    maybe_body_lines = []
-    used = {}
-    for maybe_name, (slot_key, spoke_label) in sorted(maybe_mapping_targets.items()):
-        avail_cond = availability_condition(maybe_body_lines, "_maybe", slot_key, packages, workspace_name, used = used)
-        maybe_body_lines.extend(_maybe_select_alias(maybe_name, avail_cond, spoke_label))
-    maybe_header_lines = []
-    if used.get("selects"):
-        maybe_header_lines.extend([
-            'load("@bazel_skylib//lib:selects.bzl", "selects")',
-            "",
-        ])
-    maybe_header_lines.extend([
+    lines = [
         'package(default_visibility = ["//visibility:public"])',
         "",
-    ])
-    return "\n".join(maybe_header_lines + maybe_body_lines)
+    ]
+    for maybe_name, (slot_key, spoke_label) in sorted(maybe_mapping_targets.items()):
+        avail_cond = wheel_availability_label(slot_key, packages, workspace_name)
+        lines.extend(_maybe_select_alias(maybe_name, avail_cond, spoke_label))
+    return "\n".join(lines)

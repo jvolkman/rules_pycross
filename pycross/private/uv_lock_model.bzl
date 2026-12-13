@@ -35,8 +35,6 @@ load(
     "canonicalize_group_key",
     "format_package_key",
     "hex_hash8",
-    "record_resolution_marker",
-    "resolution_marker_constraint_name",
     "url_decode_filename",
     "url_filename",
 )
@@ -240,19 +238,27 @@ def _uv_package_build_mode(package_name, build_modes):
 def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_identities, build_modes = None):
     """Parse `uv.lock` `[[package]]` entries and scan `resolution-markers` forks in one pass."""
     packages = []
+    all_versions = {}  # {canonical_name: {(version, tag): True}}
+    unmarked_versions = {}  # {canonical_name: {(version, tag): True}}
     fork_versions = {}  # {canonical_name: {(version, tag): [marker_expr, ...]}}
 
     for lock_pkg, (package_name, canon_source) in zip(packages_list, pkg_identities):
         package_version = _lock_pkg_version(lock_pkg)
         source = lock_pkg.get("source", {})
+        is_local = _is_local_source(source)
         source_tag = source_tags.get((package_name, package_version, canon_source), "")
 
-        res_markers = [
-            rewrite_conflict_markers(m, token_replacements)
-            for m in lock_pkg.get("resolution-markers", [])
-        ]
-        if res_markers:
-            fork_versions.setdefault(package_name, {}).setdefault((package_version, source_tag), []).extend(res_markers)
+        if not is_local:
+            ver_key = (package_version, source_tag)
+            all_versions.setdefault(package_name, {})[ver_key] = True
+            res_markers = [
+                rewrite_conflict_markers(m, token_replacements)
+                for m in lock_pkg.get("resolution-markers", [])
+            ]
+            if res_markers:
+                fork_versions.setdefault(package_name, {}).setdefault(ver_key, []).extend(res_markers)
+            else:
+                unmarked_versions.setdefault(package_name, {})[ver_key] = True
 
         deps = []
         for dep in lock_pkg.get("dependencies", []):
@@ -289,8 +295,6 @@ def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_ide
                     commit,
                     full_url = "git+" + git_url,
                 ))
-
-        is_local = _is_local_source(source)
 
         base_pkg = {
             "name": package_name,
@@ -336,20 +340,18 @@ def _parse_lock_packages(packages_list, token_replacements, source_tags, pkg_ide
                 extra_pkg["source_dir"] = source_dir
             packages.append(extra_pkg)
 
-    resolution_marker_exprs = {}
-    fork_constraints = {}
-    fork_constraints_by_key = {}
+    fork_markers = {}
     for fname, versions in fork_versions.items():
-        if len(versions) <= 1:
+        if len(all_versions.get(fname, {})) <= 1:
             continue
+        unmarked = unmarked_versions.get(fname, {})
         for (fversion, ftag), markers in versions.items():
+            if (fversion, ftag) in unmarked:
+                continue
             combined = markers[0] if len(markers) == 1 else " or ".join(["({})".format(m) for m in markers])
-            cname = resolution_marker_constraint_name(combined)
-            fork_constraints.setdefault(fname, {})[(fversion, ftag)] = cname
-            fork_constraints_by_key[format_package_key(fname, fversion, tag = ftag)] = cname
-            record_resolution_marker(resolution_marker_exprs, cname, combined)
+            fork_markers[format_package_key(fname, fversion, tag = ftag)] = combined
 
-    return packages, fork_constraints, fork_constraints_by_key, resolution_marker_exprs
+    return packages, fork_markers
 
 def _build_uv_workspace_base(lock_dict, root_project_dict = None):
     """Parse workspace-invariant UV lock structures and build the lock graph once."""
@@ -365,7 +367,7 @@ def _build_uv_workspace_base(lock_dict, root_project_dict = None):
     build_modes = _parse_uv_build_modes(root_project_dict or {})
     base_conflicts = parse_uv_conflicts_base(uv_conflicts)
     source_tags, pkg_identities = _compute_source_tags(packages_list)
-    packages, fork_constraints, fork_constraints_by_key, base_resolution_marker_exprs = _parse_lock_packages(
+    packages, fork_markers = _parse_lock_packages(
         packages_list,
         base_conflicts.token_replacements,
         source_tags,
@@ -374,8 +376,7 @@ def _build_uv_workspace_base(lock_dict, root_project_dict = None):
     )
     graph = build_lock_graph(
         packages,
-        resolution_marker_exprs = base_resolution_marker_exprs,
-        fork_constraints = fork_constraints_by_key,
+        fork_markers = fork_markers,
         strict_dependencies = True,
     )
 
@@ -403,8 +404,7 @@ def _build_uv_workspace_base(lock_dict, root_project_dict = None):
 
     return struct(
         base_conflicts = base_conflicts,
-        fork_constraints = fork_constraints,
-        resolution_marker_exprs = base_resolution_marker_exprs,
+        fork_markers = fork_markers,
         graph = graph,
         base_workspace_members = base_workspace_members,
         packages_by_canon_name = packages_by_canon_name,
@@ -479,9 +479,6 @@ def translate_uv(project_dict, lock_dict, lock_model, workspace_cache = None, ro
         projects_list,
     )
     conflicts = instantiate_uv_conflicts(base.base_conflicts, target_projects)
-
-    # Copy per member because resolve_uv_pins adds edge constraints in place.
-    resolution_marker_exprs = dict(base.resolution_marker_exprs)
 
     # In a repo spanning several projects, a requested extra/group applies to the
     # projects that declare it (like `uv --all-packages --group test`); it only
@@ -592,8 +589,7 @@ def translate_uv(project_dict, lock_dict, lock_model, workspace_cache = None, ro
         expanded_edges,
         conflicts = conflicts,
         repo_pins = repo_pins,
-        fork_constraints = base.fork_constraints,
-        resolution_marker_exprs = resolution_marker_exprs,
+        fork_markers = base.fork_markers,
         parse_cache = marker_parse_cache,
         tokens_cache = tokens_cache,
         fold_cache = fold_cache,
@@ -601,13 +597,11 @@ def translate_uv(project_dict, lock_dict, lock_model, workspace_cache = None, ro
 
     return finalize_lock_graph(
         base.graph,
-        resolved_pins.pinned_keys,
+        resolved_pins.pinned_rules,
         variants = conflicts.variant_sets,
-        resolution_marker_exprs = resolution_marker_exprs,
         testonly_pins = resolved_pins.testonly_pins,
         expanded_testonly_pins = resolved_pins.expanded_testonly_pins,
         non_testonly_pins = resolved_pins.non_testonly_pins,
-        root_dependency_markers = resolved_pins.root_dependency_markers,
     )
 
 def discover_uv_all_members(mctx, lock_file_label, toml_cache = None):
