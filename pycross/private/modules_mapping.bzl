@@ -61,13 +61,19 @@ def _get_module_name(tlp):
 
 def _build_modules_mapping(pkg_infos):
     mapping = {}
-    for pkg_info in pkg_infos:
+
+    # Sort by normalized package name and use first-wins so shared module names
+    # (e.g. sibling wheels both shipping a namespace __init__.py) resolve
+    # deterministically regardless of deps/select ordering, preferring the shorter
+    # canonical base name (e.g. "foo" over "foo_runtime").
+    for pkg_info in sorted(pkg_infos, key = lambda p: underscore_name(p.package_name)):
         pkg_name = underscore_name(pkg_info.package_name)
         for tlp in pkg_info.site_paths:
             module_name = _get_module_name(tlp)
             if not module_name:
                 continue
-            mapping[module_name] = pkg_name
+            if module_name not in mapping:
+                mapping[module_name] = pkg_name
 
     simplified = {}
     for module_name, pkg_name in mapping.items():
