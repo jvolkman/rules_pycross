@@ -21,11 +21,15 @@ class TestHybridNamespace(unittest.TestCase):
         self.assertEqual(helpers.HELPER, "ok")
         self.assertEqual(ext.PLUGIN_VALUE, 2)
 
-        # Static non-Python asset subdirectories stay linked as a single directory symlink.
+        # Regular subpackages stay linked as a single directory symlink, while
+        # __init__-less asset subdirectories split so sibling wheels can contribute
+        # files into the same directory without colliding under venvs_site_packages=yes.
         pkg_dir = Path(hybrid_ns.__file__).parent
+        core_dir = pkg_dir / "core"
+        self.assertTrue(os.path.islink(core_dir), f"expected {core_dir} to be a directory symlink")
         ui_dir = pkg_dir / "ui"
-        self.assertTrue(os.path.islink(ui_dir), f"expected {ui_dir} to be a directory symlink")
         self.assertEqual((ui_dir / "index.html").read_text(encoding="utf-8"), "<html>ui</html>\n")
+        self.assertEqual((ui_dir / "plugin.js").read_text(encoding="utf-8"), "console.log('plugin');\n")
 
     def test_no_per_wheel_site_packages_on_sys_path(self):
         venv_site_packages = {os.path.realpath(p) for p in site.getsitepackages()}

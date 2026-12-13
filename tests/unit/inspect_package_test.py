@@ -672,7 +672,7 @@ class InspectPackageTest(unittest.TestCase):
                 self.assertEqual(_resolve_top_level_paths(set(files), {"pkg"}, files.get), expected)
 
     def test_wheel_hybrid_namespace_package(self):
-        """Code-bearing extend_path packages (e.g. airflow) split top-level while keeping __init__.py and asset dirs."""
+        """Code-bearing extend_path packages split __init__-less subdirs so sibling wheels can share them."""
         hybrid_init = "__path__ = __import__('pkgutil').extend_path(__path__, __name__)\n__version__ = '3.4.0'\n"
         wheel_files = {
             "myfw/__init__.py": hybrid_init,
@@ -703,11 +703,31 @@ class InspectPackageTest(unittest.TestCase):
             "myfw/native/ext.so",
             "myfw/providers/builtin",
             "myfw/subns/__init__.py",
-            "myfw/subns/assets",
+            "myfw/subns/assets/logo.svg",
             "myfw/subns/child",
-            "myfw/ui",
+            "myfw/ui/assets/app.js",
+            "myfw/ui/index.html",
         ]
         self.assertEqual(inspect_wheel(wheel_path)["site_paths"], expected)
+
+        # A sibling wheel installing into the same __init__-less data subdir (e.g. shared
+        # assets or companion native libs under myfw/ui/) must not collide with a whole-dir entry.
+        sibling_path = self.create_zip(
+            "myfw_ui_plugin-1.0.0-py3-none-any.whl",
+            {
+                "myfw/ui/plugin.js": "console.log(2);",
+                "myfw/ui/lib/libui.so.1": b"",
+                "myfw_ui_plugin-1.0.0.dist-info/METADATA": "Name: myfw-ui-plugin\nVersion: 1.0.0\n",
+            },
+        )
+        sibling_paths = inspect_wheel(sibling_path)["site_paths"]
+        self.assertEqual(sibling_paths, ["myfw/ui/lib/libui.so.1", "myfw/ui/plugin.js"])
+        for a in expected:
+            for b in sibling_paths:
+                self.assertFalse(
+                    a == b or a.startswith(b + "/") or b.startswith(a + "/"),
+                    f"overlapping site_paths between hybrid core and sibling: {a!r} vs {b!r}",
+                )
 
         # Install-time validation (find_installed_site_paths) must agree with inspect_wheel.
         lib_dir = self.temp_path / "hybrid_site_packages"
