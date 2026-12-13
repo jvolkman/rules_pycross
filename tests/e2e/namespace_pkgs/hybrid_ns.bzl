@@ -6,7 +6,7 @@ load("@rules_pycross//pycross/private:wheel_file.bzl", "pycross_wheel_file")
 _CORE_FILENAME = "hybrid_core-1.0.0-py3-none-any.whl"
 _CORE_SHA256 = "bcbd9bebd50559b262b934a0a2740976085895598b82495993ebca3d76a91bdc"
 _PLUGIN_FILENAME = "hybrid_plugin-1.0.0-py3-none-any.whl"
-_PLUGIN_SHA256 = "2fa9c87aa8154e6c9647b27797620566cca53ea271218ae1ff7a6ce66ee1940b"
+_PLUGIN_SHA256 = "cea13b422553e140ce794e2ceec83ddc0b771922070dc5d55120b09388596784"
 
 def _hybrid_ns_ext_impl(mctx):
     root = str(mctx.path(Label("//:MODULE.bazel")).dirname)

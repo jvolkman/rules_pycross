@@ -295,34 +295,28 @@ def _resolve_top_level_paths(
 
     # dir -> (file names, subdirectory names) directly inside it.
     children: dict[str, tuple[set[str], set[str]]] = {}
-    # Directories that contain a shared library or a Python module at any depth.
+    # Directories that contain a shared library at any depth.
     library_dirs: set[str] = set()
-    python_dirs: set[str] = set()
     for f in all_files:
         parent, _, name = f.rpartition("/")
         if not parent:
             continue
         children.setdefault(parent, (set(), set()))[0].add(name)
         is_library = _is_shared_library(name)
-        is_python = bool(_extract_module_name(name))
         while parent:
             if is_library:
                 library_dirs.add(parent)
-            if is_python:
-                python_dirs.add(parent)
             grandparent, _, dir_name = parent.rpartition("/")
             if grandparent:
                 children.setdefault(grandparent, (set(), set()))[1].add(dir_name)
             parent = grandparent
 
-    def namespace_kind(dir_path: str, parent_is_hybrid: bool) -> str:
+    def namespace_kind(dir_path: str) -> str:
         init = f"{dir_path}/__init__.py"
         if init not in init_files:
-            # Under a code-bearing hybrid namespace (e.g. airflow/), only treat
-            # __init__-less subdirectories that contain Python modules as PEP 420
-            # sub-namespaces; static asset trees like airflow/ui/ stay linked whole.
-            if parent_is_hybrid and dir_path not in python_dirs:
-                return "regular"
+            # Any __init__-less subdirectory under a namespace (including a code-bearing
+            # hybrid namespace) may be shared with sibling wheels (e.g. data or plugin
+            # trees alongside a companion native-library wheel), so treat it as implicit.
             return "implicit"
         if dir_path in _WELL_KNOWN_NAMESPACE_PACKAGES:
             return "stub"
@@ -333,12 +327,11 @@ def _resolve_top_level_paths(
         dir_path: str,
         in_namespace: bool,
         split_libraries: bool,
-        parent_is_hybrid: bool = False,
     ) -> list[str]:
         # Namespaces are only detected directly below other namespaces: other distributions can't
         # install into a regular package's subdirectories. Directories holding shared libraries
         # are split below a namespace (split_libraries), never at the top level.
-        ns_kind = namespace_kind(dir_path, parent_is_hybrid) if in_namespace else "regular"
+        ns_kind = namespace_kind(dir_path) if in_namespace else "regular"
         is_ns = ns_kind != "regular"
         split = split_libraries and dir_path in library_dirs
         if not is_ns and not split:
@@ -359,7 +352,6 @@ def _resolve_top_level_paths(
                     f"{dir_path}/{name}",
                     in_namespace=is_ns,
                     split_libraries=True,
-                    parent_is_hybrid=(ns_kind == "hybrid"),
                 )
             )
         # A pure namespace dir with no concrete sub-packages or files resolves to nothing.
