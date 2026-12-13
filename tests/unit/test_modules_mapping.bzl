@@ -140,6 +140,37 @@ def _test_build_modules_mapping_preserves_distinct_packages_in_namespace(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_build_modules_mapping_preserves_distinct_packages_in_namespace_impl)
 
+# buildifier: disable=unused-variable
+def _test_build_modules_mapping_duplicate_module_is_order_independent_impl(env, target):
+    pkg_base = struct(
+        package_name = "myns",
+        site_paths = [
+            "myns/__init__.py",
+            "myns/core.py",
+        ],
+    )
+    pkg_runtime = struct(
+        package_name = "myns-runtime",
+        site_paths = [
+            "myns/__init__.py",
+            "myns/runtime_helper.py",
+        ],
+    )
+    expected = {
+        "myns": "myns",
+        "myns.runtime_helper": "myns_runtime",
+    }
+    env.expect.that_dict(build_modules_mapping_for_testing([pkg_base, pkg_runtime])).contains_exactly(expected)
+    env.expect.that_dict(build_modules_mapping_for_testing([pkg_runtime, pkg_base])).contains_exactly(expected)
+
+def _test_build_modules_mapping_duplicate_module_is_order_independent(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_build_modules_mapping_duplicate_module_is_order_independent_impl,
+    )
+
 def modules_mapping_test_suite(name):
     test_suite(
         name = name,
@@ -148,5 +179,6 @@ def modules_mapping_test_suite(name):
             _test_get_module_name_rejects_non_modules,
             _test_build_modules_mapping_collapses_split_packages,
             _test_build_modules_mapping_preserves_distinct_packages_in_namespace,
+            _test_build_modules_mapping_duplicate_module_is_order_independent,
         ],
     )
