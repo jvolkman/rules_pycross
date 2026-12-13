@@ -1251,7 +1251,7 @@ def _test_pylock_marked_root_unmarked_fork_fallback_impl(env, target):
         {"sys_platform": "win32", "python_version": "3.9", "extra": ""},
         fallback_rules = spec.fallback_rules,
     )
-    env.expect.that_str(win_res.value).equals("_unavailable")
+    env.expect.that_str(win_res.value).equals("_omitted")
 
 def _test_pylock_marked_root_unmarked_fork_fallback(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])

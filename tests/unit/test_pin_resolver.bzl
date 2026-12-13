@@ -15,7 +15,7 @@ load("//pycross/private:providers.bzl", "PinResolutionInfo", "VariantStateInfo")
 load("//pycross/private:variant_resolver.bzl", "variant_state")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:variant_util.bzl", "has_variant_token", "merge_variant_state")
+load("//pycross/private:variant_util.bzl", "has_variant_token", "marker_has_env_predicates", "merge_variant_state")
 
 _ProbeInfo = provider(
     doc = "Test probe provider capturing resolved slot and mm_slot states.",
@@ -78,15 +78,32 @@ def _test_resolve_pin_rules_precedence_and_shapes_impl(env, target):
     rules_shared = [["a", "", "0"], ["", "", "0"]]
     env.expect.that_str(resolve_pin_rules(rules_shared, [s_ab], "", {"extra": ""}, open_ab).value).equals("0")
 
-    # 3. Asymmetric per-variant markers (e.g. cpu unconditional vs vllm linux-only).
+    # 3. Asymmetric per-variant markers (e.g. cpu unconditional vs vllm linux-only):
+    #    env-marker failure under active variant returns _omitted, while variant exclusion returns _unavailable.
     rules_peft = [
         ["cpu", "", "0"],
         ["vllm", "sys_platform == 'linux'", "1"],
     ]
     s_cv = "cpu_vllm"
+    cpu_state = _vstate(sets = {s_cv: "cpu"}, active_items = {"cpu": True}, excluded_items = {"vllm": True})
     vllm_state = _vstate(sets = {s_cv: "vllm"}, active_items = {"vllm": True}, excluded_items = {"cpu": True})
     env.expect.that_str(resolve_pin_rules(rules_peft, [s_cv], "", {"sys_platform": "linux", "extra": ["", "__variant_vllm"]}, vllm_state).value).equals("1")
-    env.expect.that_str(resolve_pin_rules(rules_peft, [s_cv], "", {"sys_platform": "darwin", "extra": ["", "__variant_vllm"]}, vllm_state).value).equals("_unavailable")
+    res_peft_darwin = resolve_pin_rules(rules_peft, [s_cv], "", {"sys_platform": "darwin", "extra": ["", "__variant_vllm"]}, vllm_state)
+    env.expect.that_str(res_peft_darwin.value).equals("_omitted")
+    env.expect.that_dict(res_peft_darwin.mm_slots).contains_exactly({})
+    env.expect.that_str(resolve_pin_rules([["vllm", "sys_platform == 'linux'", "0"]], [s_cv], "", {"sys_platform": "darwin", "extra": ["", "__variant_cpu"]}, cpu_state).value).equals("_unavailable")
+
+    # Plain rules combining variant tokens with env markers distinguish variant exclusion from env omission.
+    rules_vp_pos = [["", "extra == '__variant_a' and sys_platform == 'linux'", "0"]]
+    rules_vp_neg = [["", "extra != '__variant_a' and sys_platform == 'linux'", "0"]]
+    env.expect.that_str(resolve_pin_rules(rules_vp_pos, [s_ab], "", {"sys_platform": "darwin", "extra": ["", "__variant_b"]}, b_state).value).equals("_unavailable")
+    env.expect.that_str(resolve_pin_rules(rules_vp_pos, [s_ab], "", {"sys_platform": "darwin", "extra": ["", "__variant_a"]}, a_state).value).equals("_omitted")
+    env.expect.that_str(resolve_pin_rules(rules_vp_neg, [s_ab], "", {"sys_platform": "darwin", "extra": ["", "__variant_b"]}, b_state).value).equals("_omitted")
+
+    env.expect.that_bool(marker_has_env_predicates("")).equals(False)
+    env.expect.that_bool(marker_has_env_predicates("extra != '__variant_a'")).equals(False)
+    env.expect.that_bool(marker_has_env_predicates("sys_platform == 'linux'")).equals(True)
+    env.expect.that_bool(marker_has_env_predicates("extra != '__variant_a' and sys_platform == 'linux'")).equals(True)
 
     # 4. Overlapping sets [[a, b], [b, c]] under --variants=c: b is excluded so [a, b] is NOT open -> _unavailable.
     rules_b_only = [["b", "", "0"]]
@@ -178,7 +195,7 @@ def _test_resolve_pin_rules_multiset_and_fallbacks_impl(env, target):
     env.expect.that_str(res_three.value).equals("_no_variant_a_b_e")
     env.expect.that_dict(res_three.mm_slots).contains_exactly({"0": True, "2": True})
 
-    # 4. Conditional fallback_rules: primary beats fallback, fallback beats _unavailable.
+    # 4. Conditional fallback_rules: primary beats fallback, fallback beats _omitted.
     rules_primary = [["", "sys_platform == 'linux' and python_version ~= '3.10'", "0"]]
     fb_rules = [["sys_platform == 'linux'", "1"]]
     env.expect.that_str(resolve_pin_rules(
@@ -201,7 +218,7 @@ def _test_resolve_pin_rules_multiset_and_fallbacks_impl(env, target):
         "",
         {"sys_platform": "win32", "python_version": "3.9", "extra": ""},
         fallback_rules = fb_rules,
-    ).value).equals("_unavailable")
+    ).value).equals("_omitted")
 
     # Conflict-free fallback_rules beat _no_variant while open; __variant_-bearing ones yield.
     open_ab = _vstate(sets = {"a_b": ""}, open_sets = {"a_b": ["a", "b"]})
@@ -366,6 +383,13 @@ def _wire_pin_resolver_fixture(name, sets, flags, rules, touched_sets, fallback 
             tags = ["manual"],
         )
         branches[":" + cs] = "no_variant_" + set_suffix
+    omitted_cs = name + "_omitted_cs"
+    native.config_setting(
+        name = omitted_cs,
+        flag_values = {":" + resolver: "_omitted"},
+        tags = ["manual"],
+    )
+    branches[":" + omitted_cs] = "omitted"
     branches["//conditions:default"] = "unavailable"
 
     mm_selects = {}
@@ -547,6 +571,50 @@ def _test_pin_resolver_rule_provider(name):
         impl = _test_pin_resolver_rule_provider_impl,
     )
 
+def _test_pin_resolver_rule_omitted_vs_unavailable_omitted_impl(env, target):
+    info = target[_ProbeInfo]
+    env.expect.that_str(info.value).equals("omitted")
+    env.expect.that_str(info.mm_0).equals("excluded")
+
+def _test_pin_resolver_rule_omitted_vs_unavailable_unavail_impl(env, target):
+    info = target[_ProbeInfo]
+    env.expect.that_str(info.value).equals("unavailable")
+    env.expect.that_str(info.mm_0).equals("excluded")
+
+def _test_pin_resolver_rule_omitted_vs_unavailable(name):
+    bool_flag(name = name + "_flag_a", build_setting_default = False)
+    bool_flag(name = name + "_flag_b", build_setting_default = False)
+    _, _, probe = _wire_pin_resolver_fixture(
+        name,
+        sets = {"s": ["a", "b"]},
+        flags = {
+            ":" + name + "_flag_a": "a",
+            ":" + name + "_flag_b": "b",
+        },
+        rules = [["b", "sys_platform == 'definitely_nonexistent_os'", "0"]],
+        touched_sets = ["s"],
+    )
+    analysis_test(
+        name = name + "_omitted",
+        target = ":" + probe,
+        impl = _test_pin_resolver_rule_omitted_vs_unavailable_omitted_impl,
+        config_settings = {
+            str(Label(":" + name + "_flag_b")): True,
+        },
+    )
+    analysis_test(
+        name = name + "_unavailable",
+        target = ":" + probe,
+        impl = _test_pin_resolver_rule_omitted_vs_unavailable_unavail_impl,
+        config_settings = {
+            str(Label(":" + name + "_flag_a")): True,
+        },
+    )
+    native.test_suite(
+        name = name,
+        tests = [":" + name + "_omitted", ":" + name + "_unavailable"],
+    )
+
 def pin_resolver_test_suite(name):
     test_suite(
         name = name,
@@ -555,6 +623,7 @@ def pin_resolver_test_suite(name):
             _test_resolve_pin_rules_multiset_and_fallbacks,
             _test_resolve_pin_rules_ambiguous_fails,
             _test_pin_resolver_rule_selected_and_open,
+            _test_pin_resolver_rule_omitted_vs_unavailable,
             _test_pin_resolver_overlapping_narrowed,
             _test_variant_state_usable_narrowing,
             _test_pin_resolver_rule_provider,

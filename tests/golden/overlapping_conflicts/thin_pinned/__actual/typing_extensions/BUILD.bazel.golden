@@ -7,6 +7,7 @@ alias(
         "//_markers:_pin_e64216fa_1": "@golden_overlapping_conflicts__pkg_typing_extensions//:pkg_s1",
         "//_markers:_pin_e64216fa_nv_0": "//_variants:_no_variant_extra_app_x_extra_app_y",
         "//_markers:_pin_e64216fa_nv_1": "//_variants:_no_variant_extra_app_x_group_app_g-a",
+        "//_markers:_pin_e64216fa_omitted": "//:_empty_library",
         "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
     }),
 )

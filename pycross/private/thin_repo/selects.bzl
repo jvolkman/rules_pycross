@@ -4,12 +4,13 @@ load("//pycross/private:build_text.bzl", "alias", "select_expr")
 load(
     "//pycross/private:lock_contract.bzl",
     "member_pin_no_variant_label",
+    "member_pin_omitted_label",
     "member_pin_slot_label",
     "pin_resolver_name",
     "state_unselected_label",
 )
 load("//pycross/private:util.bzl", "hex_hash8", "normalize_pin_rules", "pin_target_keys")
-load("//pycross/private:variant_util.bzl", "has_variant_token")
+load("//pycross/private:variant_util.bzl", "has_variant_token", "marker_has_env_predicates")
 load(":common.bzl", "NO_MATCH_ERROR_TARGET", "NO_VARIANT_PREFIX")
 
 def _resolve_target_label(label_fn_or_prefix, key):
@@ -61,7 +62,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
         needs_mm: Whether `modules_mapping` reads this pin's resolver.
 
     Returns:
-        `struct(unconditional, slots, resolver, touched_sets, fallback, has_variants)`.
+        `struct(unconditional, slots, resolver, touched_sets, fallback, has_variants, can_omit)`.
     """
     if type(pin_val) == "string":
         return struct(
@@ -71,6 +72,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
             touched_sets = [],
             fallback = "",
             has_variants = False,
+            can_omit = False,
         )
 
     normalized = normalize_pin_rules(pin_val)
@@ -82,6 +84,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
             touched_sets = [],
             fallback = "",
             has_variants = False,
+            can_omit = False,
         )
 
     slots = sorted(pin_target_keys(normalized))
@@ -92,11 +95,14 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
     set_counts = {}
     has_variant_rule = False
     has_variant_marker = False
+    has_env_marker = False
     for r in normalized:
         slot_idx = target_to_idx[r["target"]]
         marker = r.get("marker", "")
         if has_variant_token(marker):
             has_variant_marker = True
+        if not has_env_marker and marker_has_env_predicates(marker):
+            has_env_marker = True
         if r.get("fallback"):
             if marker:
                 fallback_rules.append([marker, slot_idx])
@@ -122,6 +128,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
             touched_sets = [],
             fallback = "",
             has_variants = False,
+            can_omit = False,
         )
 
     canonical_rules = sorted(rules)
@@ -131,6 +138,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
         for _, s in sorted([(-count, s) for s, count in set_counts.items()])
     ]
     uses_variants = bool(touched_sets) or has_variant_rule or has_variant_marker
+    can_omit = (not fallback) and has_env_marker
 
     sig_payload = {
         "f": fallback,
@@ -159,6 +167,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
                 fallback = existing.fallback,
                 num_slots = existing.num_slots,
                 uses_variants = existing.uses_variants,
+                can_omit = existing.can_omit,
                 needs_mm = True,
             )
     else:
@@ -170,6 +179,7 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
             fallback = fallback,
             num_slots = len(slots),
             uses_variants = uses_variants,
+            can_omit = can_omit,
             needs_mm = needs_mm,
         )
 
@@ -180,37 +190,15 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
         touched_sets = touched_sets,
         fallback = fallback,
         has_variants = uses_variants,
+        can_omit = can_omit,
     )
 
-def direct_pin_plan(plan):
-    """Return the plan used for direct `:pkg`, `:wheel`, `:dist_info`, `:[extra]`, and hook targets.
-
-    Single-slot non-variant marker pins (such as `tomli; python_version < '3.11'`
-    or `win-only; sys_platform == 'win32'`) keep their direct targets unconditional
-    so explicit `BUILD` dependencies keep working when a compatible wheel or sdist
-    exists, while `:maybe`, `all_requirements`, `modules_mapping`, and direct-extra
-    aggregation on `:pkg` still gate on `plan.resolver`.
-
-    Args:
-        plan: Compiled `pin_plan` struct from `compile_pin_plan`, or None.
-
-    Returns:
-        `plan` unchanged, or an unconditional single-slot plan for `plan.slots[0]`.
-    """
-    if plan == None or plan.unconditional != None:
-        return plan
-    if len(plan.slots) == 1 and not plan.has_variants:
-        return struct(
-            unconditional = plan.slots[0],
-            slots = plan.slots,
-            resolver = None,
-            touched_sets = [],
-            fallback = "",
-            has_variants = False,
-        )
-    return plan
-
-def target_select(plan, label_fn_or_prefix, slot_filter = None, fallback_target = NO_MATCH_ERROR_TARGET):
+def target_select(
+        plan,
+        label_fn_or_prefix,
+        slot_filter = None,
+        fallback_target = NO_MATCH_ERROR_TARGET,
+        omitted_target = None):
     """Render a target label or `select({...})` from a compiled `pin_plan`.
 
     Args:
@@ -219,6 +207,8 @@ def target_select(plan, label_fn_or_prefix, slot_filter = None, fallback_target 
         slot_filter: Optional dict `{slot_key: True}` restricting which slots map
             to targets (omitted slots fall through to `fallback_target`, e.g. sdists).
         fallback_target: Default target when unavailable or filtered out.
+        omitted_target: Optional target (e.g. `//:_empty_library`) used when the
+            resolver reports `_omitted` (false PEP 508 environment marker).
 
     Returns:
         `struct(expr, label)` where `label` is non-None when unconditional.
@@ -245,8 +235,15 @@ def target_select(plan, label_fn_or_prefix, slot_filter = None, fallback_target 
                 NO_VARIANT_PREFIX + set_suffix,
             ))
 
+    default_target = fallback_target
+    if omitted_target != None and plan.can_omit:
+        if plan.has_variants:
+            branches.append((member_pin_omitted_label(plan.resolver), omitted_target))
+        else:
+            default_target = omitted_target
+
     return struct(
-        expr = select_expr(branches, default = fallback_target, indent = 1),
+        expr = select_expr(branches, default = default_target, indent = 1),
         label = None,
     )
 
@@ -258,7 +255,8 @@ def proxy_actual(
         actual_pkg_ref,
         has_transition = False,
         slot_filter = None,
-        fallback_target = NO_MATCH_ERROR_TARGET):
+        fallback_target = NO_MATCH_ERROR_TARGET,
+        omitted_target = None):
     """Emit an intermediate select alias in `__actual/<pkg>` when transitioning a conditional plan.
 
     Args:
@@ -270,6 +268,8 @@ def proxy_actual(
         has_transition: Whether the enclosing proxy applies a transition.
         slot_filter: Optional dict `{slot_key: True}` restricting eligible slots.
         fallback_target: Target label used for the `//conditions:default` branch.
+        omitted_target: Optional target (e.g. `//:_empty_library`) used when the
+            resolver reports `_omitted`.
 
     Returns:
         Struct with `expr` (encoded Starlark expression) and `label` (unconditional
@@ -280,6 +280,7 @@ def proxy_actual(
         label_fn_or_prefix,
         slot_filter = slot_filter,
         fallback_target = fallback_target,
+        omitted_target = omitted_target,
     )
     if has_transition and sel.label == None:
         actual_lines.extend(alias(alias_name, sel.expr, actual_is_expr = True))

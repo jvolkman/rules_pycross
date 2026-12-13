@@ -16,8 +16,8 @@ load(
     "underscore_name",
 )
 load(":availability.bzl", "emit_maybe_alias")
-load(":common.bzl", "is_key_wheel_platform_specific", "safe_name")
-load(":selects.bzl", "direct_pin_plan", "proxy_actual", "target_select")
+load(":common.bzl", "EMPTY_LIBRARY_TARGET", "is_key_wheel_platform_specific", "safe_name")
+load(":selects.bzl", "proxy_actual", "target_select")
 
 def _extra_deps_for_base_slot(base_slot, extra_plans, workspace_name):
     """Collect `(static_deps, conditional_by_cond)` for extras matching `base_slot`."""
@@ -199,7 +199,7 @@ def pin_build(pin, repo_ctx):
     def _emit_env_library_proxy(name, actual_name, plan):
         out_lines = actual_lines if has_transition else lines
         out_used = used_actual if has_transition else used_main
-        sel = target_select(plan, pkg_label_fn)
+        sel = target_select(plan, pkg_label_fn, omitted_target = EMPTY_LIBRARY_TARGET)
         _emit_library_proxy_with_deps(
             out_lines,
             out_used,
@@ -217,7 +217,6 @@ def pin_build(pin, repo_ctx):
 
     actual_pkg_label = None
     if base_plan != None:
-        direct_base = direct_pin_plan(base_plan)
         pkg_target_name = safe_name(target_name, "pkg")
         lines.extend(alias(target_name, ":" + pkg_target_name))
 
@@ -235,7 +234,7 @@ def pin_build(pin, repo_ctx):
             proxy_static_deps = ([env_target] + static_deps) if env_target else static_deps
             if proxy_static_deps or conditional_by_cond:
                 pkg_emitted = True
-                base_sel = target_select(direct_base, pkg_label_fn)
+                base_sel = target_select(base_plan, pkg_label_fn, omitted_target = EMPTY_LIBRARY_TARGET)
                 _emit_library_proxy_with_deps(
                     out_lines,
                     out_used,
@@ -278,7 +277,11 @@ def pin_build(pin, repo_ctx):
 
             if has_pkg_extras or env_target:
                 pkg_emitted = True
-                pkg_sel = target_select(direct_base, lambda skey: slot_labels[skey])
+                pkg_sel = target_select(
+                    base_plan,
+                    lambda skey: slot_labels[skey],
+                    omitted_target = EMPTY_LIBRARY_TARGET,
+                )
                 if has_transition:
                     actual_lines.extend(alias("pkg", pkg_sel.expr, actual_is_expr = True))
                     actual_pkg_label = "{}:pkg".format(actual_pkg_ref)
@@ -289,22 +292,23 @@ def pin_build(pin, repo_ctx):
 
         if not pkg_emitted:
             if env_target:
-                actual_pkg_label = _emit_env_library_proxy(pkg_target_name, "pkg", direct_base)
+                actual_pkg_label = _emit_env_library_proxy(pkg_target_name, "pkg", base_plan)
             else:
                 actual_pkg = proxy_actual(
                     actual_lines,
-                    direct_base,
+                    base_plan,
                     pkg_label_fn,
                     "pkg",
                     actual_pkg_ref,
                     has_transition = has_transition,
+                    omitted_target = EMPTY_LIBRARY_TARGET,
                 )
                 _emit_proxy(lib_rule, pkg_target_name, actual_pkg.expr, is_testonly = testonly)
                 actual_pkg_label = actual_pkg.label
 
         actual_wheel = proxy_actual(
             actual_lines,
-            direct_base,
+            base_plan,
             wheel_label_fn,
             "wheel",
             actual_pkg_ref,
@@ -314,7 +318,7 @@ def pin_build(pin, repo_ctx):
 
         actual_dist_info = proxy_actual(
             actual_lines,
-            direct_base,
+            base_plan,
             dist_info_label_fn,
             "dist_info",
             actual_pkg_ref,
@@ -326,15 +330,16 @@ def pin_build(pin, repo_ctx):
         if extra_plans:
             if has_pkg_extras:
                 if env_target:
-                    _emit_env_library_proxy("[]", "base", direct_base)
+                    _emit_env_library_proxy("[]", "base", base_plan)
                 else:
                     actual_base = proxy_actual(
                         actual_lines,
-                        direct_base,
+                        base_plan,
                         pkg_label_fn,
                         "base",
                         actual_pkg_ref,
                         has_transition = has_transition,
+                        omitted_target = EMPTY_LIBRARY_TARGET,
                     )
                     _emit_proxy(lib_rule, "[]", actual_base.expr, is_testonly = testonly)
             else:
@@ -343,7 +348,7 @@ def pin_build(pin, repo_ctx):
         if sdist_slots:
             actual_sdist = proxy_actual(
                 actual_lines,
-                direct_base,
+                base_plan,
                 sdist_label_fn,
                 "sdist",
                 actual_pkg_ref,
@@ -355,17 +360,17 @@ def pin_build(pin, repo_ctx):
     for extra_name, extra_plan in sorted(extra_plans.items()):
         extra_target_name = "[{}]".format(extra_name)
         actual_extra_name = "extra_{}".format(extra_name)
-        direct_extra = direct_pin_plan(extra_plan)
         if env_target:
-            extra_actual_label = _emit_env_library_proxy(extra_target_name, actual_extra_name, direct_extra)
+            extra_actual_label = _emit_env_library_proxy(extra_target_name, actual_extra_name, extra_plan)
         else:
             actual_extra = proxy_actual(
                 actual_lines,
-                direct_extra,
+                extra_plan,
                 pkg_label_fn,
                 actual_extra_name,
                 actual_pkg_ref,
                 has_transition = has_transition,
+                omitted_target = EMPTY_LIBRARY_TARGET,
             )
             _emit_proxy(lib_rule, extra_target_name, actual_extra.expr, is_testonly = testonly)
             extra_actual_label = actual_extra.label

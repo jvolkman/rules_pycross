@@ -8,7 +8,9 @@ configuration and returns a single `config_common.FeatureFlagInfo` value:
   - `"_no_variant_<set_suffix>"` when no variant rule matches, no conflict-free
     rule or fallback applies, and at least one touched conflict set is still
     open with a live (non-excluded) variant rule.
-  - `"_unavailable"` when no rule matches and no open conflict set is waiting.
+  - `"_omitted"` when at least one rule is permitted by the active conflict
+    variants but every permitted rule fails its PEP 508 environment marker.
+  - `"_unavailable"` when the active conflict variants exclude every rule.
 
 Because a single `FeatureFlagInfo.value` matches at most one `config_setting`,
 Bazel `select()` ambiguity is impossible by construction.
@@ -65,6 +67,37 @@ def _single_slot(slots_dict, label):
             "; ".join(details),
         ))
     return keys[0]
+
+def _is_env_omitted(rules, fallback_rules, active_items, parsed_cache):
+    """Return True when active conflict variants permit at least one rule that failed only on env markers."""
+    active_tokens = None
+    for variant, marker, _slot in rules:
+        if variant and variant not in active_items:
+            continue
+        if not has_variant_token(marker):
+            return True
+        if active_tokens == None:
+            active_tokens = variant_active_tokens(active_items.keys(), None)
+        if fold_variant_marker(
+            marker,
+            parse_cache = parsed_cache,
+            active_tokens = active_tokens,
+            all_inactive_false = True,
+        ) != "F":
+            return True
+    for marker, _slot in fallback_rules:
+        if not has_variant_token(marker):
+            return True
+        if active_tokens == None:
+            active_tokens = variant_active_tokens(active_items.keys(), None)
+        if fold_variant_marker(
+            marker,
+            parse_cache = parsed_cache,
+            active_tokens = active_tokens,
+            all_inactive_false = True,
+        ) != "F":
+            return True
+    return False
 
 def resolve_pin_rules(
         rules,
@@ -152,9 +185,9 @@ def resolve_pin_rules(
             elif fallback:
                 value = fallback
             else:
-                value = "_unavailable"
+                value = "_omitted" if _is_env_omitted(rules, fallback_rules, active_items, parsed_cache) else "_unavailable"
 
-    if value == "_unavailable":
+    if value in ("_unavailable", "_omitted"):
         mm_slots = {}
     elif not value.startswith("_no_variant_"):
         mm_slots = {value: True}

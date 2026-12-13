@@ -109,7 +109,50 @@ def variant_conflict_pairs(conflict_sets):
                     pairs[(a, b)] = True
     return pairs
 
-def _fold_variant_level(elements, true_tokens, false_tokens, conflict_pairs, markers_env = None, open_token_sets = None):
+def marker_has_env_predicates(marker, parse_cache = None):
+    """Return True if `marker` contains at least one non-variant environment predicate.
+
+    Returns False for empty markers and for markers composed exclusively of
+    internal conflict variant comparisons (`extra ==/!= '__variant_...'`).
+
+    Args:
+        marker: PEP 508 marker string (or empty/None).
+        parse_cache: Optional dict memoizing `{marker: parsed_ast}`.
+
+    Returns:
+        True if `marker` tests any non-variant environment marker, else False.
+    """
+    if not marker:
+        return False
+    if not has_variant_token(marker):
+        return True
+    if parse_cache != None:
+        tree = parse_cache.get(marker)
+        if tree == None:
+            tree = pypackaging.markers.parse(marker)
+            parse_cache[marker] = tree
+    else:
+        tree = pypackaging.markers.parse(marker)
+    stack = [tree]
+    for _ in range(2 * len(marker) + 1):
+        if not stack:
+            return False
+        node = stack.pop()
+        for el in node:
+            if type(el) == "list":
+                stack.append(el)
+            elif type(el) == "tuple" and _extract_variant_token(el) == None:
+                return True
+    fail("marker_has_env_predicates exceeded step bound: " + marker)
+
+def _fold_variant_level(
+        elements,
+        true_tokens,
+        false_tokens,
+        conflict_pairs,
+        markers_env = None,
+        open_token_sets = None,
+        all_inactive_false = False):
     """Fold one parenthesized marker level into `"T"`, `"F"`, `"V"`, or `"N"`."""
     groups = [[]]
     for e in elements:
@@ -147,7 +190,7 @@ def _fold_variant_level(elements, true_tokens, false_tokens, conflict_pairs, mar
                     result = "F"
                     break
                 continue
-            if token in false_tokens:
+            if token in false_tokens or all_inactive_false:
                 if is_pos:
                     result = "F"
                     break
@@ -226,7 +269,8 @@ def fold_variant_marker(
         parse_cache = None,
         active_tokens = None,
         markers_env = None,
-        open_token_sets = None):
+        open_token_sets = None,
+        all_inactive_false = False):
     """Fold a PEP 508 marker over uv conflict variant tokens into `"T"`, `"F"`, `"V"`, or `"N"`.
 
     Evaluates `__variant_<qname>` comparisons under optional fixed variant
@@ -251,6 +295,8 @@ def fold_variant_marker(
             non-variant leaves concretely during analysis-time satisfiability checks.
         open_token_sets: Optional list of normalized token lists for still-open
             conflict sets; negating every token in any open set folds to `"F"`.
+        all_inactive_false: If True, treat every variant token absent from
+            `true_tokens` as false (for closed-world variant eligibility checks).
 
     Returns:
         - `"T"` if always true under the given assumptions.
@@ -309,6 +355,7 @@ def fold_variant_marker(
                 pairs,
                 markers_env = markers_env,
                 open_token_sets = open_token_sets,
+                all_inactive_false = all_inactive_false,
             ) if frame[2] else "T"
         )
         if not stack:

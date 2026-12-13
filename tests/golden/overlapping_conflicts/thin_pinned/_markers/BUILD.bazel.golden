@@ -119,6 +119,13 @@ config_setting(
     },
 )
 
+config_setting(
+    name = "_pin_e64216fa_omitted",
+    flag_values = {
+        ":_pin_e64216fa": "_omitted",
+    },
+)
+
 pycross_pin_mm_slot(
     name = "_pin_e64216fa_mm_0_eval",
     resolver = ":_pin_e64216fa",

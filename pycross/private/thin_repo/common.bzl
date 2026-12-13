@@ -8,6 +8,8 @@ load(
     "parse_package_key",
 )
 
+EMPTY_LIBRARY_TARGET = "//:_empty_library"
+
 NO_MATCH_ERROR_TARGET = "@rules_pycross//pycross/private:no_match_error"
 
 # Per-repo "no variant selected" targets, emitted in _variants/BUILD.bazel with this repo's flag names.

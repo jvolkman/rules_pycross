@@ -4,7 +4,7 @@ load("//pycross/private:build_text.bzl", "alias")
 load("//pycross/private:lock_contract.bzl", "spoke_slot_label")
 load("//pycross/private:util.bzl", "base_package_key", "parse_package_key", "underscore_name")
 load(":common.bzl", "is_key_wheel_platform_specific", "safe_name")
-load(":selects.bzl", "direct_pin_plan", "target_select")
+load(":selects.bzl", "target_select")
 
 _requirement_func = """\
 load("@pypackaging.bzl", "pypackaging")
@@ -137,7 +137,7 @@ def hook_subdir_build(base_plans, packages, workspace_name, subdir = "_cargo"):
         if not matched_slots:
             continue
 
-        sel = target_select(direct_pin_plan(plan), hook_label_fn, slot_filter = matched_slots)
+        sel = target_select(plan, hook_label_fn, slot_filter = matched_slots)
         lines.extend(alias(underscore_name(base_pin_name), sel.expr, actual_is_expr = True))
         has_targets = True
 

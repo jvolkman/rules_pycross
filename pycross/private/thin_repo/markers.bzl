@@ -14,6 +14,7 @@ load(
     "pin_mm_slot_eval_name",
     "pin_mm_slot_setting_name",
     "pin_no_variant_setting_name",
+    "pin_omitted_setting_name",
     "pin_slot_setting_name",
     "state_variant_state_label",
 )
@@ -67,6 +68,9 @@ def _render_pin_resolver(lines, spec, variant_state_lbl):
                 ":" + name,
                 "_no_variant_" + set_suffix,
             ))
+
+    if spec.uses_variants and spec.can_omit:
+        lines.extend(flag_setting(pin_omitted_setting_name(name), ":" + name, "_omitted"))
 
     if spec.needs_mm and spec.uses_variants:
         for idx in range(spec.num_slots):

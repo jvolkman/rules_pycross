@@ -635,11 +635,13 @@ Transitions apply to the repository's whole dependency closure, including sdist 
 
 ## Unavailable packages
 
+When a PEP 508 environment marker from a root dependency or resolution fork evaluates to false for the target environment, library targets (`:pkg`, `:[extra]`, `:[]`) resolve to an empty `py_library`. This matches how `uv` and `pip` omit off-marker dependencies. Targets with guarded imports, such as `tomli` on Python 3.11+ or `colorama` on Linux, still build and test under `bazel test //...` without adding the package to `sys.path`. File targets (`:wheel`, `:dist_info`, `:sdist`) remain unavailable when their markers do not match.
+
 A package is unavailable in the target environment when any of these apply:
 
-* No compatible wheel is available, and there is no sdist to build.
-* No resolution-marker fork matches the target environment.
+* No compatible wheel is available, and there is no sdist to build (when its markers match or are absent).
 * The selected conflict variant excludes the package.
+* A file target (`:wheel`, `:dist_info`, or `:sdist`) has no matching PEP 508 environment marker.
 
 `--@rules_pycross//pycross/settings:unavailable_package_mode` controls how unavailable packages behave:
 

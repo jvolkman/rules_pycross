@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **Resolve marker-omitted library targets to an empty `py_library`.** When every
+  active PEP 508 environment marker on a pin evaluates to false for the target
+  environment, library targets (`:pkg`, `:[extra]`, `:[]`) now resolve to an empty
+  `py_library` instead of failing or installing the package regardless of its
+  marker. This matches `uv` and `pip` omission semantics so targets with guarded
+  imports still run under `bazel test //...` without leaking off-marker packages
+  onto `sys.path`. Conflict-variant exclusions, missing wheels on matching
+  packages, and file targets (`:wheel`, `:dist_info`, `:sdist`) remain
+  incompatible (`no_match_error`).
+
 ## [2.3.0]
 
 ### Added
