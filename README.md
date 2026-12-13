@@ -455,17 +455,17 @@ meson_build(
 Pycross gives wheel build backends an ordered list of the static archives and Windows import libraries it stages for the build. When Pycross sets up a C/C++ layer, it exports two environment variables.
 
 * `PYCROSS_LIBRARY_PATH` holds the absolute path to the directory containing the staged libraries.
-* `PYCROSS_LINK_LIBRARIES` holds the primary filenames in staging order, separated by commas. Each entry is a basename relative to `PYCROSS_LIBRARY_PATH`. If two inputs have the same staged filename, the first staged file wins and the name appears once. Filenames containing commas are unsupported.
+* `PYCROSS_LINK_LIBRARIES` holds the primary filenames in staging order, separated by the host's list separator: `:` on POSIX hosts (including macOS) and `;` on Windows. Each entry is a basename relative to `PYCROSS_LIBRARY_PATH`. If two inputs have the same staged filename, the first staged file wins and the name appears once. The separator follows the host running the build backend, including when cross-compiling. Filenames containing the host separator are unsupported.
 
 For example, Pycross stages `libfoo.pic.a` followed by `libbar.a`. The directory contains both archives and a lookup alias for `libfoo.pic.a`.
 
 ```text
-libfoo.pic.a
-libfoo.a -> libfoo.pic.a
-libbar.a
+  libfoo.pic.a
+  libfoo.a -> libfoo.pic.a
+  libbar.a
 ```
 
-`PYCROSS_LINK_LIBRARIES` is `libfoo.pic.a,libbar.a`. Pycross leaves the `libfoo.a` alias out so a backend does not pick up the same archive twice when reading the list.
+On a POSIX host, `PYCROSS_LINK_LIBRARIES` is `libfoo.pic.a:libbar.a`; on Windows, it is `libfoo.pic.a;libbar.a`. Pycross leaves the `libfoo.a` alias out so a backend does not pick up the same archive twice when reading the list.
 
 The list also excludes shared libraries, runtime DLLs, and toolchain runtime libraries. Its value is empty when no eligible libraries are staged. Pycross generates the value only when it sets up a C/C++ layer.
 

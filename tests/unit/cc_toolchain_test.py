@@ -527,7 +527,7 @@ class CcToolchainTest(unittest.TestCase):
         ctx.build_env["PYCROSS_LINK_LIBRARIES"] = "from-build-env.a"
         other = self.temp_path / "other"
         other.mkdir()
-        import_lib = self.temp_path / "z café import.LiB"
+        import_lib = self.temp_path / "z, café import.LiB"
         pic_archive = self.temp_path / "libfoo.pic.a"
         plain_archive = self.temp_path / "libfoo.a"
         duplicate = other / import_lib.name
@@ -551,7 +551,8 @@ class CcToolchainTest(unittest.TestCase):
 
         for _ in range(2):
             setup_cc_layer(ctx, cc_config)
-            self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], f"{import_lib.name},{pic_archive.name}")
+            expected = os.pathsep.join((import_lib.name, pic_archive.name))
+            self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], expected)
 
         self.assertEqual((lib_dir / import_lib.name).resolve(), import_lib.resolve())
         self.assertEqual((lib_dir / plain_archive.name).resolve(), pic_archive.resolve())
@@ -577,7 +578,7 @@ class CcToolchainTest(unittest.TestCase):
         expected = [upper.name]
         if not upper.with_name(lower.name).exists():
             expected.append(lower.name)
-        self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], ",".join(expected))
+        self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], os.pathsep.join(expected))
 
     def test_setup_cc_layer_without_link_libraries(self):
         ctx = MockBuildContext(self.temp_path)
@@ -610,6 +611,9 @@ class CcToolchainTest(unittest.TestCase):
             )
         )
         static_sdk_dir = self.temp_path / "Windows SDK"
+        static_libs = [self.temp_path / name for name in ("foo.lib", "bar.lib")]
+        for library in static_libs:
+            library.touch()
         cc_config = {
             "CC": "external/MSVC tools/bin/cl.exe",
             "CXX": "$$EXT_BUILD_ROOT$$/external/MSVC tools/bin/cl.exe",
@@ -617,6 +621,7 @@ class CcToolchainTest(unittest.TestCase):
             "CXXFLAGS": ["-nologo", "-std:c++17"],
             "LDFLAGS": [],
             "LDSHAREDFLAGS": [],
+            "static_libs": [str(library) for library in static_libs],
             "AR": str(tool_dir / "lib.exe"),
             "ARFLAGS": [],
             "include_dirs": ["$$EXT_BUILD_ROOT$$/dep include"],
@@ -668,6 +673,7 @@ class CcToolchainTest(unittest.TestCase):
             [execroot / "dep include"],
         )
         self.assertEqual(ctx.build_env["DISTUTILS_USE_SDK"], "1")
+        self.assertEqual(ctx.build_env["PYCROSS_LINK_LIBRARIES"], "foo.lib;bar.lib")
         for key in ("Path", "Include", "Lib"):
             self.assertNotIn(key, ctx.build_env)
         search_path = ctx.build_env["PATH"].replace(";", os.pathsep)

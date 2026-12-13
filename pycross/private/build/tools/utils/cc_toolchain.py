@@ -678,7 +678,7 @@ def setup_cc_layer(ctx: BuildContext, cc_config: Dict[str, Any]) -> CcLayerState
     # Set library search paths and the compiler environment for build subprocesses.
     build_env_update = {
         "PYCROSS_LIBRARY_PATH": str(layer_lib_dir),
-        "PYCROSS_LINK_LIBRARIES": ",".join(link_libraries),
+        "PYCROSS_LINK_LIBRARIES": os.pathsep.join(link_libraries),
         "PYCROSS_INCLUDE_PATH": os.pathsep.join(str(p) for p in include_dirs),
     }
     if native_msvc:
