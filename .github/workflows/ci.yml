@@ -133,34 +133,34 @@ jobs:
             fi
           fi
 
-  # Stage 3: Cross-platform builds
-  cross-build:
-    name: Build - ${{ matrix.workspace }} on ${{ matrix.host }}
+  # Stage 3a (Linux): Cross-platform builds on Ubuntu (parallel across workspaces)
+  cross-build-ubuntu:
+    name: Build - ${{ matrix.workspace }} on ubuntu
     needs: [unit]
-    runs-on: ${{ format('{0}-latest', matrix.host) }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu, macos]
         workspace: ${{ fromJSON(needs.unit.outputs.cross-workspaces) }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Enable unprivileged user namespaces
-        if: matrix.host == 'ubuntu'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Configure BuildBuddy
         working-directory: tests/e2e/${{ matrix.workspace }}
         env:
           BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
         run: |
+          # Disable the local .cache disk cache (for dev builds) since CI uses BuildBuddy.
+          echo "common --disk_cache=" > .bazelrc.user
           # The secret is available on pushes, scheduled/manual runs and same-repo PRs, which then read
           # and write the cache. Fork PRs don't get it and fall back to the public read-only key.
           if [ -n "$BUILDBUDDY_API_KEY" ]; then
-            echo "build:remote --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" > .bazelrc.user
+            echo "build:remote --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY" >> .bazelrc.user
           else
-            echo "build:remote --remote_header=x-buildbuddy-api-key=lXj8mtc6dMxIxXnaj5y4" > .bazelrc.user
+            echo "build:remote --remote_header=x-buildbuddy-api-key=lXj8mtc6dMxIxXnaj5y4" >> .bazelrc.user
             echo "build:remote --noremote_upload_local_results" >> .bazelrc.user
           fi
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.no_remote_cache }}" = "true" ]; then
@@ -177,119 +177,143 @@ jobs:
           fi
       - uses: actions/upload-artifact@v6
         with:
-          name: wheels-${{ matrix.host }}-${{ matrix.workspace }}
+          name: wheels-ubuntu-${{ matrix.workspace }}
           path: tests/e2e/${{ matrix.workspace }}/bazel-bin/all_wheels/
+          if-no-files-found: error
 
-  # Stage 3b: Test built wheels on target platforms
-  cross-test:
-    name: Test - (${{ matrix.builder }}→${{ matrix.runner }})
-    needs: [cross-build, unit]
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        builder: [ubuntu, macos]
-        runner: [ubuntu-latest, macos-latest, ubuntu-24.04-arm]
+  # Stage 3a (macOS): Build all cross-platform workspaces sequentially on a single macOS
+  # runner and test the macOS wheels inline before uploading them for reproducibility.
+  # Keeping all macOS work on 1 runner avoids saturating GitHub's 5-job macOS concurrency
+  # limit and eliminates a second macOS queue wait for cross-test.
+  cross-build-macos:
+    name: Build & Test - macos
+    needs: [unit]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Enable unprivileged user namespaces
-        if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Configure BuildBuddy
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        run: |
+          # Disable the local .cache disk cache (for dev builds) since CI uses BuildBuddy
+          # and all workspaces share one macOS runner's limited disk space.
+          {
+            echo "common --disk_cache="
+            # The secret is available on pushes, scheduled/manual runs and same-repo PRs, which then read
+            # and write the cache. Fork PRs don't get it and fall back to the public read-only key.
+            if [ -n "$BUILDBUDDY_API_KEY" ]; then
+              echo "build:remote --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
+            else
+              echo "build:remote --remote_header=x-buildbuddy-api-key=lXj8mtc6dMxIxXnaj5y4"
+              echo "build:remote --noremote_upload_local_results"
+            fi
+            if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.no_remote_cache }}" = "true" ]; then
+              echo "build:remote --noremote_accept_cached"
+            fi
+          } > "${{ runner.temp }}/bazelrc.user"
+      - name: Build all wheels and run Bazel tests
+        env:
+          WORKSPACES: ${{ join(fromJSON(needs.unit.outputs.cross-workspaces), ' ') }}
+        run: |
+          for ws in $WORKSPACES; do
+            echo "::group::Building $ws"
+            df -h /
+            cp "${{ runner.temp }}/bazelrc.user" "tests/e2e/$ws/.bazelrc.user"
+            (
+              cd "tests/e2e/$ws"
+              bazel build --config=remote //:all_wheels
+              mkdir -p "${{ runner.temp }}/wheels/$ws"
+              cp bazel-bin/all_wheels/*.whl "${{ runner.temp }}/wheels/$ws/"
+              if [ -f "run.sh" ]; then
+                ./run.sh --config=remote
+              else
+                bazel test --config=remote //...
+              fi
+              # Free the per-workspace output base and stop the Bazel server before moving on;
+              # Bazel's user-wide repository_cache and repo_contents_cache stay warm across workspaces.
+              bazel clean --expunge
+            )
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-macos
+          path: ${{ runner.temp }}/wheels/
+          if-no-files-found: error
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Test macOS wheels
+        env:
+          WORKSPACES: ${{ join(fromJSON(needs.unit.outputs.cross-workspaces), ' ') }}
+        run: |
+          python tests/e2e/tools/test_wheels.py \
+            --wheel-dir-prefix "${{ runner.temp }}/wheels/" \
+            --target macos \
+            $WORKSPACES
+
+  # Stage 3b: Test built wheels on target Linux platforms.
+  # Reproducibility proves ubuntu-built and macos-built wheels are byte-identical,
+  # so each target platform only tests one builder's wheels (macOS wheels are tested
+  # inline in cross-build-macos).
+  cross-test:
+    name: Test - ${{ matrix.runner }}
+    needs: [cross-build-ubuntu, unit]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - uses: actions/download-artifact@v6
         with:
-          pattern: wheels-${{ matrix.builder }}-*
+          pattern: wheels-ubuntu-*
           path: ${{ runner.temp }}/artifacts
       - name: Test workspaces
+        env:
+          WORKSPACES: ${{ join(fromJSON(needs.unit.outputs.cross-workspaces), ' ') }}
         run: |
-          for ws in ${{ join(fromJSON(needs.unit.outputs.cross-workspaces), ' ') }}; do
-            if [ "${{ runner.os }}-${{ runner.arch }}" = "Linux-ARM64" ]; then
-              # Only these workspaces build linux_aarch64 wheels (or only pure wheels).
-              case "$ws" in
-                build_meson|build_pure_python|build_setuptools) ;;
-                *) echo "Skipping $ws: no linux_aarch64 wheels"; continue ;;
-              esac
-            fi
-            echo "::group::Testing $ws"
-
-            python -m venv ${{ runner.temp }}/venv-$ws
-            source ${{ runner.temp }}/venv-$ws/bin/activate
-
-            mkdir -p ${{ runner.temp }}/install-wheels-$ws
-            artifact_dir="${{ runner.temp }}/artifacts/wheels-${{ matrix.builder }}-$ws"
-
-            case "${{ runner.os }}-${{ runner.arch }}" in
-              Linux-X64) cp $artifact_dir/*manylinux*_x86_64.whl ${{ runner.temp }}/install-wheels-$ws/ 2>/dev/null || true ;;
-              Linux-ARM64) cp $artifact_dir/*manylinux*_aarch64.whl ${{ runner.temp }}/install-wheels-$ws/ 2>/dev/null || true ;;
-              *) cp $artifact_dir/*macosx*.whl ${{ runner.temp }}/install-wheels-$ws/ 2>/dev/null || true ;;
-            esac
-            cp $artifact_dir/*none-any*.whl ${{ runner.temp }}/install-wheels-$ws/ 2>/dev/null || true
-            if ! ls ${{ runner.temp }}/install-wheels-$ws/*.whl 1> /dev/null 2>&1; then
-              echo "Error: No wheels found to install for $ws"
-              exit 1
-            fi
-
-            pip install pytest ${{ runner.temp }}/install-wheels-$ws/*.whl
-            cd tests/e2e/$ws
-            python -m pytest tests/ -v
-            cd ../../..
-
-            deactivate
-            echo "::endgroup::"
-          done
+          python tests/e2e/tools/test_wheels.py \
+            --wheel-dir-prefix "${{ runner.temp }}/artifacts/wheels-ubuntu-" \
+            $WORKSPACES
 
   # Stage 3b (musl): Test musllinux wheels in an Alpine container
   cross-test-musl:
-    name: Test - (${{ matrix.builder }}→musl)
-    needs: [cross-build, unit]
+    name: Test - musl
+    needs: [cross-build-ubuntu, unit]
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        builder: [ubuntu, macos]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v6
         with:
-          pattern: wheels-${{ matrix.builder }}-*
+          pattern: wheels-ubuntu-*
           path: ${{ runner.temp }}/artifacts
       - name: Test workspaces
         env:
           WORKSPACES: ${{ join(fromJSON(needs.unit.outputs.cross-workspaces), ' ') }}
         run: |
-          docker run --rm -e WORKSPACES -e BUILDER=${{ matrix.builder }} \
-            -v "$PWD:/src" -v "${{ runner.temp }}/artifacts:/artifacts:ro" \
-            python:3.14-alpine sh -euc '
-              for ws in $WORKSPACES; do
-                # Only these workspaces build linux_x86_64_musl wheels.
-                case "$ws" in
-                  build_cmake|build_meson|build_setuptools) ;;
-                  *) echo "Skipping $ws: no musllinux wheels"; continue ;;
-                esac
-                echo "::group::Testing $ws"
-                wheels=$(ls /artifacts/wheels-$BUILDER-$ws/*musllinux*_x86_64.whl /artifacts/wheels-$BUILDER-$ws/*none-any*.whl 2>/dev/null || true)
-                if [ -z "$wheels" ]; then
-                  echo "Error: No wheels found to install for $ws"
-                  exit 1
-                fi
-                python -m venv /tmp/venv-$ws
-                /tmp/venv-$ws/bin/pip install pytest $wheels
-                cd /src/tests/e2e/$ws
-                /tmp/venv-$ws/bin/python -m pytest tests/ -v -p no:cacheprovider
-                echo "::endgroup::"
-              done
-            '
+          docker run --rm -e WORKSPACES -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$PWD:/src:ro" -v "${{ runner.temp }}/artifacts:/artifacts:ro" \
+            python:3.14-alpine \
+            sh -euc 'python /src/tests/e2e/tools/test_wheels.py \
+              --wheel-dir-prefix /artifacts/wheels-ubuntu- \
+              --target linux_x86_64_musl \
+              $WORKSPACES'
 
   # Stage 3c: Reproducibility check
   reproducibility:
     name: Repro check
-    needs: [cross-build]
+    needs: [cross-build-ubuntu, cross-build-macos]
     runs-on: ubuntu-latest
 
     steps:
@@ -306,15 +330,14 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v6
         with:
-          pattern: wheels-macos-*
+          name: wheels-macos
           path: ${{ runner.temp }}/macos-wheels
-          merge-multiple: true
       - name: Compare wheels
         run: python tests/e2e/tools/compare_wheels.py ${{ runner.temp }}/linux-wheels ${{ runner.temp }}/macos-wheels
 
   # Gate for branch protection
   conclusion:
-    needs: [unit, e2e, cross-test, cross-test-musl, reproducibility]
+    needs: [unit, e2e, cross-build-ubuntu, cross-build-macos, cross-test, cross-test-musl, reproducibility]
     runs-on: ubuntu-latest
     if: always()
     steps:
