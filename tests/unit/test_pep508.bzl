@@ -10,7 +10,7 @@ load("//pycross/private:cycle_dep_needed.bzl", "is_reachable")
 load("//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:pep508_marker_values.bzl", "Pep508EnvInfo", "marker_value_attrs", "with_extra")
+load("//pycross/private:pep508_marker_values.bzl", "Pep508EnvInfo", "marker_value_attrs", "resolve_platform_markers", "with_extra")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:target_platform.bzl", "PycrossTargetPlatformInfo", "pycross_target_platform")
@@ -749,6 +749,51 @@ def _test_with_extra(name):
         impl = _test_with_extra_impl,
     )
 
+def _test_resolve_platform_markers_impl(env, _target):
+    cases = [
+        # (os, cpu, expected_os_name, expected_sys_platform, expected_platform_system, expected_platform_machine)
+        ("linux", "x86_64", "posix", "linux", "Linux", "x86_64"),
+        ("linux", "aarch64", "posix", "linux", "Linux", "aarch64"),
+        ("linux", "x86_32", "posix", "linux", "Linux", "i686"),
+        ("linux", "i386", "posix", "linux", "Linux", "i686"),
+        ("linux", "aarch32", "posix", "linux", "Linux", "armv7l"),
+        ("linux", "armv7", "posix", "linux", "Linux", "armv7l"),
+        ("android", "aarch64", "posix", "android", "Android", "aarch64"),
+        ("android", "x86_32", "posix", "android", "Android", "i686"),
+        ("android", "armv7", "posix", "android", "Android", "armv7l"),
+        ("osx", "x86_64", "posix", "darwin", "Darwin", "x86_64"),
+        ("osx", "aarch64", "posix", "darwin", "Darwin", "arm64"),
+        ("osx", "arm64e", "posix", "darwin", "Darwin", "arm64"),
+        ("ios", "aarch64", "posix", "ios", "iOS", "arm64"),
+        ("windows", "x86_64", "nt", "win32", "Windows", "AMD64"),
+        ("windows", "aarch64", "nt", "win32", "Windows", "ARM64"),
+        ("windows", "x86_32", "nt", "win32", "Windows", "x86"),
+        ("windows", "i386", "nt", "win32", "Windows", "x86"),
+        ("freebsd", "x86_64", "posix", "freebsd", "FreeBSD", "amd64"),
+        ("freebsd", "aarch64", "posix", "freebsd", "FreeBSD", "arm64"),
+        ("freebsd", "x86_32", "posix", "freebsd", "FreeBSD", "i386"),
+        ("openbsd", "x86_64", "posix", "openbsd", "OpenBSD", "amd64"),
+        ("openbsd", "aarch64", "posix", "openbsd", "OpenBSD", "arm64"),
+        ("netbsd", "x86_64", "posix", "", "NetBSD", "amd64"),
+        ("netbsd", "aarch64", "posix", "", "NetBSD", "evbarm"),
+        ("wasi", "wasm32", "posix", "wasi", "", "wasm32"),
+        ("", "", "posix", "", "", ""),
+    ]
+    for os, cpu, os_name, sys_platform, platform_system, platform_machine in cases:
+        got = resolve_platform_markers(os, cpu)
+        env.expect.where(os = os, cpu = cpu).that_str(got.os_name).equals(os_name)
+        env.expect.where(os = os, cpu = cpu).that_str(got.sys_platform).equals(sys_platform)
+        env.expect.where(os = os, cpu = cpu).that_str(got.platform_system).equals(platform_system)
+        env.expect.where(os = os, cpu = cpu).that_str(got.platform_machine).equals(platform_machine)
+
+def _test_resolve_platform_markers(name):
+    util.helper_target(native.filegroup, name = name + "_subject")
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_resolve_platform_markers_impl,
+    )
+
 # ============================================================================
 # Test suite
 # ============================================================================
@@ -778,6 +823,7 @@ def pep508_test_suite(name):
             _test_evaluator_override_pypy_derivation,
             _test_evaluator_override_pypy_respects_custom_ppi_flag,
             _test_with_extra,
+            _test_resolve_platform_markers,
             _test_cycle_reachable,
             _test_cycle_marker_gated,
             _test_cycle_self_reachable,
