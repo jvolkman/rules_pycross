@@ -186,6 +186,10 @@ Pep508EnvInfo = provider(
     doc = "Resolved baseline PEP 508 environment markers for a Bazel configuration.",
     fields = {
         "markers": "Dict of baseline PEP 508 marker values (with extra = '') for this configuration.",
+        "prepared_markers": (
+            "Baseline markers pre-prepared via `pypackaging.markers.prepare_environment` " +
+            "for reuse with `pypackaging.markers.evaluate_prepared`."
+        ),
         "flag_platform_python_implementation": (
             "Raw value of //pycross/settings:pep508_platform_python_implementation, " +
             "used to preserve derivation precedence when implementation_name is overridden."
@@ -301,6 +305,51 @@ def _resolve_extra(ctx):
         return ctx.attr.extra
     return [ctx.attr.extra] + ["__variant_" + item for item in sorted(active.keys())]
 
+def _has_marker_overrides(ctx):
+    return bool(
+        ctx.attr.os_name or
+        ctx.attr.sys_platform or
+        ctx.attr.platform_machine or
+        ctx.attr.platform_system or
+        ctx.attr.platform_release or
+        ctx.attr.platform_version or
+        ctx.attr.python_version or
+        ctx.attr.python_full_version or
+        ctx.attr.implementation_name or
+        ctx.attr.implementation_version or
+        ctx.attr.platform_python_implementation,
+    )
+
+def prepare_markers(markers_env):
+    """Return a prepared marker environment for `pypackaging.markers.evaluate_prepared`.
+
+    Args:
+        markers_env: A raw PEP 508 marker dict or an already-prepared struct.
+
+    Returns:
+        An opaque prepared marker environment struct.
+    """
+    if type(markers_env) == "dict":
+        return pypackaging.markers.prepare_environment(markers_env)
+    return markers_env
+
+def collect_prepared_markers(ctx):
+    """Collects a prepared PEP 508 marker environment for `evaluate_prepared`.
+
+    Reuses the pre-prepared baseline from `//pycross/private/markers:env` when
+    no explicit marker overrides, extra, or active variants are set.
+
+    Args:
+        ctx: The rule context whose attrs include those from `marker_value_attrs()`.
+
+    Returns:
+        An opaque prepared marker environment struct from `pypackaging.markers.prepare_environment`.
+    """
+    env_info = ctx.attr._pep508_env[Pep508EnvInfo]
+    if not _has_marker_overrides(ctx) and _resolve_extra(ctx) == "":
+        return env_info.prepared_markers
+    return pypackaging.markers.prepare_environment(collect_markers(ctx))
+
 def collect_markers(ctx):
     """Collects PEP 508 marker values from `Pep508EnvInfo` and any rule overrides.
 
@@ -320,20 +369,7 @@ def collect_markers(ctx):
     base = env_info.markers
     extra = _resolve_extra(ctx)
 
-    has_overrides = bool(
-        ctx.attr.os_name or
-        ctx.attr.sys_platform or
-        ctx.attr.platform_machine or
-        ctx.attr.platform_system or
-        ctx.attr.platform_release or
-        ctx.attr.platform_version or
-        ctx.attr.python_version or
-        ctx.attr.python_full_version or
-        ctx.attr.implementation_name or
-        ctx.attr.implementation_version or
-        ctx.attr.platform_python_implementation,
-    )
-    if not has_overrides:
+    if not _has_marker_overrides(ctx):
         if extra == "":
             return base
         markers = dict(base)
@@ -451,6 +487,7 @@ def _pep508_env_impl(ctx):
     return [
         Pep508EnvInfo(
             markers = markers,
+            prepared_markers = pypackaging.markers.prepare_environment(markers),
             flag_platform_python_implementation = flag_ppi,
         ),
     ]

@@ -1,5 +1,6 @@
 """Tests for pep508_evaluator, wheel_chooser, and cycle_dep_needed rules."""
 
+load("@pypackaging.bzl", "pypackaging")
 load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
 load("@rules_testing//lib:util.bzl", "util")
 
@@ -10,7 +11,10 @@ load("//pycross/private:cycle_dep_needed.bzl", "is_reachable")
 load("//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")
 
 # buildifier: disable=bzl-visibility
-load("//pycross/private:pep508_marker_values.bzl", "Pep508EnvInfo", "marker_value_attrs", "resolve_platform_markers", "with_extra")
+load("//pycross/private:pep508_marker_values.bzl", "Pep508EnvInfo", "marker_value_attrs", "prepare_markers", "resolve_platform_markers", "with_extra")
+
+# buildifier: disable=bzl-visibility
+load("//pycross/private:pin_resolver.bzl", "resolve_pin_rules")
 
 # buildifier: disable=bzl-visibility
 load("//pycross/private:target_platform.bzl", "PycrossTargetPlatformInfo", "pycross_target_platform")
@@ -796,6 +800,51 @@ def _test_resolve_platform_markers(name):
         impl = _test_resolve_platform_markers_impl,
     )
 
+def _test_prepared_markers_impl(env, target):
+    env_info = target[Pep508EnvInfo]
+    prepared = env_info.prepared_markers
+    env.expect.that_bool(prepare_markers(prepared) == prepared).equals(True)
+
+    # Frozen Pep508EnvInfo.prepared_markers matches raw evaluate().
+    for expr in [
+        "python_version >= '3.8'",
+        "platform_release == '6.1.0'",
+        "sys_platform == 'nonexistent'",
+    ]:
+        parsed = pypackaging.markers.parse(expr)
+        env.expect.where(expr = expr).that_bool(
+            pypackaging.markers.evaluate_prepared(parsed, prepared),
+        ).equals(
+            pypackaging.markers.evaluate(parsed, env_info.markers),
+        )
+
+    # resolve_pin_rules matches for both raw dicts and prepared structs.
+    raw_env = dict(_LINUX_MARKERS, extra = ["", "__variant_group_app_cuda"])
+    prep_env = prepare_markers(raw_env)
+    rules = [["", "sys_platform == 'linux' and extra == '__variant_group_app_cuda'", "0"]]
+    env.expect.that_str(resolve_pin_rules(rules, [], "", raw_env).value).equals("0")
+    env.expect.that_str(resolve_pin_rules(rules, [], "", prep_env).value).equals("0")
+
+    # is_reachable reuses base prepared_markers for matching extras and prepares
+    # per node_extra when extra nodes are traversed.
+    edges = {
+        "a@1.0": [{"dep": "b[dev]@1.0", "marker": "sys_platform == 'linux'"}],
+        "b[dev]@1.0": [{"dep": "c@1.0", "marker": "extra == 'dev' and extra == '__variant_group_app_cuda'"}],
+        "c@1.0": [],
+    }
+    env.expect.that_bool(is_reachable(edges, "a@1.0", "c@1.0", raw_env, prepared_markers = prep_env)).equals(True)
+    env.expect.that_bool(is_reachable(edges, "a@1.0", "c@1.0", _LINUX_MARKERS, prepared_markers = prepare_markers(_LINUX_MARKERS))).equals(False)
+
+def _test_prepared_markers(name):
+    analysis_test(
+        name = name,
+        target = "//pycross/private/markers:env",
+        config_settings = {
+            str(Label("//pycross/settings:pep508_platform_release")): "6.1.0",
+        },
+        impl = _test_prepared_markers_impl,
+    )
+
 # ============================================================================
 # Test suite
 # ============================================================================
@@ -826,6 +875,7 @@ def pep508_test_suite(name):
             _test_evaluator_override_pypy_respects_custom_ppi_flag,
             _test_with_extra,
             _test_resolve_platform_markers,
+            _test_prepared_markers,
             _test_cycle_reachable,
             _test_cycle_marker_gated,
             _test_cycle_self_reachable,

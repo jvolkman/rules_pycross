@@ -10,14 +10,14 @@ Parsing and evaluation are handled by the pypackaging markers library.
 """
 
 load("@pypackaging.bzl", "pypackaging")
-load(":pep508_marker_values.bzl", "collect_markers", "marker_value_attrs")
+load(":pep508_marker_values.bzl", "collect_prepared_markers", "marker_value_attrs")
 
 # ---- rule implementation ----------------------------------------------------
 
 def _pycross_pep508_evaluator_impl(ctx):
-    markers_env = collect_markers(ctx)
+    prepared_env = collect_prepared_markers(ctx)
     parsed_marker = pypackaging.markers.parse(ctx.attr.expr)
-    result = pypackaging.markers.evaluate(parsed_marker, markers_env)
+    result = pypackaging.markers.evaluate_prepared(parsed_marker, prepared_env)
 
     return [config_common.FeatureFlagInfo(value = "true" if result else "false")]
 
