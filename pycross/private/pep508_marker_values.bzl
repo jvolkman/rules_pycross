@@ -73,12 +73,15 @@ PLATFORM_CPU_SELECT = {
 } | {"//conditions:default": ""}
 
 # Maps @platforms//os names to PEP 508 sys_platform values.
+# Non-iOS Apple OSes (tvos, visionos, watchos) stay unmapped until CPython
+# defines official sys.platform / platform.system() values for them.
 _SYS_PLATFORM_BY_OS = {
     "android": "android",
     "emscripten": "emscripten",
     "freebsd": "freebsd",
     "ios": "ios",
     "linux": "linux",
+    "netbsd": "netbsd",
     "openbsd": "openbsd",
     "osx": "darwin",
     "wasi": "wasi",
@@ -129,7 +132,9 @@ _PLATFORM_MACHINE_BY_OS_CPU = {
     ("freebsd", "aarch64"): "arm64",
     ("freebsd", "x86_32"): "i386",
     ("freebsd", "x86_64"): "amd64",
+    ("netbsd", "aarch32"): "evbarm",
     ("netbsd", "aarch64"): "evbarm",
+    ("netbsd", "armv7"): "evbarm",
     ("netbsd", "x86_32"): "i386",
     ("netbsd", "x86_64"): "amd64",
     ("openbsd", "aarch64"): "arm64",

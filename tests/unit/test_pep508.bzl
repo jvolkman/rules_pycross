@@ -774,8 +774,10 @@ def _test_resolve_platform_markers_impl(env, _target):
         ("freebsd", "x86_32", "posix", "freebsd", "FreeBSD", "i386"),
         ("openbsd", "x86_64", "posix", "openbsd", "OpenBSD", "amd64"),
         ("openbsd", "aarch64", "posix", "openbsd", "OpenBSD", "arm64"),
-        ("netbsd", "x86_64", "posix", "", "NetBSD", "amd64"),
-        ("netbsd", "aarch64", "posix", "", "NetBSD", "evbarm"),
+        ("netbsd", "x86_64", "posix", "netbsd", "NetBSD", "amd64"),
+        ("netbsd", "aarch64", "posix", "netbsd", "NetBSD", "evbarm"),
+        ("netbsd", "aarch32", "posix", "netbsd", "NetBSD", "evbarm"),
+        ("netbsd", "armv7", "posix", "netbsd", "NetBSD", "evbarm"),
         ("wasi", "wasm32", "posix", "wasi", "", "wasm32"),
         ("", "", "posix", "", "", ""),
     ]
