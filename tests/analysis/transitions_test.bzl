@@ -454,6 +454,34 @@ def _test_windows_x86_64_platform_machine_impl(env, target):
     env.expect.that_str(cross_target["platform_system"]).equals("Windows")
     env.expect.that_str(cross_target["platform_machine"]).equals("AMD64")
 
+def _test_pep508_env_platform_aliases(name):
+    native.platform(
+        name = name + "_macos_arm64_alias",
+        constraint_values = [
+            "@platforms//os:macos",
+            "@platforms//cpu:arm64",
+        ],
+    )
+    util.helper_target(_pep508_env_observer, name = name + "_observer")
+    util.helper_target(
+        _pep508_round_trip,
+        name = name + "_subject",
+        cross_dep = name + "_observer",
+        cross_platform = ":" + name + "_macos_arm64_alias",
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_pep508_env_platform_aliases_impl,
+    )
+
+def _test_pep508_env_platform_aliases_impl(env, target):
+    cross_target = target[_Pep508RoundTripInfo].cross_pair.target_markers
+    env.expect.that_str(cross_target["sys_platform"]).equals("darwin")
+    env.expect.that_str(cross_target["os_name"]).equals("posix")
+    env.expect.that_str(cross_target["platform_system"]).equals("Darwin")
+    env.expect.that_str(cross_target["platform_machine"]).equals("arm64")
+
 def transitions_test_suite(name):
     test_suite(
         name = name,
@@ -464,5 +492,6 @@ def transitions_test_suite(name):
             _test_transitions_cross_matches_host_config,
             _test_transitions_resets_pep508_env,
             _test_windows_x86_64_platform_machine,
+            _test_pep508_env_platform_aliases,
         ],
     )

@@ -13,72 +13,151 @@ load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@pypackaging.bzl", "pypackaging")
 load(":providers.bzl", "VariantStateInfo")
 
-# Maps @platforms//os constraint values to PEP 508 sys_platform values.
-# Synced with rules_python's pep508_env.bzl sys_platform_select_map.
-SYS_PLATFORM_VALUES = {
-    "@platforms//os:android": "android",
-    "@platforms//os:emscripten": "emscripten",
-    "@platforms//os:freebsd": "freebsd",
-    "@platforms//os:ios": "ios",
-    "@platforms//os:linux": "linux",
-    "@platforms//os:openbsd": "openbsd",
-    "@platforms//os:osx": "darwin",
-    "@platforms//os:wasi": "wasi",
-    "@platforms//os:windows": "win32",
-    "//conditions:default": "",
+# @platforms//os constraint values recognized by pep508_env.
+# Alias labels (such as @platforms//os:macos -> osx) are omitted to avoid
+# duplicate select() conditions.
+_PLATFORMS_OS = (
+    "android",
+    "emscripten",
+    "freebsd",
+    "ios",
+    "linux",
+    "netbsd",
+    "openbsd",
+    "osx",
+    "tvos",
+    "visionos",
+    "wasi",
+    "watchos",
+    "windows",
+)
+
+# @platforms//cpu constraint values recognized by pep508_env.
+# Alias labels (such as arm -> aarch32 and arm64 -> aarch64) are omitted.
+_PLATFORMS_CPU = (
+    "aarch32",
+    "aarch64",
+    "arm64_32",
+    "arm64e",
+    "armv6-m",
+    "armv7",
+    "armv7-m",
+    "armv7e-m",
+    "armv7e-mf",
+    "armv7k",
+    "armv8-m",
+    "cortex-r52",
+    "cortex-r82",
+    "i386",
+    "mips64",
+    "ppc",
+    "ppc32",
+    "ppc64le",
+    "riscv32",
+    "riscv64",
+    "s390x",
+    "wasm32",
+    "wasm64",
+    "x86_32",
+    "x86_64",
+)
+
+PLATFORM_OS_SELECT = {
+    "@platforms//os:" + os: os
+    for os in _PLATFORMS_OS
+} | {"//conditions:default": ""}
+
+PLATFORM_CPU_SELECT = {
+    "@platforms//cpu:" + cpu: cpu
+    for cpu in _PLATFORMS_CPU
+} | {"//conditions:default": ""}
+
+# Maps @platforms//os names to PEP 508 sys_platform values.
+# Non-iOS Apple OSes (tvos, visionos, watchos) stay unmapped until CPython
+# defines official sys.platform / platform.system() values for them.
+_SYS_PLATFORM_BY_OS = {
+    "android": "android",
+    "emscripten": "emscripten",
+    "freebsd": "freebsd",
+    "ios": "ios",
+    "linux": "linux",
+    "netbsd": "netbsd",
+    "openbsd": "openbsd",
+    "osx": "darwin",
+    "wasi": "wasi",
+    "windows": "win32",
 }
 
-# Maps @platforms//os constraint values to PEP 508 os_name values.
-# Synced with rules_python's pep508_env.bzl os_name_select_map.
-# Everything non-Windows is "posix" (including the default).
-OS_NAME_VALUES = {
-    "@platforms//os:windows": "nt",
-    "//conditions:default": "posix",
+# Maps @platforms//os names to PEP 508 platform_system values.
+_PLATFORM_SYSTEM_BY_OS = {
+    "android": "Android",
+    "freebsd": "FreeBSD",
+    "ios": "iOS",
+    "linux": "Linux",
+    "netbsd": "NetBSD",
+    "openbsd": "OpenBSD",
+    "osx": "Darwin",
+    "windows": "Windows",
 }
 
-# Maps @platforms//os constraint values to PEP 508 platform_system values.
-# Synced with rules_python's pep508_env.bzl platform_system_select_map.
-PLATFORM_SYSTEM_VALUES = {
-    "@platforms//os:android": "Android",
-    "@platforms//os:freebsd": "FreeBSD",
-    "@platforms//os:ios": "iOS",
-    "@platforms//os:linux": "Linux",
-    "@platforms//os:netbsd": "NetBSD",
-    "@platforms//os:openbsd": "OpenBSD",
-    "@platforms//os:osx": "Darwin",
-    "@platforms//os:windows": "Windows",
-    "//conditions:default": "",
+# Maps (os, cpu) pairs to CPython's platform.machine() value where it differs
+# from the @platforms//cpu constraint name.
+_PLATFORM_MACHINE_BY_OS_CPU = {
+    # Apple platforms report "arm64" for 64-bit ARM.
+    ("ios", "aarch64"): "arm64",
+    ("ios", "arm64e"): "arm64",
+    ("osx", "aarch64"): "arm64",
+    ("osx", "arm64e"): "arm64",
+    ("tvos", "aarch64"): "arm64",
+    ("tvos", "arm64e"): "arm64",
+    ("visionos", "aarch64"): "arm64",
+    ("visionos", "arm64e"): "arm64",
+    ("watchos", "aarch64"): "arm64",
+    ("watchos", "arm64e"): "arm64",
+    # Windows reports "AMD64", "ARM64", and "x86".
+    ("windows", "aarch64"): "ARM64",
+    ("windows", "i386"): "x86",
+    ("windows", "x86_32"): "x86",
+    ("windows", "x86_64"): "AMD64",
+    # 32-bit Linux and Android report uname -m values ("i686", "armv7l").
+    ("android", "aarch32"): "armv7l",
+    ("android", "armv7"): "armv7l",
+    ("android", "i386"): "i686",
+    ("android", "x86_32"): "i686",
+    ("linux", "aarch32"): "armv7l",
+    ("linux", "armv7"): "armv7l",
+    ("linux", "i386"): "i686",
+    ("linux", "x86_32"): "i686",
+    # BSDs report uname -m values ("amd64", "arm64", "i386", NetBSD "evbarm").
+    ("freebsd", "aarch64"): "arm64",
+    ("freebsd", "x86_32"): "i386",
+    ("freebsd", "x86_64"): "amd64",
+    ("netbsd", "aarch32"): "evbarm",
+    ("netbsd", "aarch64"): "evbarm",
+    ("netbsd", "armv7"): "evbarm",
+    ("netbsd", "x86_32"): "i386",
+    ("netbsd", "x86_64"): "amd64",
+    ("openbsd", "aarch64"): "arm64",
+    ("openbsd", "x86_32"): "i386",
+    ("openbsd", "x86_64"): "amd64",
 }
 
-# Maps platform constraints to PEP 508 platform_machine values.
-#
-# Python's platform.machine() differs by OS for both aarch64 and x86_64:
-#   - aarch64: "aarch64" on Linux, "arm64" on macOS, "ARM64" on Windows
-#   - x86_64:  "x86_64" on Linux/macOS, "AMD64" on Windows
-# We use compound config_settings (OS + CPU) from //pycross/private:BUILD.bazel
-# to resolve the exact CPython value.
-PLATFORM_MACHINE_VALUES = {
-    # OS-specific platform_machine values where Windows/macOS differ from Linux.
-    "@rules_pycross//pycross/private:is_linux_aarch64": "aarch64",
-    "@rules_pycross//pycross/private:is_macos_aarch64": "arm64",
-    "@rules_pycross//pycross/private:is_windows_aarch64": "ARM64",
-    "@rules_pycross//pycross/private:is_windows_x86_64": "AMD64",
-    # Fallback for other OSes on aarch64 (e.g., FreeBSD, Android, iOS).
-    "@platforms//cpu:aarch64": "aarch64",
-    # All other CPUs.
-    "@platforms//cpu:aarch32": "aarch32",
-    "@platforms//cpu:armv7": "armv7",
-    "@platforms//cpu:i386": "i386",
-    "@platforms//cpu:ppc": "ppc",
-    "@platforms//cpu:ppc64le": "ppc64le",
-    "@platforms//cpu:riscv64": "riscv64",
-    "@platforms//cpu:s390x": "s390x",
-    "@platforms//cpu:wasm32": "wasm32",
-    "@platforms//cpu:wasm64": "wasm64",
-    "@platforms//cpu:x86_32": "x86_32",
-    "@platforms//cpu:x86_64": "x86_64",
-    "//conditions:default": "",
-}
+def resolve_platform_markers(os, cpu):
+    """Resolve @platforms OS and CPU constraint names to PEP 508 marker values.
+
+    Args:
+        os: A `@platforms//os` constraint name (e.g., `"linux"`, `"osx"`, `"windows"`), or `""`.
+        cpu: A `@platforms//cpu` constraint name (e.g., `"x86_64"`, `"aarch64"`), or `""`.
+
+    Returns:
+        A struct with `os_name`, `sys_platform`, `platform_system`, and `platform_machine`.
+    """
+    return struct(
+        os_name = "nt" if os == "windows" else "posix",
+        sys_platform = _SYS_PLATFORM_BY_OS.get(os, ""),
+        platform_system = _PLATFORM_SYSTEM_BY_OS.get(os, ""),
+        platform_machine = _PLATFORM_MACHINE_BY_OS_CPU.get((os, cpu), cpu),
+    )
 
 # Maps rules_python libc flag to a libc identifier.
 # Used by the wheel chooser to distinguish manylinux vs musllinux wheels.
@@ -352,11 +431,13 @@ def _pep508_env_impl(ctx):
         flag_ppi,
     )
 
+    pm = resolve_platform_markers(ctx.attr.os, ctx.attr.cpu)
+
     markers = {
-        "os_name": ctx.attr.os_name,
-        "sys_platform": ctx.attr.sys_platform,
-        "platform_machine": ctx.attr.platform_machine,
-        "platform_system": ctx.attr.platform_system,
+        "os_name": pm.os_name,
+        "sys_platform": pm.sys_platform,
+        "platform_machine": pm.platform_machine,
+        "platform_system": pm.platform_system,
         "platform_release": flag_value(ctx.attr._platform_release),
         "platform_version": flag_value(ctx.attr._platform_version),
         "python_version": python_version,
@@ -377,10 +458,8 @@ def _pep508_env_impl(ctx):
 pep508_env = rule(
     implementation = _pep508_env_impl,
     attrs = {
-        "os_name": attr.string(default = ""),
-        "sys_platform": attr.string(default = ""),
-        "platform_machine": attr.string(default = ""),
-        "platform_system": attr.string(default = ""),
+        "os": attr.string(default = ""),
+        "cpu": attr.string(default = ""),
         "_platform_release": attr.label(default = Label("//pycross/settings:pep508_platform_release")),
         "_platform_version": attr.label(default = Label("//pycross/settings:pep508_platform_version")),
         "_python_version": attr.label(default = Label("@rules_python//python/config_settings:python_version_major_minor")),
