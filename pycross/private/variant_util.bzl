@@ -177,7 +177,7 @@ def _fold_variant_level(
             tok = _extract_variant_token(e)
             if not tok:
                 if markers_env != None:
-                    if not pypackaging.markers.evaluate([e], markers_env):
+                    if not pypackaging.markers.evaluate_prepared([e], markers_env):
                         result = "F"
                         break
                     continue
@@ -291,7 +291,8 @@ def fold_variant_marker(
         parse_cache: Optional dict memoizing `{marker: parsed_ast}` across calls
             to avoid repeated `pypackaging.markers.parse` calls.
         active_tokens: Optional precomputed struct from `variant_active_tokens`.
-        markers_env: Optional PEP 508 environment dict used to evaluate
+        markers_env: Optional PEP 508 environment dict (or prepared struct from
+            `pypackaging.markers.prepare_environment`) used to evaluate
             non-variant leaves concretely during analysis-time satisfiability checks.
         open_token_sets: Optional list of normalized token lists for still-open
             conflict sets; negating every token in any open set folds to `"F"`.
@@ -318,8 +319,12 @@ def fold_variant_marker(
     else:
         tree = pypackaging.markers.parse(marker)
 
+    prepared_env = (
+        pypackaging.markers.prepare_environment(markers_env) if type(markers_env) == "dict" else markers_env
+    )
+
     if not has_variant_tok:
-        return "T" if pypackaging.markers.evaluate(tree, markers_env) else "F"
+        return "T" if pypackaging.markers.evaluate_prepared(tree, prepared_env) else "F"
 
     tokens = active_tokens if active_tokens != None else variant_active_tokens(active_qnames, conflict_sets)
     if tokens.contradicted:
@@ -353,7 +358,7 @@ def fold_variant_marker(
                 true_tokens,
                 false_tokens,
                 pairs,
-                markers_env = markers_env,
+                markers_env = prepared_env,
                 open_token_sets = open_token_sets,
                 all_inactive_false = all_inactive_false,
             ) if frame[2] else "T"

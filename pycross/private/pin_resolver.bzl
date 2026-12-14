@@ -17,18 +17,18 @@ Bazel `select()` ambiguity is impossible by construction.
 """
 
 load("@pypackaging.bzl", "pypackaging")
-load(":pep508_marker_values.bzl", "collect_markers", "marker_value_attrs")
+load(":pep508_marker_values.bzl", "collect_prepared_markers", "marker_value_attrs", "prepare_markers")
 load(":providers.bzl", "PinResolutionInfo", "VariantStateInfo")
 load(":variant_util.bzl", "fold_variant_marker", "has_variant_token", "variant_active_tokens", "variant_conflict_pairs")
 
-def _eval_marker(marker, env, parsed_cache):
+def _eval_marker(marker, prepared_env, parsed_cache):
     if not marker:
         return True
     parsed = parsed_cache.get(marker)
     if parsed == None:
         parsed = pypackaging.markers.parse(marker)
         parsed_cache[marker] = parsed
-    return pypackaging.markers.evaluate(parsed, env)
+    return pypackaging.markers.evaluate_prepared(parsed, prepared_env)
 
 def _format_rule(variant, marker, is_fallback = False):
     parts = []
@@ -114,7 +114,9 @@ def resolve_pin_rules(
         touched_sets: Sequence of conflict set suffixes touched by any rule with
             `variant != ""`, ordered by preferred error set first.
         fallback: Optional unconditional fallback slot string (e.g. `"1"`), or `""`.
-        markers_env: PEP 508 environment marker dict (including active `__variant_` tokens).
+        markers_env: PEP 508 environment marker dict (or prepared struct from
+            `pypackaging.markers.prepare_environment`), including active
+            `__variant_` tokens.
         variant_state: Optional `VariantStateInfo` provider (or struct with
             `sets`, `active_items`, `excluded_items`, `open_sets`).
         label: Target label or identifier for ambiguity diagnostics.
@@ -127,6 +129,7 @@ def resolve_pin_rules(
     active_items = variant_state.active_items if variant_state != None else {}
     excluded_items = variant_state.excluded_items if variant_state != None else {}
     open_sets = variant_state.open_sets if variant_state != None else {}
+    prepared_env = prepare_markers(markers_env)
 
     variant_slots = {}
     conflict_free_slots = {}
@@ -135,7 +138,7 @@ def resolve_pin_rules(
     for variant, marker, slot in rules:
         if variant and variant not in active_items:
             continue
-        if not _eval_marker(marker, markers_env, parsed_cache):
+        if not _eval_marker(marker, prepared_env, parsed_cache):
             continue
         desc = _format_rule(variant, marker)
         if variant:
@@ -148,7 +151,7 @@ def resolve_pin_rules(
     cf_fallback_slots = {}
     vp_fallback_slots = {}
     for marker, slot in fallback_rules:
-        if not _eval_marker(marker, markers_env, parsed_cache):
+        if not _eval_marker(marker, prepared_env, parsed_cache):
             continue
         desc = _format_rule("", marker, is_fallback = True)
         if has_variant_token(marker):
@@ -218,7 +221,7 @@ def resolve_pin_rules(
                     mm_slots[slot] = True
                     continue
                 if not has_variant_token(marker):
-                    if _eval_marker(marker, markers_env, parsed_cache):
+                    if _eval_marker(marker, prepared_env, parsed_cache):
                         mm_slots[slot] = True
                     continue
                 vtok = variant_tokens_cache.get(variant)
@@ -239,7 +242,7 @@ def resolve_pin_rules(
                     conflict_pairs = pairs,
                     parse_cache = parsed_cache,
                     active_tokens = vtok,
-                    markers_env = markers_env,
+                    markers_env = prepared_env,
                     open_token_sets = v_open_sets,
                 ) != "F":
                     mm_slots[slot] = True
@@ -249,11 +252,11 @@ def resolve_pin_rules(
                     conflict_pairs = pairs,
                     parse_cache = parsed_cache,
                     active_tokens = base_tokens,
-                    markers_env = markers_env,
+                    markers_env = prepared_env,
                     open_token_sets = base_open_token_sets,
                 ) != "F":
                     mm_slots[slot] = True
-            elif _eval_marker(marker, markers_env, parsed_cache):
+            elif _eval_marker(marker, prepared_env, parsed_cache):
                 mm_slots[slot] = True
 
         for marker, slot in fallback_rules:
@@ -265,11 +268,11 @@ def resolve_pin_rules(
                     conflict_pairs = pairs,
                     parse_cache = parsed_cache,
                     active_tokens = base_tokens,
-                    markers_env = markers_env,
+                    markers_env = prepared_env,
                     open_token_sets = base_open_token_sets,
                 ) != "F":
                     mm_slots[slot] = True
-            elif _eval_marker(marker, markers_env, parsed_cache):
+            elif _eval_marker(marker, prepared_env, parsed_cache):
                 mm_slots[slot] = True
 
     return struct(value = value, mm_slots = mm_slots)
@@ -277,7 +280,7 @@ def resolve_pin_rules(
 def _pycross_pin_resolver_impl(ctx):
     rules = [json.decode(r) for r in ctx.attr.rules]
     fallback_rules = [json.decode(r) for r in ctx.attr.fallback_rules]
-    markers_env = collect_markers(ctx)
+    markers_env = collect_prepared_markers(ctx)
     variant_state = ctx.attr.variants[0][VariantStateInfo] if ctx.attr.variants else None
     result = resolve_pin_rules(
         rules = rules,
