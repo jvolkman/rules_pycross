@@ -756,6 +756,8 @@ bazel run //:gazelle
 
 `:modules_mapping` is built from lock metadata and covers all pinned packages, including `testonly` ones, without downloading wheels during analysis.
 
+For a package built from an sdist or by a `build_target`, the mapping reads the modules from the installed wheel, so building `:modules_mapping` builds that package. Annotate `site_paths` on the package to name its modules without the build.
+
 For a custom package list, use `pycross_modules_mapping(deps = ...)` from `@rules_pycross//pycross:defs.bzl`. Set `testonly = True` when `deps` includes `all_testonly_requirements`.
 
 ---
