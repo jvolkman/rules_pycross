@@ -64,6 +64,10 @@ pycross_modules_mapping(<a href="#pycross_modules_mapping-name">name</a>, <a hre
 Generates a modules_mapping.json file mapping top-level Python import paths to package names.
 This is intended to be used with rules_python_gazelle_plugin to resolve third-party imports.
 
+The mapping comes from the `site_paths` of each package. Where those are not exact (a package
+built from an sdist or by a `build_target`, with no `site_paths` annotation), it reads the paths
+that the install action finds instead, so building this target builds that package.
+
 **ATTRIBUTES**
 
 
