@@ -693,6 +693,57 @@ class WheelInstallerDestinationAndFlagsTest(unittest.TestCase):
             )
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_site_paths_output(self):
+        import json
+        import zipfile
+
+        from pycross.private.tools.wheel_installer import main
+        from pycross.private.tools.wheel_installer import parse_flags
+
+        wheel_path = Path(self.temp_dir) / "pkg-1.0-py3-none-any.whl"
+        with zipfile.ZipFile(wheel_path, "w") as zf:
+            zf.writestr("pkg-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n")
+            zf.writestr(
+                "pkg-1.0.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            zf.writestr("pkg-1.0.dist-info/RECORD", "")
+            zf.writestr("real_pkg/__init__.py", "X = 1\n")
+            zf.writestr("ns/sub_pkg/__init__.py", "")
+            zf.writestr("_ext.cpython-312-x86_64-linux-gnu.so", "")
+            zf.writestr("tests/__init__.py", "")
+
+        patch_path = Path(self.temp_dir) / "add_module.patch"
+        patch_path.write_bytes(b"--- /dev/null\n+++ b/added_by_patch.py\n@@ -0,0 +1 @@\n+Y = 2\n")
+
+        out_dir = Path(self.temp_dir) / "installed_site_paths"
+        site_paths_output = Path(self.temp_dir) / "site_paths.json"
+        main(
+            parse_flags(
+                [
+                    "--wheel",
+                    str(wheel_path),
+                    "--directory",
+                    str(out_dir),
+                    "--install-exclude-glob",
+                    "tests/**",
+                    "--patch",
+                    str(patch_path),
+                    "--site-paths-output",
+                    str(site_paths_output),
+                ]
+            )
+        )
+
+        # The paths are those of the installed tree: without the excluded files, with the patch.
+        self.assertEqual(
+            json.loads(site_paths_output.read_text(encoding="utf-8")),
+            ["_ext.cpython-312-x86_64-linux-gnu.so", "added_by_patch.py", "ns/sub_pkg", "real_pkg"],
+        )
+
+        # No file is written unless the flag is passed.
+        self.assertIsNone(parse_flags(["--wheel", str(wheel_path), "--directory", str(out_dir)]).site_paths_output)
+
     def test_match_install_exclude_glob(self):
         import zipfile
 
