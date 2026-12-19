@@ -2,6 +2,8 @@
 
 load("@pypackaging.bzl", "pypackaging")
 load(":fnmatch.bzl", "compile_glob", "match_compiled_glob")
+load(":pep508_marker_values.bzl", "build_marker_environment", "prepare_markers", "with_extra")
+load(":target_platform.bzl", "compute_supported_tags")
 load(
     ":util.bzl",
     "base_package_key",
@@ -9,11 +11,12 @@ load(
     "format_package_key",
     "has_build_fallback",
     "is_universal_py3_wheel",
+    "marker_uses_extra",
     "normalize_pin_rules",
     "parse_package_key",
     "pin_target_keys",
 )
-load(":variant_util.bzl", "has_variant_token")
+load(":variant_util.bzl", "fold_variant_marker", "has_variant_token")
 
 # Declarative spec for package() annotation fields passed through to resolved packages:
 #   field_name -> (default, mode)
@@ -651,6 +654,8 @@ def _add_ungated_fallbacks(pins):
         if any([not r.get("variant") and not has_variant_token(r.get("marker", "")) for r in pin]):
             continue
         keys = pin_target_keys(pin)
+        if not keys:
+            continue
         if len(keys) == 1:
             fallback = keys[0]
         else:
@@ -821,12 +826,208 @@ def _apply_wheel_rules(packages_by_key, pkg_index, wheel_rules, wheel_rule_match
                 avail_desc,
             ))
 
+_UNKNOWN_ENV_MARKER_VARS = {
+    "dependency_groups": True,
+    "extras": True,
+    "platform_release": True,
+    "platform_version": True,
+}
+
+def _compile_environments(environments):
+    """Precompute PEP 425 tag priority maps and PEP 508 marker contexts for workspace environments."""
+    if not environments:
+        return None
+    compiled = []
+    for env in environments:
+        os_name = env["os"]
+        cpu = env["cpu"]
+        py_raw = env["python_version"]
+        impl = env.get("implementation") or "cpython"
+        raw_libc = env.get("libc") or ("glibc" if os_name == "linux" else "")
+        libc = "" if raw_libc == "none" else raw_libc
+        raw_markers = build_marker_environment(
+            os_name,
+            cpu,
+            py_raw,
+            implementation_name = impl,
+        )
+        py_minor = raw_markers["python_version"]
+        version_range = (
+            pypackaging.specifiers.to_range(pypackaging.specifiers.parse("~=" + py_minor + ".0")) if py_raw.count(".") == 1 else None
+        )
+        supported = compute_supported_tags(
+            sys_platform = raw_markers["sys_platform"],
+            platform_machine = raw_markers["platform_machine"],
+            python_version = py_minor,
+            implementation_name = impl,
+            libc = libc,
+            glibc_version = env.get("glibc_version") or "",
+            musl_version = env.get("musl_version") or "",
+            macos_version = env.get("macos_version") or "",
+            freethreaded = bool(env.get("freethreaded", False)),
+        )
+        compiled.append(struct(
+            tag_priority = supported.tag_priority,
+            raw_markers = raw_markers,
+            prepared = prepare_markers(raw_markers),
+            version_range = version_range,
+            extra_cache = {},
+        ))
+    return struct(
+        envs = compiled,
+        eval_cache = {},
+        parse_cache = {},
+        extra_flag_cache = {},
+    )
+
+def _env_marker_context(ce, eff_extra):
+    if not eff_extra:
+        return ce.prepared
+    cached = ce.extra_cache.get(eff_extra)
+    if cached != None:
+        return cached
+    prepared = prepare_markers(with_extra(ce.raw_markers, eff_extra))
+    ce.extra_cache[eff_extra] = prepared
+    return prepared
+
+def _marker_matches_any_env(marker, extra, env_ctx):
+    """Return True if `marker` is not definitely false across every declared environment."""
+    if not marker:
+        return True
+    eff_extra = extra if (extra and marker_uses_extra(marker, cache = env_ctx.extra_flag_cache)) else ""
+    ckey = (marker, eff_extra)
+    cached = env_ctx.eval_cache.get(ckey)
+    if cached != None:
+        return cached
+    for ce in env_ctx.envs:
+        folded = fold_variant_marker(
+            marker,
+            parse_cache = env_ctx.parse_cache,
+            markers_env = _env_marker_context(ce, eff_extra),
+            unknown_vars = _UNKNOWN_ENV_MARKER_VARS,
+            version_range = ce.version_range,
+        )
+        if folded != "F":
+            env_ctx.eval_cache[ckey] = True
+            return True
+    env_ctx.eval_cache[ckey] = False
+    return False
+
+def _prune_entry_marker_deps(entry, env_ctx):
+    """Drop `marker_dependencies` edges (and corresponding `all_dependency_keys`) false on all envs."""
+    resolved_pkg = entry.resolved_package
+    marker_deps = resolved_pkg.get("marker_dependencies", [])
+    if not marker_deps:
+        return entry
+    pkg_extra = parse_package_key(entry.key).extra
+    kept = [
+        md
+        for md in marker_deps
+        if _marker_matches_any_env(md.get("marker", ""), pkg_extra, env_ctx)
+    ]
+    if len(kept) == len(marker_deps):
+        return entry
+    resolved_pkg["marker_dependencies"] = kept
+    all_deps = []
+    seen = {}
+    for dep_key in resolved_pkg.get("extra_build_tools", []):
+        if dep_key not in seen:
+            seen[dep_key] = True
+            all_deps.append(dep_key)
+    for md in kept:
+        dep_key = md["key"]
+        if dep_key not in seen:
+            seen[dep_key] = True
+            all_deps.append(dep_key)
+    return struct(
+        resolved_package = resolved_pkg,
+        all_dependency_keys = all_deps,
+        wheel_candidate_files = entry.wheel_candidate_files,
+        sdist_file_obj = entry.sdist_file_obj,
+        key = entry.key,
+    )
+
+def _prune_workspace_environments(packages_by_key, env_ctx):
+    """Prune unreachable marker edges, non-winning wheels, and covered sdist fallbacks in place."""
+    for pkg_key in sorted(packages_by_key.keys()):
+        entry = _prune_entry_marker_deps(packages_by_key[pkg_key], env_ctx)
+        packages_by_key[pkg_key] = entry
+        resolved_pkg = entry.resolved_package
+        if parse_package_key(pkg_key).extra:
+            continue
+        if resolved_pkg.get("build_mode") == "always" or resolved_pkg.get("build_target"):
+            continue
+        candidates = resolved_pkg.get("wheel_candidates", [])
+        if not candidates:
+            continue
+
+        if len(candidates) == 1 and is_universal_py3_wheel(candidates[0]["filename"]):
+            all_covered = True
+        else:
+            parsed_tags = [
+                (c["filename"], pypackaging.utils.parse_wheel_filename(c["filename"]).tags)
+                for c in candidates
+            ]
+            winners = {}
+            all_covered = True
+            for ce in env_ctx.envs:
+                matches = pypackaging.tags.select_compatible(ce.tag_priority, parsed_tags)
+                if matches:
+                    winners[matches[0]] = True
+                else:
+                    all_covered = False
+            if len(winners) != len(candidates):
+                resolved_pkg["wheel_candidates"] = [
+                    c
+                    for c in candidates
+                    if c["filename"] in winners
+                ]
+            if not winners and not has_build_fallback(resolved_pkg):
+                resolved_pkg["wheel_unavailable"] = True
+
+        if all_covered and resolved_pkg.get("build_mode") == "auto":
+            resolved_pkg["build_mode"] = "never"
+
+def _prune_pin_rules(pin_val, env_ctx):
+    """Drop pin rules whose markers are false on all declared environments.
+
+    When all rules are pruned, returns `[]` so the thin repo emits an omitted
+    pin (`//:_empty_library` for library targets) without referencing dead
+    spokes. When a variant-bearing rule survives alongside pruned rules, pruned
+    rules are retained as target-less (`target = ""`) sentinels so
+    `pycross_pin_resolver` preserves `_omitted` vs `_unavailable` semantics.
+    """
+    if type(pin_val) == "string":
+        return pin_val
+    kept = []
+    pruned = []
+    for rule in pin_val:
+        if _marker_matches_any_env(rule.get("marker", ""), "", env_ctx):
+            kept.append(rule)
+        else:
+            pruned.append(rule)
+    if not pruned:
+        return pin_val
+    if not kept:
+        return []
+    has_variant_kept = any([
+        bool(r.get("variant")) or has_variant_token(r.get("marker", ""))
+        for r in kept
+    ])
+    if has_variant_kept:
+        for rule in pruned:
+            sentinel = dict(rule)
+            sentinel["target"] = ""
+            kept.append(sentinel)
+    return normalize_pin_rules(kept)
+
 def _prepare_workspace_base(
         lock_model_packages,
         local_wheels_by_pkg,
         annotations_data,
         wheel_rules = None,
-        wheel_rule_matches = None):
+        wheel_rule_matches = None,
+        env_ctx = None):
     """Resolve base packages, remote files, annotations, wheel rules, and cycles once per workspace.
 
     Leaves `lock_model_packages` unmodified so it can be shared across members.
@@ -880,11 +1081,20 @@ def _prepare_workspace_base(
             wheel_rule_matches = wheel_rule_matches,
         )
 
+    if env_ctx != None:
+        _prune_workspace_environments(packages_by_key, env_ctx)
+
     resolved_keys = sorted(packages_by_key.keys())
     repos = {}
     for k in resolved_keys:
         entry = packages_by_key[k]
-        repos.update(entry.wheel_candidate_files)
+        if env_ctx != None:
+            for cand in entry.resolved_package.get("wheel_candidates", []):
+                file_ref = cand.get("file_reference")
+                if file_ref and "key" in file_ref and file_ref["key"] in entry.wheel_candidate_files:
+                    repos[file_ref["key"]] = entry.wheel_candidate_files[file_ref["key"]]
+        else:
+            repos.update(entry.wheel_candidate_files)
         if entry.resolved_package["sdist_file"] and entry.sdist_file_obj:
             repos[entry.resolved_package["sdist_file"]["key"]] = entry.sdist_file_obj
     base_remote_files = {k: repos[k] for k in sorted(repos.keys())}
@@ -903,6 +1113,7 @@ def _prepare_workspace_base(
         resolved_packages = base_resolved_packages,
         remote_files = base_remote_files,
         cycle_groups = base_cycle_groups,
+        env_ctx = env_ctx,
     )
 
 def _resolve_member(
@@ -912,12 +1123,16 @@ def _resolve_member(
         transitive_testonly = False,
         ungated_fallback = False):
     """Resolve one member repo on top of a precomputed workspace base without mutating `base`."""
+    env_ctx = getattr(base, "env_ctx", None)
     raw_pins = lock_model_data.get("pins", {})
     pins = {}
     for k, v in raw_pins.items():
         parts = parse_package_key(k)
         name = "{}[{}]".format(parts.name, parts.extra) if parts.extra else parts.name
-        pins[name] = normalize_pin_rules(v) if type(v) == "list" else v
+        normalized_pin = normalize_pin_rules(v) if type(v) == "list" else v
+        if env_ctx != None:
+            normalized_pin = _prune_pin_rules(normalized_pin, env_ctx)
+        pins[name] = normalized_pin
 
     # Synthesize member-only extra packages referenced by pins and absent from base.
     # Synthesized extras have no remote files and in-degree 0, so they cannot
@@ -954,6 +1169,8 @@ def _resolve_member(
                 None,
                 member_context,
             )
+            if env_ctx != None:
+                entry = _prune_entry_marker_deps(entry, env_ctx)
             member_extra_entries[next_key] = entry
             for dep_key in entry.all_dependency_keys:
                 if dep_key not in base.packages_by_key and dep_key not in member_enqueued:
@@ -974,6 +1191,12 @@ def _resolve_member(
     testonly_pin_names = lock_model_data.get("testonly_pins", [])
     testonly_pins_set = {p: True for p in testonly_pin_names}
     env_packages = lock_model_data.get("env_packages", {})
+    if env_ctx != None and env_packages:
+        env_packages = {
+            k: m
+            for k, m in env_packages.items()
+            if _marker_matches_any_env(m, "", env_ctx)
+        }
 
     if include_transitive:
         if member_extra_entries:
@@ -1007,11 +1230,6 @@ def _resolve_member(
         for package_pin_name, keys_dict in resolved_keys_by_name.items():
             if package_pin_name in pins:
                 continue
-            is_testonly = transitive_testonly and not [
-                k
-                for k in keys_dict.keys()
-                if k in non_testonly_reachable_keys
-            ]
             fork_rules = []
             seen_markers = {}
             for base_key in sorted(keys_dict.keys()):
@@ -1020,8 +1238,23 @@ def _resolve_member(
                     seen_markers[marker] = True
                     fork_rules.append({"target": base_key, "marker": marker})
             if fork_rules and len(fork_rules) == len(keys_dict):
-                pins[package_pin_name] = normalize_pin_rules(fork_rules)
+                pin_val = normalize_pin_rules(fork_rules)
+                if env_ctx != None:
+                    pin_val = _prune_pin_rules(pin_val, env_ctx)
+                surviving_keys = pin_target_keys(pin_val)
+                if not surviving_keys:
+                    continue
+                pins[package_pin_name] = pin_val
             else:
+                if env_ctx != None:
+                    keys_dict = {
+                        k: True
+                        for k in keys_dict
+                        if _marker_matches_any_env(fork_markers.get(k, ""), "", env_ctx)
+                    }
+                    if not keys_dict:
+                        continue
+                surviving_keys = keys_dict.keys()
                 if len(keys_dict) > 1:
                     version_tuples = [
                         (pypackaging.version.parse(parse_package_key(k).version).key, k)
@@ -1034,6 +1267,11 @@ def _resolve_member(
                 else:
                     chosen_key = keys_dict.keys()[0]
                 pins[package_pin_name] = chosen_key
+            is_testonly = transitive_testonly and not [
+                k
+                for k in surviving_keys
+                if k in non_testonly_reachable_keys
+            ]
             if is_testonly and package_pin_name in pins:
                 testonly_pins_set[package_pin_name] = True
 
@@ -1060,7 +1298,8 @@ def resolve(
         transitive_testonly = False,
         ungated_fallback = False,
         wheel_rules = None,
-        wheel_rule_matches = None):
+        wheel_rule_matches = None,
+        environments = None):
     """Resolves dependencies from lock model data.
 
     Args:
@@ -1074,17 +1313,22 @@ def resolve(
             need their tools whichever variant, if any, is selected).
         wheel_rules: Optional list of per-wheel customization rule dicts.
         wheel_rule_matches: Optional mutable dict populated with per-rule match statistics.
+        environments: Optional list of concrete target environment dicts (from
+            `<fmt>.environment()`) used to prune non-winning wheels, covered sdist
+            fallbacks, and unsatisfiable marker edges/pin rules.
 
     Returns:
         Struct of resolved lock data.
     """
     local_wheels_by_pkg = _parse_local_wheels(local_wheels)
+    env_ctx = _compile_environments(environments)
     base = _prepare_workspace_base(
         lock_model_data.get("packages", {}),
         local_wheels_by_pkg,
         annotations_data,
         wheel_rules = wheel_rules,
         wheel_rule_matches = wheel_rule_matches,
+        env_ctx = env_ctx,
     )
     return _resolve_member(
         lock_model_data = lock_model_data,
@@ -1100,7 +1344,8 @@ def resolve_workspace(
         annotations_data = None,
         shared_packages = False,
         wheel_rules = None,
-        wheel_rule_matches = None):
+        wheel_rule_matches = None,
+        environments = None):
     """Resolve all member lock models for a workspace, hoisting base work when packages are shared.
 
     Args:
@@ -1114,6 +1359,9 @@ def resolve_workspace(
             collection, base resolution, and cycle detection run once.
         wheel_rules: Optional list of per-wheel customization rule dicts.
         wheel_rule_matches: Optional mutable dict populated with per-rule match statistics.
+        environments: Optional list of concrete target environment dicts (from
+            `<fmt>.environment()`) used to prune non-winning wheels, covered sdist
+            fallbacks, and unsatisfiable marker edges/pin rules.
 
     Returns:
         Dict mapping each member's `name` to its resolved lock dict.
@@ -1122,6 +1370,7 @@ def resolve_workspace(
         return {}
 
     local_wheels_by_pkg = _parse_local_wheels(local_wheels)
+    env_ctx = _compile_environments(environments)
     shared_base = None
     if shared_packages:
         shared_base = _prepare_workspace_base(
@@ -1130,6 +1379,7 @@ def resolve_workspace(
             annotations_data,
             wheel_rules = wheel_rules,
             wheel_rule_matches = wheel_rule_matches,
+            env_ctx = env_ctx,
         )
 
     defer_member_wheel_validation = not shared_packages and len(member_entries) > 1 and bool(wheel_rules)
@@ -1169,6 +1419,7 @@ def resolve_workspace(
                 annotations_data,
                 wheel_rules = effective_wheel_rules,
                 wheel_rule_matches = ws_rule_matches,
+                env_ctx = env_ctx,
             )
         resolved = _resolve_member(
             lock_model_data = entry.lock_model_data,

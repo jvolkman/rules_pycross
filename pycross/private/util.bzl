@@ -123,12 +123,12 @@ def pin_target_keys(pin_val):
         A list of unique target key strings in first-seen order.
     """
     if type(pin_val) == "string":
-        return [pin_val]
+        return [pin_val] if pin_val else []
     seen = {}
     result = []
     for rule in pin_val:
         target = rule["target"]
-        if target not in seen:
+        if target and target not in seen:
             seen[target] = True
             result.append(target)
     return result
@@ -160,9 +160,10 @@ def normalize_pin_rules(rules):
         if key in seen:
             continue
         seen[key] = True
-        targets[target] = True
-        if not variant and not marker and not fallback:
-            has_unconditional = True
+        if target:
+            targets[target] = True
+            if not variant and not marker and not fallback:
+                has_unconditional = True
         entry = {"target": target}
         if variant:
             entry["variant"] = variant
@@ -381,8 +382,9 @@ def is_universal_py3_wheel(filename):
 def is_wheel_platform_specific(pkg):
     """Whether a resolved package's wheel selection alone can fail on some target platforms.
 
-    True when the package has wheel candidates, no sdist/build_target fallback,
-    and no universal py3-none-any candidate.
+    True when the package has no remaining wheels and no fallback after
+    environment pruning, or when it has wheel candidates, no sdist/build_target
+    fallback, and no universal py3-none-any candidate.
 
     Args:
         pkg: A resolved package dict (or slimmed thin-repo package dict).
@@ -392,6 +394,8 @@ def is_wheel_platform_specific(pkg):
     """
     if "wheel_platform_specific" in pkg:
         return pkg["wheel_platform_specific"]
+    if pkg.get("wheel_unavailable"):
+        return True
     candidates = pkg.get("wheel_candidates", [])
     if not candidates or has_build_fallback(pkg):
         return False

@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace-level `<fmt>.environment()` filtering.** Opt-in tag on `uv`,
+  `pdm`, `poetry`, and `pylock` extensions declaring concrete target
+  environments (`os`, `cpu`, `python_versions`, optional `libc`/versions,
+  `freethreaded`, `implementation`) to prune non-winning wheels, fully-covered
+  sdist fallbacks, and unsatisfiable marker edges/pin rules while keeping
+  unconfigured workspaces unchanged.
+
 ### Changed
 
 - **Resolve marker-omitted library targets to an empty `py_library`.** When every

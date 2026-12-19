@@ -145,6 +145,65 @@ def marker_has_env_predicates(marker, parse_cache = None):
                 return True
     fail("marker_has_env_predicates exceeded step bound: " + marker)
 
+_FULL_VERSION_VARS = ("python_full_version", "implementation_version")
+_SPECIFIER_VERSION_OPS = ("<", "<=", ">", ">=", "==", "!=", "~=")
+_ASCII_WHITESPACE = " \t\n\r\f\v"
+
+def _try_specifier_range(op, rhs_val):
+    """Parse `op + rhs_val` with PEP 508 version-specifier rules and return its range, or None."""
+    if op not in _SPECIFIER_VERSION_OPS:
+        return None
+    ver = rhs_val.strip(_ASCII_WHITESPACE)
+    if not ver:
+        return None
+    if ver.endswith(".*"):
+        if op != "==" and op != "!=":
+            return None
+        stem = ver[:-2]
+        if not stem or stem != stem.strip() or not stem[-1].isdigit():
+            return None
+        v = pypackaging.version.try_parse(stem)
+        if v == None or v.pre != None or v.post != None or v.dev != None or v.local != None:
+            return None
+    else:
+        v = pypackaging.version.try_parse(ver)
+        if v == None:
+            return None
+        if v.local != None and op != "==" and op != "!=":
+            return None
+        if op == "~=" and len(v.release) < 2:
+            return None
+    return pypackaging.specifiers.to_range(pypackaging.specifiers.parse(op + ver))
+
+def _eval_env_leaf(leaf, markers_env, unknown_vars = None, version_range = None):
+    """Evaluate a non-variant PEP 508 leaf comparison to `"T"`, `"F"`, or `"N"` (unknown)."""
+    if unknown_vars == None and version_range == None:
+        return "T" if pypackaging.markers.evaluate_prepared([leaf], markers_env) else "F"
+
+    lhs, op, rhs = leaf
+    lhs_var = lhs.type == "variable"
+    rhs_var = rhs.type == "variable"
+    if unknown_vars:
+        if (lhs_var and lhs.value in unknown_vars) or (rhs_var and rhs.value in unknown_vars):
+            return "N"
+
+    if version_range != None:
+        lhs_full = lhs_var and lhs.value in _FULL_VERSION_VARS
+        rhs_full = rhs_var and rhs.value in _FULL_VERSION_VARS
+        if lhs_full or rhs_full:
+            if not lhs_full or rhs.type != "string":
+                return "N"
+            spec_range = _try_specifier_range(op, rhs.value)
+            if spec_range == None:
+                return "N"
+            if pypackaging.ranges.is_subset(version_range, spec_range):
+                return "T"
+            if pypackaging.ranges.is_disjoint(version_range, spec_range):
+                return "F"
+            return "N"
+
+    return "T" if pypackaging.markers.evaluate_prepared([leaf], markers_env) else "F"
+
 def _fold_variant_level(
         elements,
         true_tokens,
@@ -152,7 +211,9 @@ def _fold_variant_level(
         conflict_pairs,
         markers_env = None,
         open_token_sets = None,
-        all_inactive_false = False):
+        all_inactive_false = False,
+        unknown_vars = None,
+        version_range = None):
     """Fold one parenthesized marker level into `"T"`, `"F"`, `"V"`, or `"N"`."""
     groups = [[]]
     for e in elements:
@@ -177,9 +238,12 @@ def _fold_variant_level(
             tok = _extract_variant_token(e)
             if not tok:
                 if markers_env != None:
-                    if not pypackaging.markers.evaluate_prepared([e], markers_env):
+                    leaf_val = _eval_env_leaf(e, markers_env, unknown_vars, version_range)
+                    if leaf_val == "F":
                         result = "F"
                         break
+                    if leaf_val == "N" and result == "T":
+                        result = "N"
                     continue
                 if result == "T":
                     result = "N"
@@ -270,7 +334,9 @@ def fold_variant_marker(
         active_tokens = None,
         markers_env = None,
         open_token_sets = None,
-        all_inactive_false = False):
+        all_inactive_false = False,
+        unknown_vars = None,
+        version_range = None):
     """Fold a PEP 508 marker over uv conflict variant tokens into `"T"`, `"F"`, `"V"`, or `"N"`.
 
     Evaluates `__variant_<qname>` comparisons under optional fixed variant
@@ -298,6 +364,11 @@ def fold_variant_marker(
             conflict sets; negating every token in any open set folds to `"F"`.
         all_inactive_false: If True, treat every variant token absent from
             `true_tokens` as false (for closed-world variant eligibility checks).
+        unknown_vars: Optional dict `{var_name: True}` of non-variant marker
+            variables treated as unknown (`"N"`) even when `markers_env` is set.
+        version_range: Optional `pypackaging.ranges` range covering the possible
+            `python_full_version` / `implementation_version` values (used when
+            an environment specifies only `X.Y` instead of an exact patch).
 
     Returns:
         - `"T"` if always true under the given assumptions.
@@ -323,7 +394,7 @@ def fold_variant_marker(
         pypackaging.markers.prepare_environment(markers_env) if type(markers_env) == "dict" else markers_env
     )
 
-    if not has_variant_tok:
+    if not has_variant_tok and unknown_vars == None and version_range == None:
         return "T" if pypackaging.markers.evaluate_prepared(tree, prepared_env) else "F"
 
     tokens = active_tokens if active_tokens != None else variant_active_tokens(active_qnames, conflict_sets)
@@ -361,6 +432,8 @@ def fold_variant_marker(
                 markers_env = prepared_env,
                 open_token_sets = open_token_sets,
                 all_inactive_false = all_inactive_false,
+                unknown_vars = unknown_vars,
+                version_range = version_range,
             ) if frame[2] else "T"
         )
         if not stack:

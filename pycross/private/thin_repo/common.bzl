@@ -38,6 +38,25 @@ def is_key_wheel_platform_specific(packages, pkg_key):
         return is_wheel_platform_specific(packages.get(base_package_key(pkg_key), {}))
     return False
 
+def is_key_wheel_unavailable(packages, pkg_key):
+    """Return whether a slot key (or its base package) had all wheels pruned with no fallback.
+
+    Args:
+        packages: Slimmed member packages dict keyed by slot key, or None.
+        pkg_key: Slot key to inspect (may include an extra).
+
+    Returns:
+        True when no wheel remains and no sdist/build_target fallback is enabled.
+    """
+    if packages == None:
+        return False
+    if packages.get(pkg_key, {}).get("wheel_unavailable"):
+        return True
+    parts = parse_package_key(pkg_key)
+    if parts.extra:
+        return bool(packages.get(base_package_key(pkg_key), {}).get("wheel_unavailable"))
+    return False
+
 def effective_base_pin(group):
     """Return the effective base pin value for a grouped pin.
 
@@ -51,8 +70,9 @@ def effective_base_pin(group):
             (dict mapping extra name to pin value).
 
     Returns:
-        A bare slot key string, a normalized list of rule dicts, or None if no
-        rules exist.
+        A bare slot key string, a normalized list of rule dicts (`[]` when
+        `extras` is non-empty and all base/extra rules were pruned), or None
+        when `extras` is empty and `base_target` is None.
     """
     base_pin = group["base_target"]
     extras = group["extras"]
@@ -66,7 +86,7 @@ def effective_base_pin(group):
         base_rules = [{"target": base_pin}] if type(base_pin) == "string" else base_pin
         for r in base_rules:
             rules.append(r)
-            if not r.get("variant") and not r.get("marker"):
+            if r["target"] and not r.get("variant") and not r.get("marker"):
                 if r.get("fallback"):
                     has_fallback = True
                 else:
@@ -75,19 +95,20 @@ def effective_base_pin(group):
     for _extra_name, extra_pin in sorted(extras.items()):
         extra_rules = [{"target": extra_pin}] if type(extra_pin) == "string" else extra_pin
         for r in extra_rules:
+            has_target = bool(r["target"])
             is_fb = bool(r.get("fallback"))
-            is_uncond_fb = is_fb and not r.get("variant") and not r.get("marker")
-            is_uncond = not r.get("variant") and not r.get("marker") and not is_fb
+            is_uncond_fb = has_target and is_fb and not r.get("variant") and not r.get("marker")
+            is_uncond = has_target and not r.get("variant") and not r.get("marker") and not is_fb
             if is_uncond_fb and (has_fallback or has_uncond_base):
                 continue
             if is_uncond and has_uncond_base:
                 continue
             lifted = dict(r)
-            lifted["target"] = base_package_key(r["target"])
+            lifted["target"] = base_package_key(r["target"]) if has_target else ""
             rules.append(lifted)
             if is_uncond_fb:
                 has_fallback = True
             elif is_uncond:
                 has_uncond_base = True
 
-    return normalize_pin_rules(rules) if rules else None
+    return normalize_pin_rules(rules) if rules else []

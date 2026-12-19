@@ -389,6 +389,8 @@ bzl_library(
     srcs = ["lock_resolver.bzl"],
     deps = [
         ":fnmatch",
+        ":pep508_marker_values",
+        ":target_platform",
         ":util",
         ":variant_util",
         "@pypackaging.bzl//:pypackaging",
@@ -446,8 +448,11 @@ bzl_library(
         ":lock_common",
         ":lock_repo_creation",
         ":lock_resolver",
+        ":pep508_marker_values",
         ":util",
         "@bazel_features//:features",
+        "@pypackaging.bzl//:pypackaging",
+        "@rules_pycross_internal_config//:defaults",
     ],
 )
 

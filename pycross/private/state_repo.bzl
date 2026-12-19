@@ -78,6 +78,8 @@ def _merge_package_entries(entries):
                 updated["wheel_mods"] = wc["wheel_mods"]
                 seen_candidates[wc["filename"]] = updated
     merged["wheel_candidates"] = sorted(seen_candidates.values(), key = lambda w: w["filename"])
+    if merged.get("wheel_candidates") or has_build_fallback(merged):
+        merged.pop("wheel_unavailable", None)
 
     return merged
 
@@ -251,10 +253,13 @@ def slim_member_lock(
             mapped_rules = []
             for rule in pin_val:
                 pkg_key = rule["target"]
-                kept_pkg_keys[pkg_key] = True
-                kept_pkg_keys[base_package_key(pkg_key)] = True
                 mapped = dict(rule)
-                mapped["target"] = cycle_node_key(pkg_key, slots.get(pkg_key, ""))
+                if pkg_key:
+                    kept_pkg_keys[pkg_key] = True
+                    kept_pkg_keys[base_package_key(pkg_key)] = True
+                    mapped["target"] = cycle_node_key(pkg_key, slots.get(pkg_key, ""))
+                else:
+                    mapped["target"] = ""
                 mapped_rules.append(mapped)
             pins[pin_name] = normalize_pin_rules(mapped_rules)
 
@@ -268,6 +273,8 @@ def slim_member_lock(
         slim_pkg = {}
         if is_wheel_platform_specific(merged_pkg):
             slim_pkg["wheel_platform_specific"] = True
+        if merged_pkg.get("wheel_unavailable"):
+            slim_pkg["wheel_unavailable"] = True
         if parts.extra and merged_pkg.get("wheel_candidates"):
             slim_pkg["extras_proxy"] = False
         has_sdist = has_resolved_sdist(merged_pkg, merged_repo_map)

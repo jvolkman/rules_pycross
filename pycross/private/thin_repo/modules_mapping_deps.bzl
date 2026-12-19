@@ -8,7 +8,7 @@ load(
     "slot_key_id",
     "spoke_slot_label",
 )
-load(":common.bzl", "is_key_wheel_platform_specific")
+load(":common.bzl", "is_key_wheel_platform_specific", "is_key_wheel_unavailable")
 
 def modules_mapping_deps(pin_plans, packages, workspace_name):
     """Compute conditional `deps` lines for `pycross_modules_mapping`.
@@ -41,9 +41,12 @@ def modules_mapping_deps(pin_plans, packages, workspace_name):
     for pin_name in sorted(pin_plans.keys()):
         plan = pin_plans[pin_name]
         if plan.unconditional != None:
-            unconditional[_raw_or_maybe(plan.unconditional)] = True
+            if not is_key_wheel_unavailable(packages, plan.unconditional):
+                unconditional[_raw_or_maybe(plan.unconditional)] = True
             continue
         for idx, slot_key in enumerate(plan.slots):
+            if is_key_wheel_unavailable(packages, slot_key):
+                continue
             dep_label = _raw_or_maybe(slot_key)
             cond = (
                 member_pin_mm_slot_label(plan.resolver, idx) if plan.has_variants else member_pin_slot_label(plan.resolver, idx)

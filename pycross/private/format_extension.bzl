@@ -11,6 +11,13 @@ for backend extensions.
 """
 
 load("@bazel_features//:features.bzl", "bazel_features")
+load("@pypackaging.bzl", "pypackaging")
+load(
+    "@rules_pycross_internal_config//:defaults.bzl",
+    _default_glibc_version = "glibc_version",
+    _default_macos_version = "macos_version",
+    _default_musl_version = "musl_version",
+)
 load(
     ":lock_common.bzl",
     "process_workspaces",
@@ -18,6 +25,7 @@ load(
 )
 load(":lock_repo_creation.bzl", "create_repos")
 load(":lock_resolver.bzl", "PASSTHROUGH_PACKAGE_ATTRS", "resolve_workspace")
+load(":pep508_marker_values.bzl", "PLATFORMS_CPU", "PLATFORMS_OS")
 load(":util.bzl", "canonicalize_package_key", "parse_flag_arg", "parse_package_key")
 
 # Shared attrs for workspace tags.
@@ -230,6 +238,75 @@ WHEEL_ATTRS = dict(
     ),
 )
 
+# Attrs for the environment tag.
+ENVIRONMENT_ATTRS = dict(
+    workspace = attr.string(
+        doc = (
+            "The workspace name (optional if the declaring module defines one workspace). " +
+            "Use `\"*\"` to apply across all workspaces declared by this module."
+        ),
+    ),
+    os = attr.string(
+        mandatory = True,
+        doc = "Target `@platforms//os` constraint name (e.g. `\"linux\"`, `\"osx\"`, `\"windows\"`).",
+    ),
+    cpu = attr.string(
+        mandatory = True,
+        doc = "Target `@platforms//cpu` constraint name (e.g. `\"x86_64\"`, `\"aarch64\"`).",
+    ),
+    python_versions = attr.string_list(
+        mandatory = True,
+        doc = (
+            "Non-empty list of Python versions (e.g. `[\"3.12\"]` or `[\"3.12.8\"]`) supported on " +
+            "this environment. `X.Y` covers final `X.Y.0+` releases; pass the full string (e.g. " +
+            "`\"3.15.0a3\"`) when matching prerelease `python_full_version` markers."
+        ),
+    ),
+    libc = attr.string(
+        default = "",
+        values = ["", "glibc", "musl", "none"],
+        doc = (
+            "Linux C library (`\"glibc\"`, `\"musl\"`, or `\"none\"` for bare `linux_<arch>` tags). " +
+            "Defaults to `\"glibc\"` when `os = \"linux\"`; invalid on other operating systems."
+        ),
+    ),
+    glibc_version = attr.string(
+        default = "",
+        doc = (
+            "Target glibc version (`\"2.X\"`) when `os = \"linux\"` and `libc = \"glibc\"`. " +
+            "Defaults to the value configured in `pycross.configure_toolchains()`."
+        ),
+    ),
+    musl_version = attr.string(
+        default = "",
+        doc = (
+            "Target musl version (`\"X.Y\"`) when `os = \"linux\"` and `libc = \"musl\"`. " +
+            "Defaults to the value configured in `pycross.configure_toolchains()`."
+        ),
+    ),
+    macos_version = attr.string(
+        default = "",
+        doc = (
+            "Target macOS version (`\"X.Y\"`) when `os = \"osx\"`. " +
+            "Defaults to the value configured in `pycross.configure_toolchains()`."
+        ),
+    ),
+    freethreaded = attr.bool(
+        default = False,
+        doc = "Whether the target interpreter is free-threaded (CPython only, selecting `cpXYt` ABIs).",
+    ),
+    implementation = attr.string(
+        default = "cpython",
+        values = ["cpython", "pypy"],
+        doc = "Target Python implementation (`\"cpython\"` or `\"pypy\"`).",
+    ),
+)
+
+_PLATFORMS_OS_SET = {v: True for v in PLATFORMS_OS}
+_PLATFORMS_CPU_SET = {v: True for v in PLATFORMS_CPU}
+_OS_ALIASES = {"darwin": "osx", "macos": "osx", "win32": "windows"}
+_CPU_ALIASES = {"amd64": "x86_64", "arm": "aarch32", "arm64": "aarch64", "x64": "x86_64"}
+
 _WHEEL_PATH_ATTRS = ("site_paths", "bin_paths", "data_paths", "include_paths")
 
 _DEP_PACKAGE_ATTRS = ("extra_build_tools", "ignore_dependencies", "extra_dependencies")
@@ -373,27 +450,13 @@ def _collect_package_and_wheel_tags(modules, module_workspaces, workspaces):
 
         for tag in getattr(module.tags, "wheel", []):
             ws_name = getattr(tag, "workspace", "")
-            is_wildcard_ws = False
-            if not ws_name:
-                if len(workspaces_in_module) != 1:
-                    fail("wheel '{}' must specify workspace (module defines workspaces: {})".format(
-                        tag.package,
-                        ", ".join(workspaces_in_module) if workspaces_in_module else "none",
-                    ))
-                target_workspaces = [workspaces_in_module[0]]
-            elif ws_name == "*":
-                if not workspaces_in_module:
-                    fail("wheel '{}' with workspace = '*' requires at least one workspace declared by this module".format(tag.package))
-                target_workspaces = [w for w in workspaces_in_module if w in workspaces]
-                if not target_workspaces:
-                    fail("wheel '{}' with workspace = '*' matched no active workspaces in module '{}'".format(tag.package, module.name))
-                is_wildcard_ws = True
-            else:
-                if ws_name not in workspaces_in_module:
-                    fail("wheel '{}': workspace '{}' not declared by this module".format(tag.package, ws_name))
-                if ws_name not in workspaces:
-                    fail("wheel override specifies workspace '{}' which does not exist".format(ws_name))
-                target_workspaces = [ws_name]
+            target_workspaces, is_wildcard_ws = _resolve_tag_workspaces(
+                "wheel '{}'".format(tag.package),
+                ws_name,
+                workspaces_in_module,
+                workspaces,
+                module.name,
+            )
 
             parsed_pkg = canonicalize_package_key(tag.package, allow_wildcard = True)
             if parsed_pkg.canonical == "*":
@@ -494,6 +557,153 @@ def _validate_wildcard_wheel_rules(wildcard_rules, wheel_rule_matches):
                 ),
             )
 
+def _resolve_tag_workspaces(tag_desc, ws_name, workspaces_in_module, workspaces, module_name):
+    """Resolve `workspace` (empty, explicit, or `'*'`) for a module-scoped extension tag."""
+    if not ws_name:
+        if len(workspaces_in_module) != 1:
+            fail("{} must specify workspace (module defines workspaces: {})".format(
+                tag_desc,
+                ", ".join(workspaces_in_module) if workspaces_in_module else "none",
+            ))
+        return [workspaces_in_module[0]], False
+    if ws_name == "*":
+        if not workspaces_in_module:
+            fail("{} with workspace = '*' requires at least one workspace declared by this module".format(tag_desc))
+        target_workspaces = [w for w in workspaces_in_module if w in workspaces]
+        if not target_workspaces:
+            fail("{} with workspace = '*' matched no active workspaces in module '{}'".format(tag_desc, module_name))
+        return target_workspaces, True
+    if ws_name not in workspaces_in_module:
+        fail("{}: workspace '{}' not declared by this module".format(tag_desc, ws_name))
+    if ws_name not in workspaces:
+        fail("{} specifies workspace '{}' which does not exist".format(tag_desc, ws_name))
+    return [ws_name], False
+
+def _validate_major_minor(tag_desc, attr_name, value, required_major = None):
+    parts = value.split(".")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        expected = "'{}.X'".format(required_major) if required_major else "'X.Y'"
+        fail("{}: invalid {} {} (expected {})".format(tag_desc, attr_name, repr(value), expected))
+    if required_major != None and parts[0] != required_major:
+        fail("{}: invalid {} {} (expected '{}.X')".format(tag_desc, attr_name, repr(value), required_major))
+
+def _collect_environment_tags(
+        modules,
+        module_workspaces,
+        workspaces,
+        default_glibc = _default_glibc_version,
+        default_musl = _default_musl_version,
+        default_macos = _default_macos_version):
+    """Collect, validate, and expand `environment` tags into concrete per-workspace env dicts."""
+    workspace_envs = {}
+    seen_per_ws = {}
+
+    for module in modules:
+        workspaces_in_module = module_workspaces[module.name]
+        for tag in getattr(module.tags, "environment", []):
+            os_name = tag.os
+            cpu = tag.cpu
+            tag_desc = "environment(os = {}, cpu = {})".format(repr(os_name), repr(cpu))
+
+            if os_name not in _PLATFORMS_OS_SET:
+                hint = _OS_ALIASES.get(os_name.lower())
+                if hint:
+                    fail("{}: unknown os {} (use @platforms name {})".format(tag_desc, repr(os_name), repr(hint)))
+                fail("{}: unknown os {} (expected one of: {})".format(tag_desc, repr(os_name), ", ".join(PLATFORMS_OS)))
+
+            if cpu not in _PLATFORMS_CPU_SET:
+                hint = _CPU_ALIASES.get(cpu.lower())
+                if hint:
+                    fail("{}: unknown cpu {} (use @platforms name {})".format(tag_desc, repr(cpu), repr(hint)))
+                fail("{}: unknown cpu {} (expected one of: {})".format(tag_desc, repr(cpu), ", ".join(PLATFORMS_CPU)))
+
+            py_versions = list(tag.python_versions)
+            if not py_versions:
+                fail("{}: python_versions must be non-empty (e.g. ['3.12'])".format(tag_desc))
+            for py in py_versions:
+                parts = py.split(".")
+                parsed_py = pypackaging.version.try_parse(py) if py == py.strip() else None
+                has_leading_zero = any([len(p) > 1 and p.startswith("0") for p in parts[:2]])
+                if (
+                    parsed_py == None or
+                    parsed_py.epoch != 0 or
+                    len(parsed_py.release) < 2 or
+                    len(parts) < 2 or
+                    not parts[0].isdigit() or
+                    not parts[1].isdigit() or
+                    has_leading_zero
+                ):
+                    fail("{}: invalid python_versions entry {} (expected 'X.Y' or 'X.Y.Z')".format(tag_desc, repr(py)))
+
+            impl = getattr(tag, "implementation", "cpython") or "cpython"
+            freethreaded = bool(getattr(tag, "freethreaded", False))
+            if freethreaded and impl != "cpython":
+                fail("{}: freethreaded = True is only supported when implementation = 'cpython'".format(tag_desc))
+
+            raw_libc = getattr(tag, "libc", "") or ""
+            raw_glibc = getattr(tag, "glibc_version", "") or ""
+            raw_musl = getattr(tag, "musl_version", "") or ""
+            raw_macos = getattr(tag, "macos_version", "") or ""
+            eff_libc = ""
+            eff_glibc = ""
+            eff_musl = ""
+            eff_macos = ""
+
+            if os_name == "linux":
+                if raw_macos:
+                    fail("{}: macos_version is only valid when os = 'osx'".format(tag_desc))
+                eff_libc = raw_libc or "glibc"
+                if eff_libc == "glibc":
+                    if raw_musl:
+                        fail("{}: musl_version is only valid when libc = 'musl'".format(tag_desc))
+                    eff_glibc = raw_glibc or default_glibc
+                    _validate_major_minor(tag_desc, "glibc_version", eff_glibc, required_major = "2")
+                elif eff_libc == "musl":
+                    if raw_glibc:
+                        fail("{}: glibc_version is only valid when libc = 'glibc'".format(tag_desc))
+                    eff_musl = raw_musl or default_musl
+                    _validate_major_minor(tag_desc, "musl_version", eff_musl)
+                elif eff_libc == "none":
+                    if raw_glibc or raw_musl:
+                        fail("{}: glibc_version and musl_version cannot be set when libc = 'none'".format(tag_desc))
+            else:
+                if raw_libc or raw_glibc or raw_musl:
+                    fail("{}: libc, glibc_version, and musl_version are only valid when os = 'linux'".format(tag_desc))
+                if os_name == "osx":
+                    eff_macos = raw_macos or default_macos
+                    _validate_major_minor(tag_desc, "macos_version", eff_macos)
+                elif raw_macos:
+                    fail("{}: macos_version is only valid when os = 'osx'".format(tag_desc))
+
+            target_workspaces, _ = _resolve_tag_workspaces(
+                tag_desc,
+                getattr(tag, "workspace", ""),
+                workspaces_in_module,
+                workspaces,
+                module.name,
+            )
+
+            for py in py_versions:
+                env_dict = {
+                    "os": os_name,
+                    "cpu": cpu,
+                    "python_version": py,
+                    "implementation": impl,
+                    "libc": eff_libc,
+                    "glibc_version": eff_glibc,
+                    "musl_version": eff_musl,
+                    "macos_version": eff_macos,
+                    "freethreaded": freethreaded,
+                }
+                dedup_key = (os_name, cpu, py, impl, eff_libc, eff_glibc, eff_musl, eff_macos, freethreaded)
+                for target_ws in target_workspaces:
+                    ws_seen = seen_per_ws.setdefault(target_ws, {})
+                    if dedup_key not in ws_seen:
+                        ws_seen[dedup_key] = True
+                        workspace_envs.setdefault(target_ws, []).append(env_dict)
+
+    return workspace_envs
+
 def _resolve_workspace_inline(
         module_ctx,
         ws,
@@ -501,7 +711,8 @@ def _resolve_workspace_inline(
         repo_create_model_fn,
         toml_cache = None,
         wheel_rules = None,
-        wheel_rule_matches = None):
+        wheel_rule_matches = None,
+        environments = None):
     """Translate all repos in a workspace with a shared cache, then resolve them together.
 
     Args:
@@ -512,6 +723,7 @@ def _resolve_workspace_inline(
         toml_cache: Optional dict caching decoded TOML files by label.
         wheel_rules: Optional list of per-wheel customization rule dicts for this workspace.
         wheel_rule_matches: Optional mutable dict populated with per-rule match statistics.
+        environments: Optional list of concrete environment dicts for pruning.
 
     Returns:
         Dict mapping each repo name in `ws.repos` to its resolved lock dict.
@@ -553,6 +765,7 @@ def _resolve_workspace_inline(
         shared_packages = bool(ws_cache.get("shared_packages")),
         wheel_rules = wheel_rules,
         wheel_rule_matches = wheel_rule_matches,
+        environments = environments,
     )
 
 def make_format_extension(
@@ -625,6 +838,11 @@ def make_format_extension(
         )
         workspace_packages = collected.workspace_packages
         workspace_wheel_rules = collected.workspace_wheel_rules
+        workspace_environments = _collect_environment_tags(
+            module_ctx.modules,
+            module_workspaces,
+            workspaces,
+        )
 
         if not workspaces:
             if bazel_features.external_deps.extension_metadata_has_reproducible:
@@ -638,6 +856,7 @@ def make_format_extension(
         for ws_name, ws in workspaces.items():
             ws_annotations = workspace_packages.get(ws_name)
             ws_wheel_rules = workspace_wheel_rules.get(ws_name)
+            ws_environments = workspace_environments.get(ws_name)
             resolved_locks.update(_resolve_workspace_inline(
                 module_ctx,
                 ws,
@@ -646,6 +865,7 @@ def make_format_extension(
                 toml_cache = toml_cache,
                 wheel_rules = ws_wheel_rules,
                 wheel_rule_matches = wheel_rule_matches,
+                environments = ws_environments,
             ))
 
         _validate_wildcard_wheel_rules(collected.wildcard_rules, wheel_rule_matches)
@@ -684,6 +904,16 @@ def make_format_extension(
             doc = "Patch or customize matching wheels of a locked package.",
             attrs = WHEEL_ATTRS,
         ),
+        "environment": tag_class(
+            doc = (
+                "Declare a concrete target environment for a workspace to prune non-winning " +
+                "wheels, covered sdist fallbacks, and unsatisfiable marker edges/pin rules. " +
+                "When omitted, all locked artifacts remain selectable. When cross-compiling " +
+                "packages built from sdist with native build tools, also declare the exec host " +
+                "environment (using the target Python version and default libc/version)."
+            ),
+            attrs = ENVIRONMENT_ATTRS,
+        ),
         "workspace": tag_class(
             doc = "Declare a %s workspace from a shared lock file." % model_type,
             attrs = WORKSPACE_COMMON_ATTRS,
@@ -698,4 +928,5 @@ def make_format_extension(
 normalize_flag_for_testing = _normalize_flag
 normalize_settings_for_testing = _normalize_settings
 collect_package_and_wheel_tags_for_testing = _collect_package_and_wheel_tags
+collect_environment_tags_for_testing = _collect_environment_tags
 validate_wildcard_wheel_rules_for_testing = _validate_wildcard_wheel_rules

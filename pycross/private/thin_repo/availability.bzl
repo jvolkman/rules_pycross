@@ -10,7 +10,7 @@ load(
     "spoke_slot_label",
 )
 load("//pycross/private:util.bzl", "base_package_key")
-load(":common.bzl", "NO_VARIANT_PREFIX")
+load(":common.bzl", "EMPTY_LIBRARY_TARGET", "NO_VARIANT_PREFIX", "is_key_wheel_unavailable")
 
 def _maybe_select_alias(name, avail_cond, target):
     """Emit an `alias` selecting `target` when `avail_cond` matches, else `//:_empty_library`."""
@@ -65,6 +65,9 @@ def emit_maybe_alias(
     if plan.unconditional != None:
         if plan.unconditional not in available_set:
             return
+        if is_key_wheel_unavailable(packages, plan.unconditional):
+            lines.extend(alias(maybe_name, EMPTY_LIBRARY_TARGET))
+            return
         avail_cond = wheel_availability_label(plan.unconditional, packages, workspace_name)
         lines.extend(_maybe_select_alias(maybe_name, avail_cond, pkg_target))
         return
@@ -77,6 +80,8 @@ def emit_maybe_alias(
     for idx, slot_key in enumerate(plan.slots):
         if slot_key not in available_set:
             branch_target = pkg_target
+        elif is_key_wheel_unavailable(packages, slot_key):
+            branch_target = EMPTY_LIBRARY_TARGET
         else:
             if slot_key not in emitted_helpers:
                 helper_name = "{}_{}".format(helper_prefix, slot_key_id(slot_key))
@@ -93,9 +98,13 @@ def emit_maybe_alias(
                 NO_VARIANT_PREFIX + set_suffix,
             ))
 
+    if not branches:
+        lines.extend(alias(maybe_name, EMPTY_LIBRARY_TARGET))
+        return
+
     lines.extend(alias(
         maybe_name,
-        select_expr(branches, default = "//:_empty_library", indent = 1),
+        select_expr(branches, default = EMPTY_LIBRARY_TARGET, indent = 1),
         actual_is_expr = True,
     ))
 

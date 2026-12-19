@@ -97,14 +97,17 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
     has_variant_marker = False
     has_env_marker = False
     for r in normalized:
-        slot_idx = target_to_idx[r["target"]]
+        target = r["target"]
+        slot_idx = target_to_idx[target] if target else ""
+        if not target:
+            has_env_marker = True
         marker = r.get("marker", "")
         if has_variant_token(marker):
             has_variant_marker = True
         if not has_env_marker and marker_has_env_predicates(marker):
             has_env_marker = True
         if r.get("fallback"):
-            if marker:
+            if marker or not target:
                 fallback_rules.append([marker, slot_idx])
             else:
                 if fallback and fallback != slot_idx:
@@ -114,8 +117,9 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
         variant = r.get("variant", "")
         if variant:
             has_variant_rule = True
-            for set_suffix in sets_by_qname.get(variant, []):
-                set_counts[set_suffix] = set_counts.get(set_suffix, 0) + 1
+            if target:
+                for set_suffix in sets_by_qname.get(variant, []):
+                    set_counts[set_suffix] = set_counts.get(set_suffix, 0) + 1
         rules.append([variant, marker, slot_idx])
 
     # Single-target unconditional fallback pins (e.g. `<ws>__build` tools) always
@@ -129,6 +133,18 @@ def compile_pin_plan(pin_val, sets_by_qname, resolvers, needs_mm = False):
             fallback = "",
             has_variants = False,
             can_omit = False,
+        )
+
+    # All rules were pruned by workspace environment markers; omit with no resolver.
+    if not slots:
+        return struct(
+            unconditional = None,
+            slots = [],
+            resolver = None,
+            touched_sets = [],
+            fallback = "",
+            has_variants = False,
+            can_omit = True,
         )
 
     canonical_rules = sorted(rules)
@@ -241,6 +257,9 @@ def target_select(
             branches.append((member_pin_omitted_label(plan.resolver), omitted_target))
         else:
             default_target = omitted_target
+
+    if plan.resolver == None and not plan.slots:
+        return struct(expr = json.encode(default_target), label = default_target)
 
     return struct(
         expr = select_expr(branches, default = default_target, indent = 1),
