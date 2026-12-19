@@ -136,6 +136,8 @@ def resolve_pin_rules(
     variant_plain_slots = {}
     parsed_cache = {}
     for variant, marker, slot in rules:
+        if not slot:
+            continue
         if variant and variant not in active_items:
             continue
         if not _eval_marker(marker, prepared_env, parsed_cache):
@@ -151,6 +153,8 @@ def resolve_pin_rules(
     cf_fallback_slots = {}
     vp_fallback_slots = {}
     for marker, slot in fallback_rules:
+        if not slot:
+            continue
         if not _eval_marker(marker, prepared_env, parsed_cache):
             continue
         desc = _format_rule("", marker, is_fallback = True)
@@ -159,7 +163,7 @@ def resolve_pin_rules(
         else:
             _record_slot(cf_fallback_slots, slot, desc)
 
-    live_variants = {v: True for v, _m, _s in rules if v and v not in excluded_items}
+    live_variants = {v: True for v, _m, s in rules if v and s and v not in excluded_items}
     open_touched = [
         s
         for s in touched_sets
@@ -212,7 +216,7 @@ def resolve_pin_rules(
         variant_tokens_cache = {}
 
         for variant, marker, slot in rules:
-            if slot in mm_slots:
+            if not slot or slot in mm_slots:
                 continue
             if variant:
                 if variant in excluded_items:
@@ -260,7 +264,7 @@ def resolve_pin_rules(
                 mm_slots[slot] = True
 
         for marker, slot in fallback_rules:
-            if slot in mm_slots:
+            if not slot or slot in mm_slots:
                 continue
             if has_variant_token(marker):
                 if fold_variant_marker(

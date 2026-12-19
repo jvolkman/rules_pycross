@@ -32,6 +32,8 @@ _PLATFORMS_OS = (
     "windows",
 )
 
+PLATFORMS_OS = _PLATFORMS_OS
+
 # @platforms//cpu constraint values recognized by pep508_env.
 # Alias labels (such as arm -> aarch32 and arm64 -> aarch64) are omitted.
 _PLATFORMS_CPU = (
@@ -61,6 +63,8 @@ _PLATFORMS_CPU = (
     "x86_32",
     "x86_64",
 )
+
+PLATFORMS_CPU = _PLATFORMS_CPU
 
 PLATFORM_OS_SELECT = {
     "@platforms//os:" + os: os
@@ -258,7 +262,16 @@ def _toolchain_py3_runtime(ctx):
         return None
     return tc.py3_runtime
 
-def _derive_platform_python_implementation(implementation_name, flag_ppi):
+def derive_platform_python_implementation(implementation_name, flag_ppi = ""):
+    """Return the PEP 508 `platform_python_implementation` value for `implementation_name`.
+
+    Args:
+        implementation_name: PEP 508 `implementation_name` (e.g., `"cpython"`, `"pypy"`).
+        flag_ppi: Optional explicit `platform_python_implementation` flag override.
+
+    Returns:
+        The resolved `platform_python_implementation` string (e.g., `"CPython"`, `"PyPy"`).
+    """
     if flag_ppi and (flag_ppi != DEFAULT_PEP508_PLATFORM_PYTHON_IMPLEMENTATION or implementation_name == DEFAULT_PEP508_IMPLEMENTATION_NAME):
         return flag_ppi
     if implementation_name == DEFAULT_PEP508_IMPLEMENTATION_NAME:
@@ -266,6 +279,57 @@ def _derive_platform_python_implementation(implementation_name, flag_ppi):
     if implementation_name == "pypy":
         return "PyPy"
     return implementation_name
+
+def build_marker_environment(
+        os,
+        cpu,
+        python_version,
+        implementation_name = DEFAULT_PEP508_IMPLEMENTATION_NAME,
+        python_full_version = "",
+        implementation_version = ""):
+    """Build a baseline 12-field PEP 508 marker dict from concrete platform and Python values.
+
+    Args:
+        os: A `@platforms//os` constraint name (e.g., `"linux"`, `"osx"`, `"windows"`).
+        cpu: A `@platforms//cpu` constraint name (e.g., `"x86_64"`, `"aarch64"`).
+        python_version: Python `X.Y` (or `X.Y.Z`) version string.
+        implementation_name: Python implementation name (default `"cpython"`).
+        python_full_version: Optional explicit `python_full_version` (defaults to `python_version`
+            when it has 3+ components, else `python_version + ".0"`).
+        implementation_version: Optional explicit `implementation_version` (defaults to
+            `python_full_version`).
+
+    Returns:
+        Dict mapping each PEP 508 marker variable (with `extra = ""`) to its string value.
+    """
+    plat = resolve_platform_markers(os, cpu)
+    py_ver = python_version
+    py_full = python_full_version
+    if py_full and not py_ver:
+        py_ver = ".".join(py_full.split(".")[:2])
+    elif py_ver and not py_full:
+        if py_ver.count(".") >= 2:
+            py_full = py_ver
+            py_ver = ".".join(py_ver.split(".")[:2])
+        else:
+            py_full = py_ver + ".0"
+    elif py_ver and py_ver.count(".") >= 2:
+        py_ver = ".".join(py_ver.split(".")[:2])
+    impl_ver = implementation_version or py_full
+    return {
+        "os_name": plat.os_name,
+        "sys_platform": plat.sys_platform,
+        "platform_machine": plat.platform_machine,
+        "platform_system": plat.platform_system,
+        "platform_release": DEFAULT_PEP508_PLATFORM_RELEASE,
+        "platform_version": DEFAULT_PEP508_PLATFORM_VERSION,
+        "python_version": py_ver,
+        "python_full_version": py_full,
+        "implementation_name": implementation_name,
+        "implementation_version": impl_ver,
+        "platform_python_implementation": derive_platform_python_implementation(implementation_name),
+        "extra": "",
+    }
 
 def with_extra(markers_env, extra):
     """Returns a markers dict with its base extra replaced, preserving active variants.
@@ -412,7 +476,7 @@ def collect_markers(ctx):
     platform_python_implementation = ctx.attr.platform_python_implementation
     if not platform_python_implementation:
         if ctx.attr.implementation_name:
-            platform_python_implementation = _derive_platform_python_implementation(
+            platform_python_implementation = derive_platform_python_implementation(
                 implementation_name,
                 env_info.flag_platform_python_implementation,
             )
@@ -462,7 +526,7 @@ def _pep508_env_impl(ctx):
         implementation_name = DEFAULT_PEP508_IMPLEMENTATION_NAME
 
     flag_ppi = flag_value(ctx.attr._platform_python_implementation)
-    platform_python_implementation = _derive_platform_python_implementation(
+    platform_python_implementation = derive_platform_python_implementation(
         implementation_name,
         flag_ppi,
     )
