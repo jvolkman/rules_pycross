@@ -60,6 +60,13 @@ py_binary(
 )
 
 py_binary(
+    name = "modules_mapping",
+    srcs = ["modules_mapping.py"],
+    imports = ["../../.."],
+    visibility = ["//visibility:public"],
+)
+
+py_binary(
     name = "wheel_file_op",
     srcs = ["wheel_file_op.py"],
     visibility = ["//visibility:public"],
