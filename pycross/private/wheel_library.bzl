@@ -23,7 +23,7 @@ load(":util.bzl", "underscore_name")
 
 _PYCROSS_TOOLCHAIN_TYPE = Label("//pycross:toolchain_type")
 
-def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expected_site_paths = []):
+def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expected_site_paths = [], installed_site_paths = None):
     if PycrossUnsupportedWheelInfo in ctx.attr.wheel:
         pkg_id = "{}{}".format(
             ctx.attr.package_name or ctx.label.name,
@@ -73,6 +73,11 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
         args.add("--dist-info-dir", dist_info_dir)
     for site_path in expected_site_paths:
         args.add("--expected-site-path", site_path)
+
+    outputs = [out, entry_points]
+    if installed_site_paths:
+        args.add("--site-paths-output", installed_site_paths)
+        outputs.append(installed_site_paths)
 
     flag_precompile = ctx.attr._precompile[BuildSettingInfo].value
     if flag_precompile == "force_enabled":
@@ -130,7 +135,7 @@ def _register_wheel_install_action(ctx, out, entry_points, dist_info_dir, expect
 
     ctx.actions.run(
         inputs = depset(inputs, transitive = transitive_inputs),
-        outputs = [out, entry_points],
+        outputs = outputs,
         executable = ctx.executable._tool,
         tools = tools,
         mnemonic = "PycrossWheelInstall",
@@ -351,12 +356,20 @@ def _pycross_wheel_library_impl(ctx):
     # while keeping [imp] on sys.path.
     venv_site_paths = site_paths if site_paths_exact else []
 
+    # Inexact site_paths (a repo-time sdist guess, or none at all for an
+    # unannotated build_target) can name the wrong modules. Have the install
+    # action record the paths it finds, for pycross_modules_mapping to read.
+    installed_site_paths = None
+    if ctx.attr.package_name and not site_paths_exact and PycrossUnsupportedWheelInfo not in ctx.attr.wheel:
+        installed_site_paths = ctx.actions.declare_file(out_dir + ".site_paths.json")
+
     precompile_cache_tag = _register_wheel_install_action(
         ctx,
         out,
         entry_points,
         dist_info_dir,
         expected_site_paths = venv_site_paths if venvs_site_packages_enabled else [],
+        installed_site_paths = installed_site_paths,
     )
 
     # TODO: Is there a more correct way to get this runfiles-relative import path?
@@ -425,6 +438,7 @@ def _pycross_wheel_library_impl(ctx):
                 package_version = ctx.attr.package_version,
                 site_paths = site_paths,
                 site_paths_exact = site_paths_exact,
+                installed_site_paths = installed_site_paths,
                 bin_paths = bin_paths,
                 data_paths = data_paths,
                 include_paths = include_paths,
