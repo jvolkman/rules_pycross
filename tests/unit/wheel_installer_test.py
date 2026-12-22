@@ -717,7 +717,8 @@ class WheelInstallerDestinationAndFlagsTest(unittest.TestCase):
         patch_path.write_bytes(b"--- /dev/null\n+++ b/added_by_patch.py\n@@ -0,0 +1 @@\n+Y = 2\n")
 
         out_dir = Path(self.temp_dir) / "installed_site_paths"
-        site_paths_output = Path(self.temp_dir) / "site_paths.json"
+        # Parent directory is missing, matching a direct call outside Bazel.
+        site_paths_output = Path(self.temp_dir) / "out" / "site_paths.json"
         main(
             parse_flags(
                 [

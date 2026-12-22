@@ -555,6 +555,7 @@ def _pycross_wheel_metadata_impl(ctx):
             package_version = upstream.package_version if upstream else "",
             site_paths = site_paths,
             site_paths_exact = site_paths_exact,
+            installed_site_paths = None,
             bin_paths = ctx.attr.bin_paths or (upstream.bin_paths if upstream else []),
             data_paths = ctx.attr.data_paths or (upstream.data_paths if upstream else []),
             include_paths = ctx.attr.include_paths or (upstream.include_paths if upstream else []),

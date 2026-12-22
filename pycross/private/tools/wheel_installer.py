@@ -363,7 +363,9 @@ def main(args: Any) -> None:
     # trust the repo-time site_paths of a wheel that Bazel builds.
     site_paths_output = getattr(args, "site_paths_output", None)
     if site_paths_output:
-        Path(site_paths_output).write_text(json.dumps(find_installed_site_paths(lib_dir)) + "\n", encoding="utf-8")
+        site_paths_output = Path(site_paths_output)
+        site_paths_output.parent.mkdir(parents=True, exist_ok=True)
+        site_paths_output.write_text(json.dumps(find_installed_site_paths(lib_dir)) + "\n", encoding="utf-8")
 
     compile_python = getattr(args, "compile_python", None)
     if compile_python:

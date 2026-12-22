@@ -66,6 +66,7 @@ def _pycross_patch_wheel_impl(ctx):
             package_version = wheel_pkg_info.package_version if wheel_pkg_info else "",
             site_paths = site_paths,
             site_paths_exact = site_paths_exact,
+            installed_site_paths = None,
             bin_paths = ctx.attr.bin_paths or (wheel_pkg_info.bin_paths if wheel_pkg_info else []),
             data_paths = ctx.attr.data_paths or (wheel_pkg_info.data_paths if wheel_pkg_info else []),
             include_paths = ctx.attr.include_paths or (wheel_pkg_info.include_paths if wheel_pkg_info else []),
