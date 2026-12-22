@@ -82,6 +82,16 @@ py_test(
 )
 
 py_test(
+    name = "modules_mapping_test",
+    srcs = ["modules_mapping_test.py"],
+    main = "modules_mapping_test.py",
+    tags = ["unit"],
+    deps = [
+        "//pycross/private/tools:modules_mapping",
+    ],
+)
+
+py_test(
     name = "wheel_installer_test",
     srcs = ["wheel_installer_test.py"],
     main = "wheel_installer_test.py",

@@ -1,3 +1,5 @@
+load("@rules_pycross//pycross:defs.bzl", "pycross_modules_mapping")
+
 # buildifier: disable=bzl-visibility
 load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library")
 load("@rules_python//python:defs.bzl", "py_test")
@@ -73,6 +75,8 @@ pep517_build(
 
 pycross_wheel_library(
     name = "legacy_setup_pkg",
+    package_name = "legacy-setup-pkg",
+    package_version = "0.1.0",
     wheel = ":legacy_setup_wheel",
 )
 
@@ -80,4 +84,22 @@ py_test(
     name = "test_legacy_setup",
     srcs = ["test_legacy_setup.py"],
     deps = [":legacy_setup_pkg"],
+)
+
+# Neither wheel has exact site_paths: the repo-time guess for the misleading
+# sdist is its `noxfile.py`, and the wheel that `pep517_build` builds has none.
+# The modules mapping reads the modules that the wheels install instead.
+pycross_modules_mapping(
+    name = "built_modules_mapping",
+    deps = [
+        ":legacy_setup_pkg",
+        ":misleading_pkg",
+    ],
+)
+
+py_test(
+    name = "test_built_modules_mapping",
+    srcs = ["test_built_modules_mapping.py"],
+    data = [":built_modules_mapping"],
+    env = {"MODULES_MAPPING": "$(rootpath :built_modules_mapping)"},
 )

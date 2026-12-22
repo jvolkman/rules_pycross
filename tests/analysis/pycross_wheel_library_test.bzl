@@ -13,6 +13,9 @@ load("@rules_testing//lib:util.bzl", "util")
 load("//pycross/private:dist_info.bzl", "pycross_dist_info")
 
 # buildifier: disable=bzl-visibility
+load("//pycross/private:modules_mapping.bzl", "pycross_modules_mapping")
+
+# buildifier: disable=bzl-visibility
 load("//pycross/private:patch_wheel.bzl", "pycross_patch_wheel")
 
 # buildifier: disable=bzl-visibility
@@ -936,6 +939,12 @@ def _test_pycross_wheel_library_sdist_advisory_site_paths_impl(env, target):
     install_action = env.expect.that_target(target).action_named("PycrossWheelInstall")
     install_action.argv().not_contains("--expected-site-path")
 
+    # The install action records the installed paths instead, for modules_mapping.
+    install_action.argv().contains("--site-paths-output")
+    env.expect.that_file(target[PycrossPackageInfo].installed_site_paths).basename().equals(
+        target.label.name + ".site_paths.json",
+    )
+
 def _test_pycross_wheel_library_sdist_annotated_site_paths(name):
     util.helper_target(
         native.filegroup,
@@ -975,6 +984,10 @@ def _test_pycross_wheel_library_sdist_annotated_site_paths_impl(env, target):
     install_action = env.expect.that_target(target).action_named("PycrossWheelInstall")
     install_action.argv().contains_at_least(["--expected-site-path", "real_pkg"])
 
+    # Annotated site_paths are exact, so the install action has nothing to record.
+    install_action.argv().not_contains("--site-paths-output")
+    env.expect.that_bool(target[PycrossPackageInfo].installed_site_paths == None).equals(True)
+
 def _test_pycross_wheel_library_venvs_disabled_skips_expected_site_paths(name):
     util.helper_target(
         native.filegroup,
@@ -1006,6 +1019,83 @@ def _test_pycross_wheel_library_venvs_disabled_skips_expected_site_paths(name):
 def _test_pycross_wheel_library_venvs_disabled_skips_expected_site_paths_impl(env, target):
     install_action = env.expect.that_target(target).action_named("PycrossWheelInstall")
     install_action.argv().not_contains("--expected-site-path")
+
+def _modules_mapping_packages(name):
+    util.helper_target(
+        native.filegroup,
+        name = name + "_wheel_file",
+        srcs = ["test-1.0-py3-none-any.whl"],
+    )
+    util.helper_target(
+        pycross_wheel_metadata,
+        name = name + "_exact_wheel",
+        wheel = name + "_wheel_file",
+        site_paths = ["exact_pkg"],
+    )
+    util.helper_target(
+        pycross_wheel_library,
+        name = name + "_exact",
+        wheel = name + "_exact_wheel",
+        package_name = "exact-pkg",
+        package_version = "1.0",
+    )
+    util.helper_target(
+        pycross_wheel_metadata,
+        name = name + "_sdist_wheel",
+        wheel = name + "_wheel_file",
+        site_paths = ["noxfile.py"],
+        site_paths_exact = False,
+    )
+    util.helper_target(
+        pycross_wheel_library,
+        name = name + "_sdist",
+        wheel = name + "_sdist_wheel",
+        package_name = "My.Sdist",
+        package_version = "1.0",
+    )
+
+def _test_pycross_modules_mapping_exact_site_paths(name):
+    _modules_mapping_packages(name)
+    util.helper_target(
+        pycross_modules_mapping,
+        name = name + "_subject",
+        deps = [name + "_exact"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_pycross_modules_mapping_exact_site_paths_impl,
+    )
+
+def _test_pycross_modules_mapping_exact_site_paths_impl(env, target):
+    # Exact site_paths are known during analysis: the mapping is written without building a wheel.
+    env.expect.that_collection([a.mnemonic for a in target.actions]).contains_exactly(["FileWrite"])
+    env.expect.that_str(target.actions[0].content).equals('{"exact_pkg":"exact_pkg"}')
+
+def _test_pycross_modules_mapping_installed_site_paths(name):
+    _modules_mapping_packages(name)
+    util.helper_target(
+        pycross_modules_mapping,
+        name = name + "_subject",
+        deps = [name + "_exact", name + "_sdist"],
+    )
+    analysis_test(
+        name = name,
+        target = name + "_subject",
+        impl = _test_pycross_modules_mapping_installed_site_paths_impl,
+    )
+
+def _test_pycross_modules_mapping_installed_site_paths_impl(env, target):
+    # The guessed site_paths of the sdist build ("noxfile.py") are not used.
+    exact_modules = [a for a in target.actions if a.mnemonic == "FileWrite"]
+    env.expect.that_collection([a.content for a in exact_modules]).contains_exactly(['{"exact_pkg":"exact_pkg"}'])
+
+    # Its modules come from the paths that its install action records.
+    action = env.expect.that_target(target).action_named("PycrossModulesMapping")
+    action.argv().contains_at_least(["--installed-site-paths", "my_sdist"])
+    action.inputs().contains_predicate(matching.file_basename_equals(
+        target.label.name.removesuffix("_subject") + "_sdist.site_paths.json",
+    ))
 
 def _test_format_proxy_label_strips_actual_prefix(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
@@ -1534,5 +1624,7 @@ def pycross_wheel_library_test_suite(name):
             _test_pycross_wheel_library_sdist_advisory_site_paths,
             _test_pycross_wheel_library_sdist_annotated_site_paths,
             _test_pycross_wheel_library_venvs_disabled_skips_expected_site_paths,
+            _test_pycross_modules_mapping_exact_site_paths,
+            _test_pycross_modules_mapping_installed_site_paths,
         ],
     )

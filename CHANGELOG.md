@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **`modules_mapping` reads the modules of built packages from the installed
+  wheel.** For a package whose `site_paths` are not exact (built from an sdist
+  or by a `build_target`, without a `site_paths` annotation), the mapping used
+  the repo-time guess, or had no entry at all. `pycross_wheel_library` now
+  records the paths that its install action finds
+  (`PycrossPackageInfo.installed_site_paths`) and `pycross_modules_mapping`
+  reads them, so building `:modules_mapping` builds those packages. Annotate
+  `site_paths` to name the modules without the build.
+
 - **Resolve marker-omitted library targets to an empty `py_library`.** When every
   active PEP 508 environment marker on a pin evaluates to false for the target
   environment, library targets (`:pkg`, `:[extra]`, `:[]`) now resolve to an empty

@@ -21,6 +21,7 @@ PycrossPackageInfo = provider(
         "package_version": "string: The package version.",
         "site_paths": "list of strings: The site-packages paths provided by this package.",
         "site_paths_exact": "bool: Whether site_paths is exact (from wheel inspection or explicit annotation) rather than a repo-time sdist guess.",
+        "installed_site_paths": "File or None: A JSON list of the site-packages paths that the install action finds. Set when site_paths is not exact; `pycross_modules_mapping` reads it instead of site_paths.",
         "bin_paths": "list of strings: The bin paths provided by this package.",
         "data_paths": "list of strings: The data paths provided by this package.",
         "include_paths": "list of strings: The include paths provided by this package.",

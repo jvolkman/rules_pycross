@@ -59,7 +59,8 @@ def _get_module_name(tlp):
             return None
     return ".".join(parts)
 
-def _build_modules_mapping(pkg_infos):
+def _claim_modules(pkg_infos):
+    """Maps each module name in the site_paths of the packages to the package that owns it."""
     mapping = {}
 
     # Sort by normalized package name and use first-wins so shared module names
@@ -74,7 +75,10 @@ def _build_modules_mapping(pkg_infos):
                 continue
             if module_name not in mapping:
                 mapping[module_name] = pkg_name
+    return mapping
 
+def _collapse_submodules(mapping):
+    """Drops each module name that has a parent module in the same package."""
     simplified = {}
     for module_name, pkg_name in mapping.items():
         parts = module_name.split(".")
@@ -88,16 +92,50 @@ def _build_modules_mapping(pkg_infos):
 
     return simplified
 
+def _build_modules_mapping(pkg_infos):
+    return _collapse_submodules(_claim_modules(pkg_infos))
+
 def _pycross_modules_mapping_impl(ctx):
     pkg_infos = [
         dep[PycrossPackageInfo]
         for dep in ctx.attr.deps
         if PycrossPackageInfo in dep
     ]
-    mapping = _build_modules_mapping(pkg_infos)
-
     out = ctx.actions.declare_file(ctx.attr.name + ".json")
-    ctx.actions.write(out, json.encode(mapping))
+
+    # A package whose site_paths are not exact reports the paths that its
+    # install action finds. Only an action can read those, so run one only when
+    # there is such a package.
+    exact = []
+    installed = {}
+    for pkg_info in pkg_infos:
+        site_paths_file = getattr(pkg_info, "installed_site_paths", None)
+        if site_paths_file:
+            installed[site_paths_file] = underscore_name(pkg_info.package_name)
+        else:
+            exact.append(pkg_info)
+    if not installed:
+        ctx.actions.write(out, json.encode(_build_modules_mapping(pkg_infos)))
+        return DefaultInfo(files = depset([out]))
+
+    exact_modules = ctx.actions.declare_file(ctx.attr.name + ".exact.json")
+    ctx.actions.write(exact_modules, json.encode(_claim_modules(exact)))
+
+    args = ctx.actions.args().set_param_file_format("multiline").use_param_file("--params-file=%s")
+    args.add("--exact-modules", exact_modules)
+    for site_paths_file, pkg_name in installed.items():
+        args.add("--installed-site-paths", pkg_name)
+        args.add(site_paths_file)
+    args.add("--output", out)
+    ctx.actions.run(
+        inputs = [exact_modules] + installed.keys(),
+        outputs = [out],
+        executable = ctx.executable._tool,
+        mnemonic = "PycrossModulesMapping",
+        execution_requirements = {"supports-path-mapping": "1"},
+        arguments = [args],
+        progress_message = "Building modules mapping %{label}",
+    )
     return DefaultInfo(files = depset([out]))
 
 # Visible for testing
@@ -109,10 +147,19 @@ pycross_modules_mapping = rule(
     doc = """
     Generates a modules_mapping.json file mapping top-level Python import paths to package names.
     This is intended to be used with rules_python_gazelle_plugin to resolve third-party imports.
+
+    The mapping comes from the `site_paths` of each package. Where those are not exact (a package
+    built from an sdist or by a `build_target`, with no `site_paths` annotation), it reads the paths
+    that the install action finds instead, so building this target builds that package.
     """,
     attrs = {
         "deps": attr.label_list(
             doc = "A list of package targets. Targets providing PycrossPackageInfo will be included in the mapping; others are silently skipped.",
+        ),
+        "_tool": attr.label(
+            default = Label("//pycross/private/tools:modules_mapping"),
+            cfg = "exec",
+            executable = True,
         ),
     },
 )

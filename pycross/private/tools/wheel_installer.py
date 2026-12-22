@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import json
 import os
 import re
 import shutil
@@ -358,6 +359,14 @@ def main(args: Any) -> None:
             getattr(args, "expected_name", None),
         )
 
+    # Record the installed top-level paths for pycross_modules_mapping, which can't
+    # trust the repo-time site_paths of a wheel that Bazel builds.
+    site_paths_output = getattr(args, "site_paths_output", None)
+    if site_paths_output:
+        site_paths_output = Path(site_paths_output)
+        site_paths_output.parent.mkdir(parents=True, exist_ok=True)
+        site_paths_output.write_text(json.dumps(find_installed_site_paths(lib_dir)) + "\n", encoding="utf-8")
+
     compile_python = getattr(args, "compile_python", None)
     if compile_python:
         invalidation_mode = getattr(args, "compile_invalidation_mode", None) or "checked_hash"
@@ -484,6 +493,13 @@ def parse_flags(argv: list[str] | None = None) -> Any:
         dest="expected_site_paths",
         default=[],
         help="Expected top-level site-packages path to verify after installation.",
+    )
+
+    parser.add_argument(
+        "--site-paths-output",
+        type=Path,
+        required=False,
+        help="Path to write the installed top-level site-packages paths to, as a JSON list.",
     )
 
     parser.add_argument(
