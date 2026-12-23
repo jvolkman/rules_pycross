@@ -16,6 +16,7 @@ def define_e2e_tests():
     ] + _BUILD_WORKSPACES + [
         "bzlmod_flags",
         "cross_repo_build_target",
+        "environments",
         "gazelle_integration",
         "generate_lock",
         "git_sources",

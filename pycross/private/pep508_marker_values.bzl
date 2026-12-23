@@ -32,6 +32,8 @@ _PLATFORMS_OS = (
     "windows",
 )
 
+PLATFORMS_OS = _PLATFORMS_OS
+
 # @platforms//cpu constraint values recognized by pep508_env.
 # Alias labels (such as arm -> aarch32 and arm64 -> aarch64) are omitted.
 _PLATFORMS_CPU = (
@@ -61,6 +63,8 @@ _PLATFORMS_CPU = (
     "x86_32",
     "x86_64",
 )
+
+PLATFORMS_CPU = _PLATFORMS_CPU
 
 PLATFORM_OS_SELECT = {
     "@platforms//os:" + os: os

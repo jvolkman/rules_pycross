@@ -783,6 +783,43 @@ pycross.configure_toolchains(
 
 The OS and libc versions set defaults for `@rules_pycross//pycross/settings:{glibc,macos,musl}_version` (`manylinux`, `macosx`, and `musllinux` wheel compatibility) and can be overridden per build. Pass `register_toolchains = False` to skip automatic toolchain registration.
 
+### Target environment filtering
+
+By default, lock extensions declare a repository for every wheel and sdist in the lock file. Because `bazel query 'deps(//...)'` traverses every `select()` branch and `bazel fetch --all` fetches every declared repository, those commands download wheels for platforms that you never target.
+
+To keep only the winning wheel for each target environment and skip sdist builds that those wheels already cover, declare `pycross.environment()` tags in your root `MODULE.bazel`:
+
+```python
+pycross = use_extension("@rules_pycross//pycross/extensions:pycross.bzl", "pycross")
+pycross.environment(
+    name = "linux",
+    os = "linux",
+    cpu = "x86_64",
+    python_versions = ["3.14"],
+)
+pycross.environment(
+    name = "mac",
+    os = "osx",
+    cpu = "aarch64",
+    python_versions = ["3.14"],
+)
+```
+
+For excluded remote wheels and covered sdist builds (`pycross_sdist_repo`), `rules_pycross` skips creating external repositories and points those `select()` branches at `manual` sentinel targets inside each affected spoke repository. Those sentinels succeed during `bazel query` and `bazel fetch --all`, and they fail at analysis time if a build selects them, naming the package, workspace, active target, and workspace environments. Because the wheel selector still sees every locked filename and branch, an undeclared platform cannot silently downgrade to a worse wheel, fall back to compiling a covered sdist, or turn `:maybe` into an empty target.
+
+Root-module workspaces (`uv`, `pdm`, `poetry`, and `pylock`) default to `environments = ["*"]`, which selects all declared environments (or leaves the workspace unfiltered when none are declared). Pass named entries such as `environments = ["linux"]` to narrow a workspace, or pass `environments = []` to opt out and keep every locked artifact.
+
+Key details:
+
+* **Root module only:** `rules_pycross` honors `pycross.environment()` and `<fmt>.workspace(environments = ...)` only in the root module. Workspaces in dependency modules ignore their own `environments` attribute and inherit the root module's `["*"]`, except `rules_pycross`'s internal `pycross_internal_deps` workspace, which stays unfiltered. If you add an extra environment only for a dependency module, narrow your own root workspaces by name so they do not keep that extra environment too.
+* **Raw sdist archives and `bazel fetch`:** Only `pycross_sdist_repo` build repositories are skipped; raw sdist archive repositories stay declared. Explicit `:sdist` targets, wildcard builds like `bazel build @uv//...`, `bazel fetch @uv//...`, and package hooks such as `@uv//_cargo:<pkg>` continue to work on declared platforms. `bazel query 'deps(//...)'` still skips covered sdists unless a target references `:sdist` directly. Because `bazel fetch --all` fetches every declared repository across all workspaces, it skips excluded wheels and covered `pycross_sdist_repo` repositories, although it still fetches raw sdist and source archives (such as `.tar.gz`, `.zip`, or `git+` repositories) without running build-backend inspection. Target-pattern `bazel fetch` analyzes the matched targets, so it fetches only selected branches, skips excluded wheels and unreferenced covered sdists, and fails if a matched target selects a sentinel.
+* **Unpruned artifacts still build:** Filtering replaces excluded wheels and covered sdist builds rather than rejecting every undeclared target up front. A target that only uses unpruned artifacts (such as a `py3-none-any` wheel) still builds on an undeclared platform, and a build fails only when it selects an excluded wheel or sdist build.
+* **Local and custom-built artifacts:** Local wheels (`local_wheels`), `build_target` packages, and `build_mode = "always"` sdists are never pruned. Local wheels still participate when choosing the winning wheel for each declared environment.
+* **Dependency markers are not evaluated:** Filtering does not evaluate PEP 508 markers when deciding whether declared environments cover a package with wheels. For example, a package gated by `python_version < "3.14"` keeps its sdist if you declare Python 3.14 and the package has no 3.14 wheel.
+* **Independent of `unavailable_package_mode`:** Excluded-artifact sentinels always fail at analysis time when selected, regardless of `unavailable_package_mode`.
+* **Execution configuration and cross-compilation:** Two transitions apply when building host-side code. For Python build dependencies of sdist builds, `pycross_exec_platform_transition` switches to the host platform while keeping the target Python version, resets `glibc_version`, `musl_version`, `macos_version`, and `pep508_*` settings to their defaults even on Bazel 8, and resets `py_linux_libc` to `glibc` when cross-compiling. For `exec`-configured tools (`cfg = "exec"`), Bazel 8 keeps target-scoped flags and the target Python version, Bazel 9 resets target-scoped flags (`glibc_version`, `musl_version`, `macos_version`, and `pep508_*`) to their defaults, and Bazel 10 resets the Python version as well. If a build invokes a native `exec` tool or an sdist build (including native builds with overridden version or `pep508_*` flags) whose winning wheel differs under either transition, declare that host environment too.
+* **Isolated extensions:** Lock extensions read environments from the default `pycross` extension instance, so calling `use_extension(..., isolate = True)` on `pycross` hides those tags from the lock extensions.
+
 ### How it works
 
 1. During analysis, `rules_pycross` maps Bazel `@platforms` constraints and `rules_python` flags to PEP 508 marker values and evaluates the lock file's markers against them.

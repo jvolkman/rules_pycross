@@ -15,7 +15,7 @@ uv.package(<a href="#uv.package-name">name</a>, <a href="#uv.package-bin_paths">
            <a href="#uv.package-site_paths">site_paths</a>, <a href="#uv.package-source">source</a>, <a href="#uv.package-wheel_library_tags">wheel_library_tags</a>, <a href="#uv.package-workspace">workspace</a>)
 uv.wheel(<a href="#uv.wheel-bin_paths">bin_paths</a>, <a href="#uv.wheel-data_paths">data_paths</a>, <a href="#uv.wheel-exclude_globs">exclude_globs</a>, <a href="#uv.wheel-include_paths">include_paths</a>, <a href="#uv.wheel-match">match</a>, <a href="#uv.wheel-package">package</a>, <a href="#uv.wheel-patches">patches</a>, <a href="#uv.wheel-site_paths">site_paths</a>,
          <a href="#uv.wheel-source">source</a>, <a href="#uv.wheel-workspace">workspace</a>)
-uv.workspace(<a href="#uv.workspace-name">name</a>, <a href="#uv.workspace-extra_project_files">extra_project_files</a>, <a href="#uv.workspace-local_wheels">local_wheels</a>, <a href="#uv.workspace-lock_file">lock_file</a>, <a href="#uv.workspace-pypi_indexes">pypi_indexes</a>)
+uv.workspace(<a href="#uv.workspace-name">name</a>, <a href="#uv.workspace-environments">environments</a>, <a href="#uv.workspace-extra_project_files">extra_project_files</a>, <a href="#uv.workspace-local_wheels">local_wheels</a>, <a href="#uv.workspace-lock_file">lock_file</a>, <a href="#uv.workspace-pypi_indexes">pypi_indexes</a>)
 </pre>
 
 
@@ -103,6 +103,7 @@ Declare a uv workspace from a shared lock file.
 | Name  | Description | Type | Mandatory | Default |
 | :------------- | :------------- | :------------- | :------------- | :------------- |
 | <a id="uv.workspace-name"></a>name |  Workspace name. Used to link members to this workspace.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="uv.workspace-environments"></a>environments |  Names of root-module `pycross.environment()` definitions that this workspace targets. Defaults to `["*"]`, selecting all declared environments (or leaving the workspace unfiltered when none are declared). Pass `[]` to opt out of environment filtering and keep all locked artifacts. Root module only: ignored on workspaces declared by dependency modules, which always inherit the root module's `["*"]` (except `rules_pycross`'s internal `pycross_internal_deps` workspace, which stays unfiltered).   | List of strings | optional |  `["*"]`  |
 | <a id="uv.workspace-extra_project_files"></a>extra_project_files |  Optional list of extra pyproject.toml files to consider.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="uv.workspace-local_wheels"></a>local_wheels |  A list of local .whl files to consider when processing lock files.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="uv.workspace-lock_file"></a>lock_file |  The shared lock file for the workspace.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |

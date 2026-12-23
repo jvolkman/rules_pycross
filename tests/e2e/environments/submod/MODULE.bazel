@@ -1,0 +1,27 @@
+module(
+    name = "env_submod",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "rules_pycross", version = "0.0.0")
+
+# Non-root pycross.environment() and workspace.environments are ignored; sub_uv
+# inherits the root module's ["*"] environments instead.
+pycross = use_extension("@rules_pycross//pycross/extensions:pycross.bzl", "pycross")
+pycross.environment(
+    name = "dep_win",
+    cpu = "x86_64",
+    os = "windows",
+    python_versions = ["3.14"],
+)
+
+uv = use_extension("@rules_pycross//pycross/extensions:uv.bzl", "uv")
+uv.workspace(
+    name = "sub_uv",
+    environments = ["dep_win"],
+    lock_file = "//:uv.lock",
+)
+uv.repo(
+    workspace = "sub_uv",
+)
+use_repo(uv, "sub_uv")

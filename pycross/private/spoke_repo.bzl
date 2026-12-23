@@ -22,6 +22,8 @@ load("//pycross/private/lock_render:cycle_plan.bzl", "plan_cycle_member_deps")
 load(":build_text.bzl", "alias", "config_setting_group", "deps_plus_selects", "flag_setting", "select_expr")
 load(
     ":lock_contract.bzl",
+    "PRUNED_SDIST_SENTINEL",
+    "PRUNED_WHEEL_SENTINEL",
     "cycle_node_key",
     "is_extras_proxy",
     "marker_match_target_name",
@@ -60,6 +62,33 @@ load(
     "parse_package_key",
     "sanitize_name",
 )
+
+def _is_single_universal_wheel(candidates):
+    return (
+        len(candidates) == 1 and
+        bool(candidates[0].get("target")) and
+        is_universal_py3_wheel(candidates[0]["filename"])
+    )
+
+def _append_pruned_sentinel(body_lines, pycross_loads, pruned_env, pkg_key, target_name, artifact):
+    pycross_loads.setdefault("pruned.bzl", {})["pycross_pruned_artifact"] = True
+    info = pruned_env or {}
+    body_lines.extend([
+        "pycross_pruned_artifact(",
+        "    name = {},".format(json.encode(target_name)),
+        "    artifact = {},".format(json.encode(artifact)),
+        "    package = {},".format(json.encode(pkg_key)),
+        "    workspace = {},".format(json.encode(info.get("workspace", ""))),
+        "    declared = {},".format(json.encode(info.get("declared", "none"))),
+    ])
+    if not info.get("is_root", True):
+        body_lines.append("    is_root = False,")
+    body_lines.extend([
+        '    tags = ["manual"],',
+        ")",
+        "",
+    ])
+    return ":" + target_name
 
 def _entry_key_sfx(slot, extra):
     parts = []
@@ -135,7 +164,8 @@ def build_spoke_payloads(
         cycle_groups = None,
         has_variants = False,
         reset_states = None,
-        wheel_target_map = None):
+        wheel_target_map = None,
+        pruned_env_info = None):
     """Partition a merged workspace lock into version-free, isolated per-spoke payloads.
 
     Every cross-package reference (deps, cycle SCC edges, cycle reset gates) is
@@ -153,6 +183,9 @@ def build_spoke_payloads(
         has_variants: Whether the workspace defines variant sets in `@<ws>__state`.
         reset_states: Optional struct from `compute_workspace_reset_states`.
         wheel_target_map: Optional dict mapping `(pkg_key, filename)` -> `@<wheel_repo>//:wheel`.
+        pruned_env_info: Optional dict `{"workspace", "declared", "is_root"}` attached only to
+            spokes that emit a pruned sentinel (excluding spokes whose only sentinel is
+            `PRUNED_SDIST_SENTINEL` on a single universal Python 3 wheel).
 
     Returns:
         Dict mapping `canonical_pkg_name -> struct(spoke_repo, payload)` sorted by
@@ -422,6 +455,15 @@ def build_spoke_payloads(
         }
         if has_variants:
             payload["has_variants"] = True
+        if pruned_env_info != None and any([
+            (
+                e.get("sdist_build_target") == PRUNED_SDIST_SENTINEL and
+                not _is_single_universal_wheel(e.get("wheel_candidates", []))
+            ) or
+            any([c.get("target") == PRUNED_WHEEL_SENTINEL for c in e.get("wheel_candidates", [])])
+            for e in entries
+        ]):
+            payload["pruned_env"] = pruned_env_info
         spokes[canon_name] = struct(
             spoke_repo = spoke_repo,
             payload = payload,
@@ -441,6 +483,7 @@ def render_spoke_build(payload):
     spoke_repo = payload["spoke_repo"]
     state_repo = payload["state_repo"]
     has_variants = payload.get("has_variants", False)
+    pruned_env = payload.get("pruned_env")
     entries = payload.get("entries", [])
     variant_state_lbl = state_variant_state_label(state_repo) if has_variants else ""
 
@@ -689,9 +732,38 @@ def render_spoke_build(payload):
         if sdist_label:
             body_lines.extend(alias(spoke_sdist_target(slot, extra), sdist_label))
 
-        # 2d. Optional action-time wheel patching for sdist/build_target wheels + selector
+        # 2d. Optional per-entry pruned sentinels, action-time wheel patching, and selector
         wheel_sel_name = spoke_wheel_sel_target(slot, extra)
         raw_sdist_target = entry.get("sdist_build_target")
+        candidates = entry.get("wheel_candidates", [])
+        resolved_candidates = [c for c in candidates if c.get("target")]
+        resolved_filenames = [c["filename"] for c in resolved_candidates]
+        all_resolved = not entry.get("partial_wheels", False) and len(resolved_candidates) == len(candidates)
+
+        pruned_wheel_ref = None
+        if any([c["target"] == PRUNED_WHEEL_SENTINEL for c in resolved_candidates]):
+            pruned_wheel_ref = _append_pruned_sentinel(
+                body_lines,
+                pycross_loads,
+                pruned_env,
+                pkg_key,
+                "_pruned_wheel" + key_sfx,
+                "wheel",
+            )
+        if raw_sdist_target == PRUNED_SDIST_SENTINEL:
+            if _is_single_universal_wheel(candidates):
+                # Single universal py3 wheels alias directly without an sdist fallback.
+                raw_sdist_target = None
+            else:
+                raw_sdist_target = _append_pruned_sentinel(
+                    body_lines,
+                    pycross_loads,
+                    pruned_env,
+                    pkg_key,
+                    "_pruned_sdist" + key_sfx,
+                    "sdist",
+                )
+
         sdist_mods = entry.get("sdist_wheel_mods") or {}
         wheel_overridden = {a: True for a in entry.get("wheel_overridden_path_attrs") or []}
         sdist_target = raw_sdist_target
@@ -743,18 +815,14 @@ def render_spoke_build(payload):
             body_lines.extend([")", ""])
             sdist_target = ":" + sdist_meta_name
 
-        candidates = entry.get("wheel_candidates", [])
-        resolved_candidates = [c for c in candidates if c.get("target")]
-        resolved_filenames = [c["filename"] for c in resolved_candidates]
-        all_resolved = not entry.get("partial_wheels", False) and len(resolved_candidates) == len(candidates)
-
         if candidates:
             if (
                 len(candidates) == 1 and
                 len(resolved_candidates) == 1 and
                 is_universal_py3_wheel(resolved_candidates[0]["filename"])
             ):
-                body_lines.extend(alias(wheel_sel_name, resolved_candidates[0]["target"]))
+                univ_target = resolved_candidates[0]["target"]
+                body_lines.extend(alias(wheel_sel_name, pruned_wheel_ref if univ_target == PRUNED_WHEEL_SENTINEL else univ_target))
             else:
                 chooser_name = "_wheel_chooser" + key_sfx
                 pycross_loads.setdefault("wheel_chooser.bzl", {})["pycross_wheel_chooser"] = True
@@ -769,7 +837,10 @@ def render_spoke_build(payload):
                     fn = cand["filename"]
                     body_lines.extend(flag_setting(_spoke_wheel_cs_name(slot, extra, fn), ":" + chooser_name, fn))
                 branches = [
-                    (":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]), cand["target"])
+                    (
+                        ":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]),
+                        pruned_wheel_ref if cand["target"] == PRUNED_WHEEL_SENTINEL else cand["target"],
+                    )
                     for cand in resolved_candidates
                 ]
                 no_match_target = sdist_target if sdist_target else "@rules_pycross//pycross/private:no_match_error"
@@ -823,7 +894,11 @@ def render_spoke_build(payload):
         use_shared_install = (
             bool(resolved_candidates) and
             not entry.get("wheel_library_tags") and
-            all([c["target"].startswith("@") and c["target"].endswith("//:wheel") for c in resolved_candidates])
+            all([
+                c["target"] == PRUNED_WHEEL_SENTINEL or
+                (c["target"].startswith("@") and c["target"].endswith("//:wheel"))
+                for c in resolved_candidates
+            ])
         )
         sdist_excludes = _merge_unique(entry.get("install_exclude_globs"), sdist_mods.get("exclude_globs"))
         sdist_match_excludes = sdist_mods.get("match_exclude_globs") or {}
@@ -836,7 +911,8 @@ def render_spoke_build(payload):
                 is_universal_py3_wheel(resolved_candidates[0]["filename"])
             )
             if is_single_universal:
-                actual_ref = resolved_candidates[0]["target"][:-len("wheel")] + install_target_name
+                univ_target = resolved_candidates[0]["target"]
+                actual_ref = pruned_wheel_ref if univ_target == PRUNED_WHEEL_SENTINEL else univ_target[:-len("wheel")] + install_target_name
             else:
                 if sdist_target:
                     sdist_install_name = spoke_sdist_install_target(slot, extra)
@@ -863,7 +939,7 @@ def render_spoke_build(payload):
                 install_branches = [
                     (
                         ":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]),
-                        cand["target"][:-len("wheel")] + install_target_name,
+                        pruned_wheel_ref if cand["target"] == PRUNED_WHEEL_SENTINEL else cand["target"][:-len("wheel")] + install_target_name,
                     )
                     for cand in resolved_candidates
                 ]

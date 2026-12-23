@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Workspace environment filtering via `pycross.environment()`.** Added a
+  root-module-only `pycross.environment()` tag and
+  `<fmt>.workspace(environments = ...)` (defaulting to `["*"]`, or `[]` to opt
+  out; dependency-module workspaces inherit the root module's `["*"]`, except
+  `rules_pycross`'s internal `pycross_internal_deps`). Non-winning remote wheels
+  and covered `pycross_sdist_repo` builds point to `manual` per-spoke
+  analysis-time sentinel targets instead of creating repositories (while raw
+  sdist archive repositories stay declared so explicit `:sdist` targets keep
+  working). `bazel query` skips downloading excluded wheels and unreferenced
+  covered sdists, `bazel fetch --all` skips excluded wheels, and builds fail
+  loudly with the package, workspace, and active environment if an excluded
+  artifact is selected.
+
 ### Changed
 
 - **`modules_mapping` reads the modules of built packages from the installed

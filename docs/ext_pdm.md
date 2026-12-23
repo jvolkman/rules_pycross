@@ -15,7 +15,7 @@ pdm.package(<a href="#pdm.package-name">name</a>, <a href="#pdm.package-bin_path
             <a href="#pdm.package-site_paths">site_paths</a>, <a href="#pdm.package-source">source</a>, <a href="#pdm.package-wheel_library_tags">wheel_library_tags</a>, <a href="#pdm.package-workspace">workspace</a>)
 pdm.wheel(<a href="#pdm.wheel-bin_paths">bin_paths</a>, <a href="#pdm.wheel-data_paths">data_paths</a>, <a href="#pdm.wheel-exclude_globs">exclude_globs</a>, <a href="#pdm.wheel-include_paths">include_paths</a>, <a href="#pdm.wheel-match">match</a>, <a href="#pdm.wheel-package">package</a>, <a href="#pdm.wheel-patches">patches</a>, <a href="#pdm.wheel-site_paths">site_paths</a>,
           <a href="#pdm.wheel-source">source</a>, <a href="#pdm.wheel-workspace">workspace</a>)
-pdm.workspace(<a href="#pdm.workspace-name">name</a>, <a href="#pdm.workspace-extra_project_files">extra_project_files</a>, <a href="#pdm.workspace-local_wheels">local_wheels</a>, <a href="#pdm.workspace-lock_file">lock_file</a>, <a href="#pdm.workspace-pypi_indexes">pypi_indexes</a>)
+pdm.workspace(<a href="#pdm.workspace-name">name</a>, <a href="#pdm.workspace-environments">environments</a>, <a href="#pdm.workspace-extra_project_files">extra_project_files</a>, <a href="#pdm.workspace-local_wheels">local_wheels</a>, <a href="#pdm.workspace-lock_file">lock_file</a>, <a href="#pdm.workspace-pypi_indexes">pypi_indexes</a>)
 </pre>
 
 
@@ -103,6 +103,7 @@ Declare a pdm workspace from a shared lock file.
 | Name  | Description | Type | Mandatory | Default |
 | :------------- | :------------- | :------------- | :------------- | :------------- |
 | <a id="pdm.workspace-name"></a>name |  Workspace name. Used to link members to this workspace.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="pdm.workspace-environments"></a>environments |  Names of root-module `pycross.environment()` definitions that this workspace targets. Defaults to `["*"]`, selecting all declared environments (or leaving the workspace unfiltered when none are declared). Pass `[]` to opt out of environment filtering and keep all locked artifacts. Root module only: ignored on workspaces declared by dependency modules, which always inherit the root module's `["*"]` (except `rules_pycross`'s internal `pycross_internal_deps` workspace, which stays unfiltered).   | List of strings | optional |  `["*"]`  |
 | <a id="pdm.workspace-extra_project_files"></a>extra_project_files |  Optional list of extra pyproject.toml files to consider.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="pdm.workspace-local_wheels"></a>local_wheels |  A list of local .whl files to consider when processing lock files.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="pdm.workspace-lock_file"></a>lock_file |  The shared lock file for the workspace.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |

@@ -1,0 +1,120 @@
+bazel_dep(name = "env_submod", version = "0.0.0")
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_pycross", version = "0.0.0")
+bazel_dep(name = "rules_pycross_e2e_shared", version = "0.0.0")
+bazel_dep(name = "rules_python", version = "2.0.0")
+
+local_path_override(
+    module_name = "env_submod",
+    path = "submod",
+)
+
+local_path_override(
+    module_name = "rules_pycross",
+    path = "../../..",
+)
+
+local_path_override(
+    module_name = "rules_pycross_e2e_shared",
+    path = "../shared",
+)
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = "3.14.2",
+)
+use_repo(python, "python_versions")
+
+pycross = use_extension("@rules_pycross//pycross/extensions:pycross.bzl", "pycross")
+pycross.environment(
+    name = "linux",
+    cpu = "x86_64",
+    os = "linux",
+    python_versions = ["3.14"],
+)
+pycross.environment(
+    name = "mac",
+    cpu = "aarch64",
+    os = "osx",
+    python_versions = ["3.14"],
+)
+
+uv = use_extension("@rules_pycross//pycross/extensions:uv.bzl", "uv")
+uv.workspace(
+    name = "uv",
+    environments = ["linux"],
+    lock_file = "//:uv.lock",
+)
+uv.repo(
+    dependency_groups = [
+        "default",
+        "transitive",
+    ],
+    workspace = "uv",
+)
+uv.package(
+    name = "regex",
+    build_mode = "always",
+    workspace = "uv",
+)
+
+# Defaults to ["*"], inheriting both linux and mac alongside the narrowed `uv` workspace.
+uv.workspace(
+    name = "uv_both",
+    lock_file = "//:uv.lock",
+)
+uv.repo(
+    dependency_groups = [
+        "default",
+        "transitive",
+    ],
+    workspace = "uv_both",
+)
+uv.workspace(
+    name = "uv_no_sdist",
+    environments = ["linux"],
+    lock_file = "//:uv.lock",
+)
+uv.repo(
+    workspace = "uv_no_sdist",
+)
+uv.package(
+    name = "greenlet@3.5.3",
+    build_mode = "never",
+    workspace = "uv_no_sdist",
+)
+uv.package(
+    name = "greenlet@3.2.5",
+    build_mode = "never",
+    workspace = "uv_no_sdist",
+)
+
+# Exercises `build_mode = "always"` on a wheel-covered package (`click` has a
+# py3-none-any wheel, whereas `regex` in `//:uv.lock` has no cp314 wheel).
+uv.workspace(
+    name = "uv_always",
+    environments = ["linux"],
+    lock_file = "@env_submod//:uv.lock",
+)
+uv.repo(
+    workspace = "uv_always",
+)
+uv.package(
+    name = "click",
+    build_mode = "always",
+    workspace = "uv_always",
+)
+
+# Uses the submodule's smaller lock (no greenlet 3.2.5) so greenlet 3.2.5's
+# cp39 wheel is pruned by every workspace in this extension, letting run.sh
+# confirm no orphan repo is declared for `bazel fetch --all`.
+uv.workspace(
+    name = "uv_unfiltered",
+    environments = [],
+    lock_file = "@env_submod//:uv.lock",
+)
+uv.repo(
+    workspace = "uv_unfiltered",
+)
+use_repo(uv, "uv", "uv_always", "uv_both", "uv_no_sdist", "uv_unfiltered")
