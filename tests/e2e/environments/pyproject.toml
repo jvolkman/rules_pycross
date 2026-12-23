@@ -1,0 +1,11 @@
+[project]
+name = "env-e2e-test"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = [
+    "click==8.4.1",
+    "greenlet>=3.2.5",
+    "regex==2024.11.6",
+    "tomli==2.0.2; python_full_version < '3.11'",
+    "wheel==0.45.1; sys_platform == 'win32'",
+]

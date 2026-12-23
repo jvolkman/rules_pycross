@@ -62,6 +62,13 @@ MARKERS_PACKAGE = "_markers"
 VARIANT_STATE_TARGET = "_state"
 VARIANTS_STRING_FLAG_TARGET = "_variants"
 
+# Internal sentinel markers substituted into per-workspace target maps when a
+# remote wheel or covered sdist build is excluded by `pycross.environment()`.
+# `spoke_repo.bzl` rewrites them to per-entry `pycross_pruned_artifact` targets
+# inside each affected spoke repository.
+PRUNED_WHEEL_SENTINEL = "__pycross_pruned_wheel__"
+PRUNED_SDIST_SENTINEL = "__pycross_pruned_sdist__"
+
 # Key prefixes inside the canonical `@<ws>__state//:_state` JSON payload.
 VARIANT_STATE_PIN_PREFIX = "p:"
 VARIANT_STATE_DEFAULT_PREFIX = "d:"

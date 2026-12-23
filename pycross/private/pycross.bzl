@@ -2,6 +2,7 @@
 
 load("@bazel_features//:features.bzl", "bazel_features")
 load("//pycross/private:internal_repo.bzl", "create_internal_repo")
+load(":environments.bzl", "ENVIRONMENT_ATTRS", "collect_environments")
 load(":lock_attrs.bzl", "CONFIGURE_TOOLCHAINS_ATTRS")
 
 def _pycross_impl(module_ctx):
@@ -45,8 +46,16 @@ def _pycross_impl(module_ctx):
         for k in CONFIGURE_TOOLCHAINS_ATTRS.keys()
     }
 
+    root_environments = collect_environments(
+        module_ctx.modules,
+        default_glibc = toolchains_attrs["glibc_version"],
+        default_musl = toolchains_attrs["musl_version"],
+        default_macos = toolchains_attrs["macos_version"],
+    )
+
     create_internal_repo(
         toolchains_attrs = toolchains_attrs,
+        root_environments = root_environments,
         python_interpreter_target = python_interpreter_target,
         python_defs_file = python_defs_file,
     )
@@ -73,6 +82,26 @@ pycross = module_extension(
         "configure_toolchains": tag_class(
             doc = "Restrict the Python versions and set platform version constraints.",
             attrs = CONFIGURE_TOOLCHAINS_ATTRS,
+        ),
+        "environment": tag_class(
+            doc = (
+                "Declare a target environment (root module only; ignored in dependency modules) " +
+                "so filtered workspaces only create repositories for the winning wheel per " +
+                "declared environment and skip sdist build repositories (`pycross_sdist_repo`) " +
+                "that are covered by wheels in every declared environment. Raw sdist archive " +
+                "repositories stay declared so explicit `:sdist` targets continue to work. " +
+                "Excluded wheel and sdist build branches point to `manual` sentinel targets " +
+                "emitted inside each affected spoke repository that fail at analysis time if a " +
+                "build selects them, so `bazel query` skips downloading excluded wheels and " +
+                "unreferenced covered sdists and `bazel fetch --all` skips downloading excluded " +
+                "wheels without altering " +
+                "wheel selection order or falling back to sdist builds. Workspaces default to " +
+                "`environments = [\"*\"]` (all declared environments, or unfiltered when none " +
+                "are declared); dependency-module workspaces ignore their own `environments` " +
+                "attribute and inherit the root module's `[\"*\"]` (except `rules_pycross`'s " +
+                "internal `pycross_internal_deps` workspace)."
+            ),
+            attrs = ENVIRONMENT_ATTRS,
         ),
     },
 )

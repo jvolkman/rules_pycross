@@ -1,0 +1,35 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+platform(
+    name = "osx_arm64",
+    constraint_values = [
+        "@platforms//os:osx",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+platform(
+    name = "win_amd64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+py_library(
+    name = "env_lib",
+    deps = [
+        "@env_submod//:click",
+        "@env_submod//:greenlet",
+        "@uv//click:pkg",
+        "@uv//greenlet:pkg",
+        "@uv//regex:pkg",
+        "@uv//tomli:pkg",
+    ],
+)
+
+py_test(
+    name = "test_env",
+    srcs = ["test_env.py"],
+    deps = [":env_lib"],
+)

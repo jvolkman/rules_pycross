@@ -1,0 +1,16 @@
+exports_files(
+    ["uv.lock"],
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "click",
+    actual = "@sub_uv//click:pkg",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "greenlet",
+    actual = "@sub_uv//greenlet:pkg",
+    visibility = ["//visibility:public"],
+)

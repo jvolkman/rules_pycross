@@ -16,7 +16,7 @@ pylock.package(<a href="#pylock.package-name">name</a>, <a href="#pylock.package
                <a href="#pylock.package-site_paths">site_paths</a>, <a href="#pylock.package-source">source</a>, <a href="#pylock.package-wheel_library_tags">wheel_library_tags</a>, <a href="#pylock.package-workspace">workspace</a>)
 pylock.wheel(<a href="#pylock.wheel-bin_paths">bin_paths</a>, <a href="#pylock.wheel-data_paths">data_paths</a>, <a href="#pylock.wheel-exclude_globs">exclude_globs</a>, <a href="#pylock.wheel-include_paths">include_paths</a>, <a href="#pylock.wheel-match">match</a>, <a href="#pylock.wheel-package">package</a>, <a href="#pylock.wheel-patches">patches</a>,
              <a href="#pylock.wheel-site_paths">site_paths</a>, <a href="#pylock.wheel-source">source</a>, <a href="#pylock.wheel-workspace">workspace</a>)
-pylock.workspace(<a href="#pylock.workspace-name">name</a>, <a href="#pylock.workspace-extra_project_files">extra_project_files</a>, <a href="#pylock.workspace-local_wheels">local_wheels</a>, <a href="#pylock.workspace-lock_file">lock_file</a>, <a href="#pylock.workspace-pypi_indexes">pypi_indexes</a>)
+pylock.workspace(<a href="#pylock.workspace-name">name</a>, <a href="#pylock.workspace-environments">environments</a>, <a href="#pylock.workspace-extra_project_files">extra_project_files</a>, <a href="#pylock.workspace-local_wheels">local_wheels</a>, <a href="#pylock.workspace-lock_file">lock_file</a>, <a href="#pylock.workspace-pypi_indexes">pypi_indexes</a>)
 </pre>
 
 
@@ -104,6 +104,7 @@ Declare a pylock workspace from a shared lock file.
 | Name  | Description | Type | Mandatory | Default |
 | :------------- | :------------- | :------------- | :------------- | :------------- |
 | <a id="pylock.workspace-name"></a>name |  Workspace name. Used to link members to this workspace.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="pylock.workspace-environments"></a>environments |  Names of root-module `pycross.environment()` definitions that this workspace targets. Defaults to `["*"]`, selecting all declared environments (or leaving the workspace unfiltered when none are declared). Pass `[]` to opt out of environment filtering and keep all locked artifacts. Root module only: ignored on workspaces declared by dependency modules, which always inherit the root module's `["*"]` (except `rules_pycross`'s internal `pycross_internal_deps` workspace, which stays unfiltered).   | List of strings | optional |  `["*"]`  |
 | <a id="pylock.workspace-extra_project_files"></a>extra_project_files |  Optional list of extra pyproject.toml files to consider.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="pylock.workspace-local_wheels"></a>local_wheels |  A list of local .whl files to consider when processing lock files.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="pylock.workspace-lock_file"></a>lock_file |  The shared lock file for the workspace.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |

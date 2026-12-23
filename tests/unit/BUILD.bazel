@@ -3,6 +3,7 @@ load(":test_backends.bzl", "backends_test_suite")
 load(":test_build_mode.bzl", "build_mode_test_suite")
 load(":test_common_attrs.bzl", "common_attrs_test_suite")
 load(":test_cycle_member_marker_deps.bzl", "cycle_member_marker_deps_test_suite")
+load(":test_environments.bzl", "environments_test_suite")
 load(":test_fnmatch.bzl", "fnmatch_test_suite")
 load(":test_freethreaded.bzl", "freethreaded_test_suite")
 load(":test_git_file.bzl", "git_file_test_suite")
@@ -273,6 +274,8 @@ override_helpers_test_suite(name = "test_override_helpers")
 backends_test_suite(name = "test_backends")
 
 build_mode_test_suite(name = "test_build_mode")
+
+environments_test_suite(name = "test_environments")
 
 pin_resolver_test_suite(name = "test_pin_resolver")
 

@@ -11,6 +11,8 @@ for backend extensions.
 """
 
 load("@bazel_features//:features.bzl", "bazel_features")
+load("@rules_pycross_internal_environments//:environments.bzl", "ROOT_ENVIRONMENTS")
+load(":environments.bzl", "resolve_workspace_environments")
 load(
     ":lock_common.bzl",
     "process_workspaces",
@@ -40,6 +42,18 @@ WORKSPACE_COMMON_ATTRS = dict(
     ),
     extra_project_files = attr.label_list(
         doc = "Optional list of extra pyproject.toml files to consider.",
+    ),
+    environments = attr.string_list(
+        default = ["*"],
+        doc = (
+            "Names of root-module `pycross.environment()` definitions that this workspace " +
+            "targets. Defaults to `[\"*\"]`, selecting all declared environments (or leaving " +
+            "the workspace unfiltered when none are declared). Pass `[]` to opt out of " +
+            "environment filtering and keep all locked artifacts. Root module only: ignored " +
+            "on workspaces declared by dependency modules, which always inherit the root " +
+            "module's `[\"*\"]` (except `rules_pycross`'s internal `pycross_internal_deps` " +
+            "workspace, which stays unfiltered)."
+        ),
     ),
 )
 
@@ -625,6 +639,18 @@ def make_format_extension(
         )
         workspace_packages = collected.workspace_packages
         workspace_wheel_rules = collected.workspace_wheel_rules
+        workspace_tag_by_name = {ti.tag.name: ti for ti in workspace_tags}
+        workspace_is_root = {ws_name: workspace_tag_by_name[ws_name].module.is_root for ws_name in workspaces}
+        workspace_environments = {
+            ws_name: resolve_workspace_environments(
+                ws_name,
+                getattr(workspace_tag_by_name[ws_name].tag, "environments", ["*"]),
+                ROOT_ENVIRONMENTS,
+                is_root = workspace_is_root[ws_name],
+                module_name = workspace_tag_by_name[ws_name].module.name,
+            )
+            for ws_name in workspaces
+        }
 
         if not workspaces:
             if bazel_features.external_deps.extension_metadata_has_reproducible:
@@ -654,6 +680,8 @@ def make_format_extension(
             module_ctx = module_ctx,
             workspaces = workspaces,
             resolved_locks = resolved_locks,
+            workspace_environments = workspace_environments,
+            workspace_is_root = workspace_is_root,
         )
 
         if bazel_features.external_deps.extension_metadata_has_reproducible:

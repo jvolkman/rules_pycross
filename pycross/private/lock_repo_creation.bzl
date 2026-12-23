@@ -11,8 +11,11 @@ load("@pycross_backends//:registry.bzl", "BACKEND_CONFIGS", "OVERRIDE_FILES")
 load("@pypackaging.bzl", "pypackaging")
 load("@rules_pycross//pycross/private:override_helpers.bzl", "canonicalize_override_key", "merge_backend_overrides")
 load("@rules_pycross//pycross/private:sdist_repo.bzl", "pycross_sdist_repo")
+load("//pycross/private:environments.bzl", "env_tag_cache_key", "format_environments")
 load(
     "//pycross/private:lock_contract.bzl",
+    "PRUNED_SDIST_SENTINEL",
+    "PRUNED_WHEEL_SENTINEL",
     "VARIANTS_PACKAGE",
     "VARIANTS_STRING_FLAG_TARGET",
     "build_repo_name",
@@ -24,6 +27,7 @@ load(
     "state_repo_name",
     "whldir_name",
 )
+load("//pycross/private:pep508_marker_values.bzl", "resolve_platform_markers")
 load("//pycross/private:pypi_file.bzl", "pypi_file")
 load("//pycross/private:repo_slots.bzl", "assign_fork_slots")
 load("//pycross/private:spoke_hooks.bzl", "is_spoke_hook_backend", "spoke_hook_backend_subdirs")
@@ -35,6 +39,7 @@ load(
     "slim_member_lock",
     "state_repo",
 )
+load("//pycross/private:target_platform.bzl", "compute_supported_tags")
 load("//pycross/private:thin_package_repo.bzl", "thin_package_repo")
 load(
     "//pycross/private:util.bzl",
@@ -510,16 +515,105 @@ def _fallback_hook_packages_info(
         packages_info.setdefault(norm_name, {"versions": []})["versions"].append(entry)
     return packages_info
 
+def _env_tag_priority(env_dict, cache):
+    key = env_tag_cache_key(env_dict)
+    cached = cache.get(key)
+    if cached != None:
+        return cached
+    plat = resolve_platform_markers(env_dict["os"], env_dict["cpu"])
+    ranks = compute_supported_tags(
+        sys_platform = plat.sys_platform,
+        platform_machine = plat.platform_machine,
+        python_version = env_dict["python_version"],
+        implementation_name = env_dict["implementation"],
+        libc = env_dict["libc"],
+        glibc_version = env_dict["glibc_version"],
+        musl_version = env_dict["musl_version"],
+        macos_version = env_dict["macos_version"],
+        freethreaded = env_dict["freethreaded"],
+    ).tag_priority
+    cache[key] = ranks
+    return ranks
+
+def _plan_environment_artifacts(merged_packages, merged_remote_files, environments, tag_cache = None):
+    """Select winning wheels and covered sdists for a filtered workspace.
+
+    Args:
+        merged_packages: Dict of `pkg_key -> merged package dict`.
+        merged_remote_files: Dict of `remote_file_key -> remote file dict`.
+        environments: Non-empty sequence of concrete environment dicts, or None.
+        tag_cache: Optional mutable dict caching `env_tag_cache_key -> tag_priority`.
+
+    Returns:
+        None when `environments` is empty or None; otherwise a struct with
+        `kept_wheels` (`{(pkg_key, filename): True}`) and `pruned_sdist_pkgs`
+        (`{pkg_key: True}`).
+    """
+    if not environments:
+        return None
+    cache = tag_cache if tag_cache != None else {}
+    env_ranks = [_env_tag_priority(env_dict, cache) for env_dict in environments]
+    kept_wheels = {}
+    pruned_sdist_pkgs = {}
+
+    for pkg_key, pkg in sorted(merged_packages.items()):
+        if is_extras_proxy(pkg_key, pkg):
+            continue
+        candidates = pkg.get("wheel_candidates", [])
+        resolvable = {}
+        tagged = []
+        for cand in candidates:
+            filename = cand["filename"]
+            file_ref = cand.get("file_reference", {})
+            if "label" in file_ref or file_ref.get("key") in merged_remote_files:
+                resolvable[filename] = True
+            tagged.append((filename, pypackaging.utils.parse_wheel_filename(filename).tags))
+
+        all_covered = True
+        for ranks in env_ranks:
+            matches = pypackaging.tags.select_compatible(ranks, tagged) if tagged else []
+            best = matches[0] if matches else None
+            if best != None and best in resolvable:
+                kept_wheels[(pkg_key, best)] = True
+            else:
+                all_covered = False
+
+        if all_covered and not pkg.get("build_target") and pkg.get("build_mode") != "always":
+            pruned_sdist_pkgs[pkg_key] = True
+
+    return struct(
+        kept_wheels = kept_wheels,
+        pruned_sdist_pkgs = pruned_sdist_pkgs,
+    )
+
+def _resolve_sdist_build_tools_repo(pkg_key, pkg, workspace_name, known_packages_by_repo):
+    if pkg.get("build_tools_repo") and pkg["build_tools_repo"] not in known_packages_by_repo:
+        fail("Package '{}' sets build_tools_repo = '{}', which is not a repo created by this extension. Known repos: {}".format(
+            pkg_key,
+            pkg["build_tools_repo"],
+            ", ".join(sorted(known_packages_by_repo.keys())),
+        ))
+    return pkg.get("build_tools_repo") or build_repo_name(workspace_name)
+
 def create_repos(
         module_ctx,
         workspaces,
-        resolved_locks):
+        resolved_locks,
+        workspace_environments = None,
+        workspace_is_root = None):
     """Create all Bazel repos from resolved lock data.
 
     Args:
         module_ctx: The module_ctx or similar context object (needs .path(), .read()).
         workspaces: Dict of workspace_name -> `struct(name, pypi_indexes, repos)` from `process_workspaces()`.
         resolved_locks: Dict of repo_name -> resolved lock dict.
+        workspace_environments: Optional dict of `workspace_name -> list[env_dict] | None`.
+            When non-empty for a workspace, non-winning remote wheels and covered
+            `pycross_sdist_repo` builds are replaced with per-spoke analysis-time
+            sentinel targets instead of creating repositories. Raw non-wheel archive
+            repositories remain declared so explicit `:sdist` targets keep working.
+        workspace_is_root: Optional dict of `workspace_name -> bool` indicating whether
+            each workspace was declared in the root module (defaults to `True`).
 
     Returns:
         None. Creates repos as a side effect.
@@ -527,6 +621,7 @@ def create_repos(
 
     all_remote_files = {}
     used_remote_file_repos = {}
+    env_tag_cache = {}
     for ws_name, ws in workspaces.items():
         used_remote_file_repos[ws_name] = None
         used_remote_file_repos[state_repo_name(ws_name)] = None
@@ -582,8 +677,9 @@ def create_repos(
         merged_packages = merged_lock["packages"]
 
         # Collect remote files across workspace members; create non-wheel repos
-        # (sdists, git archives) upfront and defer wheel repos to the package
-        # loop below so wheel customizations fold into the dedup key.
+        # (sdists, git archives) upfront so explicit `:sdist` targets stay live,
+        # and defer wheel repos to the package loop below so wheel customizations
+        # fold into the dedup key.
         for repo in ws.repos:
             resolved_lock = resolved_locks[repo.name]
             for key, file in resolved_lock.get("remote_files", {}).items():
@@ -600,6 +696,14 @@ def create_repos(
                         )
                         all_remote_files[dedup_key] = _create_remote_file_repo(remote_file_repo, file, indexes)
                     merged_repo_map[key] = all_remote_files[dedup_key]
+
+        ws_environments = workspace_environments.get(workspace_name) if workspace_environments else None
+        env_plan = _plan_environment_artifacts(
+            merged_packages,
+            merged_remote_files,
+            ws_environments,
+            env_tag_cache,
+        )
 
         # Instantiate deduplicated pycross_wheel_file repos for all wheel
         # candidates (both remote wheels and local_wheels), folding wheel-scoped
@@ -631,6 +735,10 @@ def create_repos(
                     wheel_target_map[(pkg_key, filename)] = all_remote_files[dedup_key]
                 elif "key" in file_ref and file_ref["key"] in merged_remote_files:
                     key = file_ref["key"]
+                    if env_plan != None and (pkg_key, filename) not in env_plan.kept_wheels:
+                        wheel_target_map[(pkg_key, filename)] = PRUNED_WHEEL_SENTINEL
+                        merged_repo_map.setdefault(key, PRUNED_WHEEL_SENTINEL)
+                        continue
                     file = merged_remote_files[key]
                     dedup_key, repo_name = _remote_file_dedup_key_and_repo_name(
                         key,
@@ -651,7 +759,8 @@ def create_repos(
                             wheel_mods = wheel_mods,
                         )
                     wheel_target_map[(pkg_key, filename)] = all_remote_files[dedup_key]
-                    merged_repo_map.setdefault(key, all_remote_files[dedup_key])
+                    if merged_repo_map.get(key) in (None, PRUNED_WHEEL_SENTINEL):
+                        merged_repo_map[key] = all_remote_files[dedup_key]
 
         # Assign deterministic version-free fork slots for spoke target labels.
         fork_slots = assign_fork_slots(merged_packages)
@@ -669,6 +778,15 @@ def create_repos(
             if not sdist_file:
                 continue
 
+            # Validate build_tools_repo and record it before skipping covered
+            # sdists so misspelled repo names still fail and custom tools repos
+            # keep excluding source builds from their flat `//:_env`.
+            thin_repo = _resolve_sdist_build_tools_repo(pkg_key, pkg, workspace_name, known_packages_by_repo)
+            sdist_build_repos[thin_repo] = True
+            if env_plan != None and pkg_key in env_plan.pruned_sdist_pkgs:
+                sdist_repo_map[pkg_key] = PRUNED_SDIST_SENTINEL
+                continue
+
             sdist_file_key = sdist_file["key"]
             sdist_label = merged_repo_map[sdist_file_key]
             slot = fork_slots.get(pkg_key, "")
@@ -684,15 +802,6 @@ def create_repos(
             )
 
             pkg_version = parts.version
-
-            if pkg.get("build_tools_repo") and pkg["build_tools_repo"] not in known_packages_by_repo:
-                fail("Package '{}' sets build_tools_repo = '{}', which is not a repo created by this extension. Known repos: {}".format(
-                    pkg_key,
-                    pkg["build_tools_repo"],
-                    ", ".join(sorted(known_packages_by_repo.keys())),
-                ))
-            thin_repo = pkg.get("build_tools_repo") or build_repo_name(workspace_name)
-            sdist_build_repos[thin_repo] = True
             sdist_repo_attrs = {
                 "name": pkg_sdist_repo,
                 "sdist": sdist_label,
@@ -776,6 +885,11 @@ def create_repos(
                 fork_slots,
             ) if has_variants else None
         )
+        pruned_env_info = {
+            "workspace": workspace_name,
+            "declared": format_environments(ws_environments),
+            "is_root": workspace_is_root.get(workspace_name, True) if workspace_is_root != None else True,
+        } if env_plan != None else None
         spokes = build_spoke_payloads(
             workspace_name,
             ws_state_repo,
@@ -787,6 +901,7 @@ def create_repos(
             has_variants = has_variants,
             reset_states = reset_states,
             wheel_target_map = wheel_target_map,
+            pruned_env_info = pruned_env_info,
         )
         for canon_name, spoke in spokes.items():
             spoke_attrs = dict(
@@ -850,3 +965,5 @@ extra_build_tool_names_for_testing = _extra_build_tool_names
 filter_package_repo_overrides_for_testing = _filter_package_repo_overrides
 filter_spoke_overrides_for_testing = _filter_spoke_overrides
 fallback_hook_packages_info_for_testing = _fallback_hook_packages_info
+plan_environment_artifacts_for_testing = _plan_environment_artifacts
+resolve_sdist_build_tools_repo_for_testing = _resolve_sdist_build_tools_repo

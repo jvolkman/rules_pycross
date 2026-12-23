@@ -12,6 +12,16 @@ pycross_target_platform(
 )
 
 bzl_library(
+    name = "environments",
+    srcs = ["environments.bzl"],
+    deps = [
+        ":lock_attrs",
+        ":pep508_marker_values",
+        "@pypackaging.bzl//:pypackaging",
+    ],
+)
+
+bzl_library(
     name = "internal_repo",
     srcs = ["internal_repo.bzl"],
     deps = [
@@ -245,9 +255,20 @@ bzl_library(
 )
 
 bzl_library(
+    name = "pruned",
+    srcs = ["pruned.bzl"],
+    deps = [
+        ":providers",
+        ":target_platform",
+        "@rules_python//python:py_info_bzl",
+    ],
+)
+
+bzl_library(
     name = "pycross",
     srcs = ["pycross.bzl"],
     deps = [
+        ":environments",
         ":internal_repo",
         ":lock_attrs",
         "@bazel_features//:features",
@@ -419,14 +440,17 @@ bzl_library(
     name = "lock_repo_creation",
     srcs = ["lock_repo_creation.bzl"],
     deps = [
+        ":environments",
         ":git_file",
         ":lock_contract",
         ":override_helpers",
+        ":pep508_marker_values",
         ":pypi_file",
         ":repo_slots",
         ":spoke_hooks",
         ":spoke_repo",
         ":state_repo",
+        ":target_platform",
         ":thin_package_repo",
         ":util",
         ":variant_util",
@@ -443,11 +467,13 @@ bzl_library(
     name = "format_extension",
     srcs = ["format_extension.bzl"],
     deps = [
+        ":environments",
         ":lock_common",
         ":lock_repo_creation",
         ":lock_resolver",
         ":util",
         "@bazel_features//:features",
+        "@rules_pycross_internal_environments//:environments",
     ],
 )
 

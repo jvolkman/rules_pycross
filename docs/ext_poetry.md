@@ -16,7 +16,7 @@ poetry.package(<a href="#poetry.package-name">name</a>, <a href="#poetry.package
                <a href="#poetry.package-site_paths">site_paths</a>, <a href="#poetry.package-source">source</a>, <a href="#poetry.package-wheel_library_tags">wheel_library_tags</a>, <a href="#poetry.package-workspace">workspace</a>)
 poetry.wheel(<a href="#poetry.wheel-bin_paths">bin_paths</a>, <a href="#poetry.wheel-data_paths">data_paths</a>, <a href="#poetry.wheel-exclude_globs">exclude_globs</a>, <a href="#poetry.wheel-include_paths">include_paths</a>, <a href="#poetry.wheel-match">match</a>, <a href="#poetry.wheel-package">package</a>, <a href="#poetry.wheel-patches">patches</a>,
              <a href="#poetry.wheel-site_paths">site_paths</a>, <a href="#poetry.wheel-source">source</a>, <a href="#poetry.wheel-workspace">workspace</a>)
-poetry.workspace(<a href="#poetry.workspace-name">name</a>, <a href="#poetry.workspace-extra_project_files">extra_project_files</a>, <a href="#poetry.workspace-local_wheels">local_wheels</a>, <a href="#poetry.workspace-lock_file">lock_file</a>, <a href="#poetry.workspace-pypi_indexes">pypi_indexes</a>)
+poetry.workspace(<a href="#poetry.workspace-name">name</a>, <a href="#poetry.workspace-environments">environments</a>, <a href="#poetry.workspace-extra_project_files">extra_project_files</a>, <a href="#poetry.workspace-local_wheels">local_wheels</a>, <a href="#poetry.workspace-lock_file">lock_file</a>, <a href="#poetry.workspace-pypi_indexes">pypi_indexes</a>)
 </pre>
 
 
@@ -104,6 +104,7 @@ Declare a poetry workspace from a shared lock file.
 | Name  | Description | Type | Mandatory | Default |
 | :------------- | :------------- | :------------- | :------------- | :------------- |
 | <a id="poetry.workspace-name"></a>name |  Workspace name. Used to link members to this workspace.   | <a href="https://bazel.build/concepts/labels#target-names">Name</a> | required |  |
+| <a id="poetry.workspace-environments"></a>environments |  Names of root-module `pycross.environment()` definitions that this workspace targets. Defaults to `["*"]`, selecting all declared environments (or leaving the workspace unfiltered when none are declared). Pass `[]` to opt out of environment filtering and keep all locked artifacts. Root module only: ignored on workspaces declared by dependency modules, which always inherit the root module's `["*"]` (except `rules_pycross`'s internal `pycross_internal_deps` workspace, which stays unfiltered).   | List of strings | optional |  `["*"]`  |
 | <a id="poetry.workspace-extra_project_files"></a>extra_project_files |  Optional list of extra pyproject.toml files to consider.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="poetry.workspace-local_wheels"></a>local_wheels |  A list of local .whl files to consider when processing lock files.   | <a href="https://bazel.build/concepts/labels">List of labels</a> | optional |  `[]`  |
 | <a id="poetry.workspace-lock_file"></a>lock_file |  The shared lock file for the workspace.   | <a href="https://bazel.build/concepts/labels">Label</a> | required |  |

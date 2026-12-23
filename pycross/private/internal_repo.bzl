@@ -3,6 +3,7 @@
 load(":lock_attrs.bzl", "CONFIGURE_TOOLCHAINS_ATTRS")
 
 INTERNAL_REPO_NAME = "rules_pycross_internal"
+ENVIRONMENTS_REPO_NAME = "rules_pycross_internal_environments"
 
 _python_bzl = """\
 load("@rules_python//python:defs.bzl", _py_library = "py_library")
@@ -176,7 +177,34 @@ pycross_internal_config_repo = repository_rule(
     attrs = CONFIGURE_TOOLCHAINS_ATTRS,
 )
 
-def create_internal_repo(toolchains_attrs, **kwargs):
+def _pycross_internal_environments_repo_impl(rctx):
+    rctx.file("BUILD.bazel", """\
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+exports_files(["environments.bzl"])
+
+bzl_library(
+    name = "environments",
+    srcs = ["environments.bzl"],
+    visibility = ["//visibility:public"],
+)
+""")
+    rctx.file(
+        "environments.bzl",
+        "ROOT_ENVIRONMENTS = {}\n".format(repr(json.decode(rctx.attr.environments_json))),
+    )
+    if hasattr(rctx, "repo_metadata"):
+        return rctx.repo_metadata(reproducible = True)
+    return None
+
+pycross_internal_environments_repo = repository_rule(
+    implementation = _pycross_internal_environments_repo_impl,
+    attrs = {
+        "environments_json": attr.string(default = "{}"),
+    },
+)
+
+def create_internal_repo(toolchains_attrs, root_environments = None, **kwargs):
     pycross_internal_repo(
         name = INTERNAL_REPO_NAME,
         **kwargs
@@ -184,4 +212,8 @@ def create_internal_repo(toolchains_attrs, **kwargs):
     pycross_internal_config_repo(
         name = "rules_pycross_internal_config",
         **toolchains_attrs
+    )
+    pycross_internal_environments_repo(
+        name = ENVIRONMENTS_REPO_NAME,
+        environments_json = json.encode(root_environments or {}),
     )
