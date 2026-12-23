@@ -265,6 +265,9 @@ def _test_wheel_file_build_metadata_paths_impl(env, target):
         },
         install_exclude_globs = ["tests/**"],
     )
+    env.expect.that_str(rendered).contains('load("@rules_pycross//pycross/private:lazy_alias.bzl", "pycross_lazy_wheel_library", "pycross_lazy_wheel_metadata")')
+    env.expect.that_str(rendered).contains('pycross_lazy_wheel_metadata(\n    name = "wheel",')
+    env.expect.that_str(rendered).contains('pycross_lazy_wheel_library(\n    name = "install",')
     env.expect.that_str(rendered).contains('wheel = "foo-1.0.0-py3-none-any.whl",')
     env.expect.that_str(rendered).contains('site_paths = ["foo"],')
     env.expect.that_str(rendered).contains('bin_paths = ["foo-cli"],')

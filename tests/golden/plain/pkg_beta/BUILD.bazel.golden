@@ -2,6 +2,7 @@
 # It is not intended for manual editing.
 
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
+load("@rules_pycross//pycross/private:lazy_alias.bzl", "pycross_lazy_wheel_alias")
 load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")
 load("@rules_pycross//pycross/private:wheel_chooser.bzl", "pycross_wheel_chooser", "pycross_wheel_matched")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
@@ -34,14 +35,14 @@ config_setting(
     },
 )
 
-alias(
+pycross_lazy_wheel_alias(
     name = "_wheel_sel",
-    actual = select({
+    wheels = {
         ":_wheel_cs_beta_2_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_beta_2_0_0_linux//:wheel",
         ":_wheel_cs_beta_2_0_0_cp312_cp312_macosx_14_0_arm64_whl": "@fake_beta_2_0_0_macos//:wheel",
         ":_wheel_cs_beta_2_0_0_cp312_cp312_win_amd64_whl": "@fake_beta_2_0_0_win//:wheel",
-        "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
-    }),
+    },
+    fallback = "@rules_pycross//pycross/private:no_match_error",
 )
 
 pycross_wheel_matched(
@@ -63,14 +64,14 @@ pycross_wheel_dir(
     package = "beta@2.0.0",
 )
 
-alias(
+pycross_lazy_wheel_alias(
     name = "_install_sel",
-    actual = select({
+    wheels = {
         ":_wheel_cs_beta_2_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_beta_2_0_0_linux//:install",
         ":_wheel_cs_beta_2_0_0_cp312_cp312_macosx_14_0_arm64_whl": "@fake_beta_2_0_0_macos//:install",
         ":_wheel_cs_beta_2_0_0_cp312_cp312_win_amd64_whl": "@fake_beta_2_0_0_win//:install",
-        "//conditions:default": "@rules_pycross//pycross/private:no_match_error",
-    }),
+    },
+    fallback = "@rules_pycross//pycross/private:no_match_error",
 )
 
 pycross_library_proxy(

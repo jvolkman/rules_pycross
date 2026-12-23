@@ -565,26 +565,47 @@ def _pycross_wheel_metadata_impl(ctx):
         providers.append(ctx.attr.wheel[PycrossUnsupportedWheelInfo])
     return providers
 
-pycross_wheel_metadata = rule(
-    doc = "Wraps a wheel target to provide `PycrossPackageInfo` metadata without installing the wheel.",
-    implementation = _pycross_wheel_metadata_impl,
-    provides = [PycrossPackageInfo],
-    attrs = {
-        "wheel": attr.label(
-            doc = "The wheel file or wheel directory target.",
-            allow_files = True,
-            mandatory = True,
-        ),
-        "site_paths": attr.string_list(doc = "The list of site-packages paths provided by this wheel."),
-        "site_paths_exact": attr.bool(
-            default = True,
-            doc = "Whether site_paths is exact (True for inspected wheels, False for repo-time sdist guesses).",
-        ),
-        "bin_paths": attr.string_list(doc = "The list of bin paths provided by this wheel."),
-        "data_paths": attr.string_list(doc = "The list of data paths provided by this wheel."),
-        "include_paths": attr.string_list(doc = "The list of include paths provided by this wheel."),
-    },
-)
+_WHEEL_METADATA_ATTRS = {
+    "wheel": attr.label(
+        doc = "The wheel file or wheel directory target.",
+        allow_files = True,
+        mandatory = True,
+    ),
+    "site_paths": attr.string_list(doc = "The list of site-packages paths provided by this wheel."),
+    "site_paths_exact": attr.bool(
+        default = True,
+        doc = "Whether site_paths is exact (True for inspected wheels, False for repo-time sdist guesses).",
+    ),
+    "bin_paths": attr.string_list(doc = "The list of bin paths provided by this wheel."),
+    "data_paths": attr.string_list(doc = "The list of data paths provided by this wheel."),
+    "include_paths": attr.string_list(doc = "The list of include paths provided by this wheel."),
+}
+
+def make_wheel_metadata_rule(cfg = None):
+    """Create the `pycross_wheel_metadata` rule, optionally with an incoming transition.
+
+    Args:
+        cfg: An incoming-edge transition, or None.
+
+    Returns:
+        The rule.
+    """
+    attrs = dict(_WHEEL_METADATA_ATTRS)
+    kwargs = {}
+    if cfg:
+        attrs["_allowlist_function_transition"] = attr.label(
+            default = Label("@bazel_tools//tools/allowlists/function_transition_allowlist"),
+        )
+        kwargs["cfg"] = cfg
+    return rule(
+        doc = "Wraps a wheel target to provide `PycrossPackageInfo` metadata without installing the wheel.",
+        implementation = _pycross_wheel_metadata_impl,
+        provides = [PycrossPackageInfo],
+        attrs = attrs,
+        **kwargs
+    )
+
+pycross_wheel_metadata = make_wheel_metadata_rule()
 
 def _pycross_unsupported_wheel_impl(ctx):
     wheel = ctx.actions.declare_file(ctx.label.name + ".whl")

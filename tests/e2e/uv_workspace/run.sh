@@ -1,6 +1,18 @@
 #!/bin/bash
 set -euo pipefail
 
+# Remote wheel repos must stay hidden from `bazel query` (do not forward "$@",
+# since CI passes --config=remote).
+query_deps="$(bazel query 'deps(//...)')"
+if ! grep -qE 'rules_pycross\+\+uv\+shared__pkg_regex//:_install_sel' <<<"$query_deps"; then
+  echo "ERROR: bazel query did not reach expected spoke target shared__pkg_regex//:_install_sel" >&2
+  exit 1
+fi
+if grep -qE 'rules_pycross\+\+uv\+w_[^/]+//' <<<"$query_deps"; then
+  echo "ERROR: bazel query unexpectedly referenced a remote wheel repo" >&2
+  exit 1
+fi
+
 bazel test "$@" //... --test_output=errors
 
 # Cross-workspace dedup: `shared` and `standalone` are separate uv.workspace()

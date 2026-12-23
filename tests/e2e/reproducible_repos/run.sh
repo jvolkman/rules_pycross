@@ -27,11 +27,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Loading the targets' dependencies fetches every repo they need, without the
-# C++ toolchain that analyzing them requires. Arguments are not forwarded:
-# query rejects CI's --config=remote, which only defines build options.
+# Loading the targets' dependencies fetches sdist and pure repos without
+# downloading remote wheels or resolving a C++ toolchain. Fetch the referenced
+# remote wheel repos explicitly via `bazel fetch --repo` (also without analysis)
+# so this test still compares both wheel and sdist repos byte-for-byte.
+# Arguments are not forwarded: `query` rejects CI's --config=remote.
 for name in first second; do
   bazel --output_base="$output_bases/$name" query --repo_contents_cache= 'deps(//...)' >/dev/null
+  if compgen -G "$output_bases/$name/external/*+w_*" >/dev/null; then
+    echo "ERROR: bazel query unexpectedly fetched a remote wheel repo in $name" >&2
+    ls -d "$output_bases/$name/external/"*+w_* >&2
+    exit 1
+  fi
+  lazy_defs="$(bazel --output_base="$output_bases/$name" query --repo_contents_cache= --output=build 'kind("_lazy_wheel_alias", deps(//...))')"
+  fetch_flags=()
+  while IFS= read -r wheel_repo; do
+    [ -n "$wheel_repo" ] || continue
+    fetch_flags+=("--repo=@@$wheel_repo")
+  done < <(grep -oE 'rules_pycross\+\+uv\+w_[^/"]+' <<<"$lazy_defs" | sort -u)
+  if [ "${#fetch_flags[@]}" -gt 0 ]; then
+    bazel --output_base="$output_bases/$name" fetch --repo_contents_cache= "${fetch_flags[@]}" >/dev/null
+  fi
 done
 
 first="$output_bases/first/external"

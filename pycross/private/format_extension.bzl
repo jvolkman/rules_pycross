@@ -209,7 +209,9 @@ WHEEL_ATTRS = dict(
         doc = (
             "Unified diff patches applied to matching wheel archives (relative to wheel archive root). " +
             "Prebuilt and local wheels are patched before inspection and `.dist-info/RECORD` is regenerated; " +
-            "sdist-built and `build_target` wheels are patched in a separate action without invalidating sdist compilation."
+            "sdist-built and `build_target` wheels are patched in a separate action without invalidating sdist compilation. " +
+            "Patch files must be exported with public visibility (for example, via `exports_files([...])`) so generated " +
+            "package repositories can reference them."
         ),
         allow_files = True,
     ),

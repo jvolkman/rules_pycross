@@ -2,14 +2,17 @@
 # It is not intended for manual editing.
 
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
+load("@rules_pycross//pycross/private:lazy_alias.bzl", "pycross_lazy_wheel_alias")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
 load("@golden_overlapping_conflicts__state//:reset.bzl", "pycross_resettable_library_proxy")
 
 package(default_visibility = ["//visibility:public"])
 
-alias(
+pycross_lazy_wheel_alias(
     name = "_wheel_sel_s0",
-    actual = "@fake_iniconfig_1_1_1_whl//:wheel",
+    wheels = {
+        "//conditions:default": "@fake_iniconfig_1_1_1_whl//:wheel",
+    },
 )
 
 pycross_wheel_dir(
@@ -19,10 +22,17 @@ pycross_wheel_dir(
     package = "iniconfig@1.1.1",
 )
 
+pycross_lazy_wheel_alias(
+    name = "_install_sel_s0",
+    wheels = {
+        "//conditions:default": "@fake_iniconfig_1_1_1_whl//:install",
+    },
+)
+
 pycross_resettable_library_proxy(
     name = "1.1.1",
     reset_gate = None,
-    actual = "@fake_iniconfig_1_1_1_whl//:install",
+    actual = ":_install_sel_s0",
 )
 
 alias(
@@ -40,9 +50,11 @@ pycross_dist_info(
     pkg = ":1.1.1",
 )
 
-alias(
+pycross_lazy_wheel_alias(
     name = "_wheel_sel_s1",
-    actual = "@fake_iniconfig_2_0_0_whl//:wheel",
+    wheels = {
+        "//conditions:default": "@fake_iniconfig_2_0_0_whl//:wheel",
+    },
 )
 
 pycross_wheel_dir(
@@ -52,10 +64,17 @@ pycross_wheel_dir(
     package = "iniconfig@2.0.0",
 )
 
+pycross_lazy_wheel_alias(
+    name = "_install_sel_s1",
+    wheels = {
+        "//conditions:default": "@fake_iniconfig_2_0_0_whl//:install",
+    },
+)
+
 pycross_resettable_library_proxy(
     name = "2.0.0",
     reset_gate = None,
-    actual = "@fake_iniconfig_2_0_0_whl//:install",
+    actual = ":_install_sel_s1",
 )
 
 alias(

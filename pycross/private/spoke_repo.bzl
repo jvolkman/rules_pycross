@@ -242,10 +242,17 @@ def build_spoke_payloads(
                     merged_repo_map.get(file_ref.get("key"))
                 )
                 if target:
-                    wheel_candidates.append({
+                    cand_entry = {
                         "filename": cand["filename"],
                         "target": target,
-                    })
+                    }
+                    if "label" in file_ref:
+                        cand_entry["local"] = True
+                    else:
+                        cand_patches = (cand.get("wheel_mods") or {}).get("patches")
+                        if cand_patches:
+                            cand_entry["patches"] = sorted({p: True for p in cand_patches}.keys())
+                    wheel_candidates.append(cand_entry)
                 else:
                     all_wheels_resolved = False
                     wheel_candidates.append({
@@ -428,6 +435,71 @@ def build_spoke_payloads(
         )
 
     return spokes
+
+def _is_wheel_repo_target(target):
+    return target.startswith("@") and target.endswith("//:wheel")
+
+def _is_lazy_wheel_candidate(cand):
+    # Keep local wheels query-visible because their repo names hash only the
+    # label and customizations, not the local file's contents.
+    return not cand.get("local") and _is_wheel_repo_target(cand["target"])
+
+def _render_wheel_selector(pycross_loads, name, branches, default = None, patches = None):
+    """Render either a plain `alias` or `pycross_lazy_wheel_alias` for wheel branches.
+
+    Args:
+        pycross_loads: Mutable dict of `filename -> {symbol: True}` loads.
+        name: Target name (e.g. `"_wheel_sel"` or `"_install_sel"`).
+        branches: List of `(condition, target, is_lazy)` tuples.
+        default: Optional default/fallback target label for `"//conditions:default"`.
+        patches: Optional list of `(condition, patch_labels)` tuples for lazy
+            wheel branches that carry patches.
+
+    Returns:
+        List of BUILD file lines.
+    """
+    lazy_branches = [(cond, target) for cond, target, is_lazy in branches if is_lazy]
+    eager_branches = [(cond, target) for cond, target, is_lazy in branches if not is_lazy]
+    if not lazy_branches:
+        if len(eager_branches) == 1 and eager_branches[0][0] == "//conditions:default" and default == None:
+            return alias(name, eager_branches[0][1])
+        return alias(
+            name,
+            select_expr(eager_branches, default = default, indent = 1),
+            actual_is_expr = True,
+        )
+
+    pycross_loads.setdefault("lazy_alias.bzl", {})["pycross_lazy_wheel_alias"] = True
+    lines = [
+        "pycross_lazy_wheel_alias(",
+        "    name = {},".format(json.encode(name)),
+        "    wheels = {",
+    ]
+    for cond, target in lazy_branches:
+        lines.append("        {}: {},".format(json.encode(cond), json.encode(target)))
+    lines.append("    },")
+    if eager_branches:
+        lines.append("    eager = {")
+        for cond, target in eager_branches:
+            lines.append("        {}: {},".format(json.encode(cond), json.encode(target)))
+        lines.append("    },")
+    if default != None:
+        lines.append("    fallback = {},".format(json.encode(default)))
+    if patches:
+        if len(patches) == 1 and patches[0][0] == "//conditions:default" and not eager_branches and default == None:
+            lines.append("    patches = [")
+            for patch in patches[0][1]:
+                lines.append("        {},".format(json.encode(patch)))
+            lines.append("    ],")
+        else:
+            lines.append("    patches = select({")
+            for cond, patch_list in patches:
+                encoded = ", ".join([json.encode(patch) for patch in patch_list])
+                lines.append("        {}: [{}],".format(json.encode(cond), encoded))
+            lines.append('        "//conditions:default": [],')
+            lines.append("    }),")
+    lines.extend([")", ""])
+    return lines
 
 def render_spoke_build(payload):
     """Render the root `BUILD.bazel` content for a single package spoke repository.
@@ -747,14 +819,32 @@ def render_spoke_build(payload):
         resolved_candidates = [c for c in candidates if c.get("target")]
         resolved_filenames = [c["filename"] for c in resolved_candidates]
         all_resolved = not entry.get("partial_wheels", False) and len(resolved_candidates) == len(candidates)
+        is_single_universal = (
+            len(candidates) == 1 and
+            len(resolved_candidates) == 1 and
+            is_universal_py3_wheel(resolved_candidates[0]["filename"])
+        )
+        if is_single_universal:
+            univ_cand = resolved_candidates[0]
+            lazy_patches = (
+                [("//conditions:default", univ_cand["patches"])] if (_is_lazy_wheel_candidate(univ_cand) and univ_cand.get("patches")) else []
+            )
+        else:
+            lazy_patches = [
+                (":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]), cand["patches"])
+                for cand in resolved_candidates
+                if _is_lazy_wheel_candidate(cand) and cand.get("patches")
+            ]
 
         if candidates:
-            if (
-                len(candidates) == 1 and
-                len(resolved_candidates) == 1 and
-                is_universal_py3_wheel(resolved_candidates[0]["filename"])
-            ):
-                body_lines.extend(alias(wheel_sel_name, resolved_candidates[0]["target"]))
+            if is_single_universal:
+                univ = resolved_candidates[0]
+                body_lines.extend(_render_wheel_selector(
+                    pycross_loads,
+                    wheel_sel_name,
+                    [("//conditions:default", univ["target"], _is_lazy_wheel_candidate(univ))],
+                    patches = lazy_patches,
+                ))
             else:
                 chooser_name = "_wheel_chooser" + key_sfx
                 pycross_loads.setdefault("wheel_chooser.bzl", {})["pycross_wheel_chooser"] = True
@@ -769,14 +859,16 @@ def render_spoke_build(payload):
                     fn = cand["filename"]
                     body_lines.extend(flag_setting(_spoke_wheel_cs_name(slot, extra, fn), ":" + chooser_name, fn))
                 branches = [
-                    (":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]), cand["target"])
+                    (":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]), cand["target"], _is_lazy_wheel_candidate(cand))
                     for cand in resolved_candidates
                 ]
                 no_match_target = sdist_target if sdist_target else "@rules_pycross//pycross/private:no_match_error"
-                body_lines.extend(alias(
+                body_lines.extend(_render_wheel_selector(
+                    pycross_loads,
                     wheel_sel_name,
-                    select_expr(branches, default = no_match_target, indent = 1),
-                    actual_is_expr = True,
+                    branches,
+                    default = no_match_target,
+                    patches = lazy_patches,
                 ))
                 has_universal = all_resolved and any([is_universal_py3_wheel(fn) for fn in resolved_filenames])
                 if not sdist_target and resolved_candidates and not has_universal:
@@ -823,20 +915,27 @@ def render_spoke_build(payload):
         use_shared_install = (
             bool(resolved_candidates) and
             not entry.get("wheel_library_tags") and
-            all([c["target"].startswith("@") and c["target"].endswith("//:wheel") for c in resolved_candidates])
+            all([_is_wheel_repo_target(c["target"]) for c in resolved_candidates])
         )
         sdist_excludes = _merge_unique(entry.get("install_exclude_globs"), sdist_mods.get("exclude_globs"))
         sdist_match_excludes = sdist_mods.get("match_exclude_globs") or {}
 
         if use_shared_install:
             install_target_name = wheel_install_target_name(entry.get("precompile", ""))
-            is_single_universal = (
-                len(candidates) == 1 and
-                len(resolved_candidates) == 1 and
-                is_universal_py3_wheel(resolved_candidates[0]["filename"])
-            )
             if is_single_universal:
-                actual_ref = resolved_candidates[0]["target"][:-len("wheel")] + install_target_name
+                univ = resolved_candidates[0]
+                install_target = univ["target"][:-len("wheel")] + install_target_name
+                if _is_lazy_wheel_candidate(univ):
+                    install_sel_name = spoke_install_sel_target(slot, extra)
+                    body_lines.extend(_render_wheel_selector(
+                        pycross_loads,
+                        install_sel_name,
+                        [("//conditions:default", install_target, True)],
+                        patches = lazy_patches,
+                    ))
+                    actual_ref = ":" + install_sel_name
+                else:
+                    actual_ref = install_target
             else:
                 if sdist_target:
                     sdist_install_name = spoke_sdist_install_target(slot, extra)
@@ -864,13 +963,16 @@ def render_spoke_build(payload):
                     (
                         ":" + _spoke_wheel_cs_name(slot, extra, cand["filename"]),
                         cand["target"][:-len("wheel")] + install_target_name,
+                        _is_lazy_wheel_candidate(cand),
                     )
                     for cand in resolved_candidates
                 ]
-                body_lines.extend(alias(
+                body_lines.extend(_render_wheel_selector(
+                    pycross_loads,
                     install_sel_name,
-                    select_expr(install_branches, default = default_install_ref, indent = 1),
-                    actual_is_expr = True,
+                    install_branches,
+                    default = default_install_ref,
+                    patches = lazy_patches,
                 ))
                 actual_ref = ":" + install_sel_name
 
