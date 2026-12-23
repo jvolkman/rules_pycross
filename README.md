@@ -786,7 +786,7 @@ The OS and libc versions set defaults for `@rules_pycross//pycross/settings:{gli
 ### How it works
 
 1. During analysis, `rules_pycross` maps Bazel `@platforms` constraints and `rules_python` flags to PEP 508 marker values and evaluates the lock file's markers against them.
-2. Lock extensions (`uv`, `pdm`, `poetry`, `pylock`) turn lock files into wheel downloads and sdist build targets.
+2. Lock extensions (`uv`, `pdm`, `poetry`, `pylock`) turn lock files into wheel downloads and sdist build targets. Remote wheel repositories are resolved through an analysis-time transition so `bazel query` does not download every platform wheel; `local_wheels` repositories stay eager, and remote wheel patch files (exported via `exports_files`) plus sdist targets stay visible to `query` (use `bazel cquery` to inspect the selected wheel repository).
 3. Backend rules (`setuptools_build`, `meson_build`, `cmake_build`, `maturin_build`, `pep517_build`) compile sdists into wheels inside sandboxed Bazel actions.
 4. `pycross_wheel_library` unpacks each wheel into a `TreeArtifact` and provides it as a `py_library`.
 

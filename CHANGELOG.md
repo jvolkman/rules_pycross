@@ -6,6 +6,21 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Defer remote wheel repository fetches past `bazel query`.** Spoke targets now
+  reference downloaded `pycross_wheel_file` repositories as label strings (a
+  plain string for a single universal wheel, or a `select()` across candidates)
+  resolved through an analysis-time `label_flag` transition that resets on
+  entry, so `bazel query 'deps(...)'` no longer lists or downloads remote `w_*`
+  wheel repositories (use `bazel fetch <target>` or `bazel cquery` instead of
+  `bazel fetch $(bazel query ...)`). `cquery`, `build`, `fetch <target>`, and
+  `vendor <target>` still resolve only the selected wheel; `local_wheels`
+  repositories stay eager, sdist targets stay visible, and query-based change
+  detection still observes lockfile updates through the wheel repository label
+  digest. Remote wheel patch files are attached directly (as a list for a single
+  universal wheel, or via `select()` across candidates) so `query` still tracks
+  edits, and must be exported with public visibility (for example, via
+  `exports_files([...])`), matching sdist patches.
+
 - **`modules_mapping` reads the modules of built packages from the installed
   wheel.** For a package whose `site_paths` are not exact (built from an sdist
   or by a `build_target`, without a `site_paths` annotation), the mapping used

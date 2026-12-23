@@ -298,7 +298,8 @@ def _test_spoke_version_invariance_and_cycles_impl(env, target):
     env.expect.that_str(app_build).contains('"@ws__pkg_leaf//:pkg"')
     env.expect.that_str(app_build).contains('"@ws__pkg_leaf//:_reset_gate"')
     env.expect.that_str(app_build).contains('load("@ws__state//:reset.bzl", "pycross_resettable_library_proxy")')
-    env.expect.that_str(app_build).contains('actual = "@pypi_app_1_0_0_py3_none_any_whl//:install",')
+    env.expect.that_str(app_build).contains('actual = ":_install_sel",')
+    env.expect.that_str(app_build).contains('"@pypi_app_1_0_0_py3_none_any_whl//:install"')
 
     # Cycle member cyc-a is also byte-identical when cyc-b bumps 2.0.0 -> 2.1.0,
     # AND cyc-a emits the local evaluator for 1-hop marker `sys_platform == 'darwin'` from cyc-b -> cyc-c.
@@ -888,14 +889,16 @@ def _test_shared_install_spoke_rendering_impl(env, target):
         wheel_target_map = wheel_target_map,
     )
 
-    # Single universal wheel with precompile="enabled" + wheel_target_map -> Tier 1 to :install_precompile.
+    # Single universal remote wheel with precompile="enabled" + wheel_target_map -> Tier 1 via lazy :_install_sel.
     univ_build = render_spoke_build(spokes["univ"].payload)
     env.expect.that_str(univ_build).contains("pycross_resettable_library_proxy(")
-    env.expect.that_str(univ_build).contains('actual = "@pypi_univ_w_deadbeef//:install_precompile",')
-    env.expect.that_bool("_install_sel" in univ_build).equals(False)
+    env.expect.that_str(univ_build).contains('actual = ":_install_sel",')
+    env.expect.that_str(univ_build).contains('pycross_lazy_wheel_alias(\n    name = "_install_sel",')
+    env.expect.that_str(univ_build).contains('"@pypi_univ_w_deadbeef//:install_precompile"')
 
-    # Local wheel mapped via wheel_target_map with precompile="disabled" and no sdist -> :install_no_precompile + package attr.
+    # Local wheel mapped via wheel_target_map stays eager (plain alias) with :install_no_precompile + package attr.
     nopre_build = render_spoke_build(spokes["nopre"].payload)
+    env.expect.that_bool("pycross_lazy_wheel_alias" in nopre_build).equals(False)
     env.expect.that_str(nopre_build).contains('"@pypi__local_nopre_1_0_0//:install_no_precompile"')
     env.expect.that_str(nopre_build).contains('"@rules_pycross//pycross/private:no_match_error"')
     env.expect.that_str(nopre_build).contains('package = "nopre@1.0.0",')
@@ -905,11 +908,12 @@ def _test_shared_install_spoke_rendering_impl(env, target):
     env.expect.that_str(gdc_build).contains("pycross_resettable_library_proxy(")
     env.expect.that_str(gdc_build).contains("fallback_reset_actual = True,")
 
-    # Variant-dependent dep (raw_status="never") with universal wheel -> Tier 2 unconditional install-only reset.
+    # Variant-dependent dep (raw_status="never") with universal remote wheel -> Tier 2 reset via lazy :_install_sel.
     vdep_build = render_spoke_build(spokes["vdep"].payload)
     env.expect.that_str(vdep_build).contains("pycross_resettable_actual_library_proxy(")
     env.expect.that_str(vdep_build).contains("reset_gate = None,")
-    env.expect.that_str(vdep_build).contains('actual = "@pypi_vdep//:install",')
+    env.expect.that_str(vdep_build).contains('actual = ":_install_sel",')
+    env.expect.that_str(vdep_build).contains('"@pypi_vdep//:install"')
 
     # Variant-dependent dep with 3 platform wheels + sdist fallback -> Tier 2 gated reset via pycross_wheel_matched + :_sdist_install.
     vs_build = render_spoke_build(spokes["vdep-sdist"].payload)
@@ -955,6 +959,106 @@ def _test_shared_install_spoke_rendering(name):
     util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
     analysis_test(name = name, target = name + "_subject", impl = _test_shared_install_spoke_rendering_impl)
 
+def _test_lazy_wheel_alias_spoke_rendering_impl(env, _target):
+    """Remote wheel repos use pycross_lazy_wheel_alias while local wheels and remote patches stay query-visible."""
+    pkgs = {
+        "local-univ@1.0.0": {
+            "name": "local-univ",
+            "version": "1.0.0",
+            "wheel_candidates": [
+                {
+                    "filename": "local_univ-1.0.0-py3-none-any.whl",
+                    "file_reference": {"label": "@@//wheels:local_univ-1.0.0-py3-none-any.whl"},
+                    "wheel_mods": {"patches": ["@@//patches:local_only.patch"]},
+                },
+            ],
+        },
+        "mixed@1.0.0": {
+            "name": "mixed",
+            "version": "1.0.0",
+            "wheel_candidates": [
+                {
+                    "filename": "mixed-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl",
+                    "file_reference": {"label": "@@//wheels:mixed_linux.whl"},
+                    "wheel_mods": {"patches": ["@@//patches:local_only.patch"]},
+                },
+                {
+                    "filename": "mixed-1.0.0-cp312-cp312-macosx_14_0_arm64.whl",
+                    "file_reference": {"key": "k_mixed_mac"},
+                    "wheel_mods": {"patches": ["@@//patches:b.patch", "@@//patches:a.patch"]},
+                },
+                {
+                    "filename": "mixed-1.0.0-cp312-cp312-win_amd64.whl",
+                    "file_reference": {"key": "k_mixed_win"},
+                    "wheel_mods": {"patches": ["@@//patches:a.patch"]},
+                },
+            ],
+        },
+    }
+    wtm = {
+        ("local-univ@1.0.0", "local_univ-1.0.0-py3-none-any.whl"): "@w_local_univ_11111111//:wheel",
+        ("mixed@1.0.0", "mixed-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl"): "@w_mixed_22222222//:wheel",
+        ("mixed@1.0.0", "mixed-1.0.0-cp312-cp312-macosx_14_0_arm64.whl"): "@w_mixed_33333333//:wheel",
+        ("mixed@1.0.0", "mixed-1.0.0-cp312-cp312-win_amd64.whl"): "@w_mixed_44444444//:wheel",
+        ("tagged-patched@1.0.0", "tagged_patched-1.0.0-py3-none-any.whl"): "@w_tagged_55555555//:wheel",
+    }
+    pkgs["tagged-patched@1.0.0"] = {
+        "name": "tagged-patched",
+        "version": "1.0.0",
+        "wheel_library_tags": ["local"],
+        "wheel_candidates": [
+            {
+                "filename": "tagged_patched-1.0.0-py3-none-any.whl",
+                "file_reference": {"key": "k_tp"},
+                "wheel_mods": {"patches": ["@@//patches:b.patch", "@@//patches:a.patch"]},
+            },
+        ],
+    }
+    spokes = build_spoke_payloads("ws", "ws__state", pkgs, {}, {}, assign_fork_slots(pkgs), wheel_target_map = wtm)
+
+    local_build = render_spoke_build(spokes["local-univ"].payload)
+    env.expect.that_bool("pycross_lazy_wheel_alias" in local_build).equals(False)
+    env.expect.that_bool("_install_sel" in local_build).equals(False)
+    env.expect.that_str(local_build).contains('actual = "@w_local_univ_11111111//:wheel",')
+    env.expect.that_str(local_build).contains('actual = "@w_local_univ_11111111//:install",')
+    env.expect.that_bool("local_only.patch" in local_build).equals(False)
+
+    mixed_build = render_spoke_build(spokes["mixed"].payload)
+    env.expect.that_str(mixed_build).contains('load("@rules_pycross//pycross/private:lazy_alias.bzl", "pycross_lazy_wheel_alias")')
+    for target_name, suffix in (("_wheel_sel", "wheel"), ("_install_sel", "install")):
+        env.expect.that_str(mixed_build).contains(
+            "pycross_lazy_wheel_alias(\n" +
+            '    name = "{}",\n'.format(target_name) +
+            "    wheels = {\n" +
+            '        ":_wheel_cs_mixed_1_0_0_cp312_cp312_macosx_14_0_arm64_whl": "@w_mixed_33333333//:{}",\n'.format(suffix) +
+            '        ":_wheel_cs_mixed_1_0_0_cp312_cp312_win_amd64_whl": "@w_mixed_44444444//:{}",\n'.format(suffix) +
+            "    },\n" +
+            "    eager = {\n" +
+            '        ":_wheel_cs_mixed_1_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@w_mixed_22222222//:{}",\n'.format(suffix) +
+            "    },\n" +
+            '    fallback = "@rules_pycross//pycross/private:no_match_error",\n' +
+            "    patches = select({\n" +
+            '        ":_wheel_cs_mixed_1_0_0_cp312_cp312_macosx_14_0_arm64_whl": ["@@//patches:a.patch", "@@//patches:b.patch"],\n' +
+            '        ":_wheel_cs_mixed_1_0_0_cp312_cp312_win_amd64_whl": ["@@//patches:a.patch"],\n' +
+            '        "//conditions:default": [],\n' +
+            "    }),",
+        )
+    env.expect.that_bool("local_only.patch" in mixed_build).equals(False)
+
+    # Single universal remote wheel with wheel_library_tags emits only _wheel_sel with a plain sorted patches list.
+    tp_build = render_spoke_build(spokes["tagged-patched"].payload)
+    env.expect.that_bool("_install_sel" in tp_build).equals(False)
+    env.expect.that_str(tp_build).contains(
+        "    patches = [\n" +
+        '        "@@//patches:a.patch",\n' +
+        '        "@@//patches:b.patch",\n' +
+        "    ],",
+    )
+
+def _test_lazy_wheel_alias_spoke_rendering(name):
+    util.helper_target(native.filegroup, name = name + "_subject", srcs = [])
+    analysis_test(name = name, target = name + "_subject", impl = _test_lazy_wheel_alias_spoke_rendering_impl)
+
 def hub_and_spoke_test_suite(name):
     test_suite(
         name = name,
@@ -967,5 +1071,6 @@ def hub_and_spoke_test_suite(name):
             _test_slim_member_lock_env_packages,
             _test_review_edge_cases,
             _test_shared_install_spoke_rendering,
+            _test_lazy_wheel_alias_spoke_rendering,
         ],
     )

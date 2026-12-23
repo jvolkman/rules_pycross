@@ -2,6 +2,7 @@
 # It is not intended for manual editing.
 
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
+load("@rules_pycross//pycross/private:lazy_alias.bzl", "pycross_lazy_wheel_alias")
 load("@rules_pycross//pycross/private:pep508_evaluator.bzl", "pycross_pep508_evaluator")
 load("@rules_pycross//pycross/private:proxy.bzl", "pycross_library_proxy")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
@@ -27,9 +28,11 @@ _deps = [
     "//conditions:default": [],
 })
 
-alias(
+pycross_lazy_wheel_alias(
     name = "_wheel_sel",
-    actual = "@fake_cycle_a_1_0_0_whl//:wheel",
+    wheels = {
+        "//conditions:default": "@fake_cycle_a_1_0_0_whl//:wheel",
+    },
 )
 
 pycross_wheel_dir(
@@ -39,9 +42,16 @@ pycross_wheel_dir(
     package = "cycle-a@1.0.0",
 )
 
+pycross_lazy_wheel_alias(
+    name = "_install_sel",
+    wheels = {
+        "//conditions:default": "@fake_cycle_a_1_0_0_whl//:install",
+    },
+)
+
 pycross_library_proxy(
     name = "1.0.0",
-    actual = "@fake_cycle_a_1_0_0_whl//:install",
+    actual = ":_install_sel",
     deps = _deps,
 )
 

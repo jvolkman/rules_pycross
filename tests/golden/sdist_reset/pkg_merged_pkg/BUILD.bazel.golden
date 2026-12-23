@@ -2,6 +2,7 @@
 # It is not intended for manual editing.
 
 load("@rules_pycross//pycross/private:dist_info.bzl", "pycross_dist_info")
+load("@rules_pycross//pycross/private:lazy_alias.bzl", "pycross_lazy_wheel_alias")
 load("@rules_pycross//pycross/private:wheel_chooser.bzl", "pycross_wheel_chooser")
 load("@rules_pycross//pycross/private:wheel_dir.bzl", "pycross_wheel_dir")
 load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library")
@@ -26,12 +27,12 @@ config_setting(
     },
 )
 
-alias(
+pycross_lazy_wheel_alias(
     name = "_wheel_sel",
-    actual = select({
+    wheels = {
         ":_wheel_cs_merged_pkg_1_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_merged_pkg_1_0_0_linux//:wheel",
-        "//conditions:default": "@golden_sdist_reset__sdist_merged_pkg__1_0_0//:wheel",
-    }),
+    },
+    fallback = "@golden_sdist_reset__sdist_merged_pkg__1_0_0//:wheel",
 )
 
 pycross_wheel_dir(
@@ -53,12 +54,12 @@ pycross_wheel_library(
     wheel = "@golden_sdist_reset__sdist_merged_pkg__1_0_0//:wheel",
 )
 
-alias(
+pycross_lazy_wheel_alias(
     name = "_install_sel",
-    actual = select({
+    wheels = {
         ":_wheel_cs_merged_pkg_1_0_0_cp312_cp312_manylinux_2_17_x86_64_whl": "@fake_merged_pkg_1_0_0_linux//:install",
-        "//conditions:default": ":_sdist_install",
-    }),
+    },
+    fallback = ":_sdist_install",
 )
 
 pycross_resettable_library_proxy(

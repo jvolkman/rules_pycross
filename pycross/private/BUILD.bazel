@@ -547,6 +547,27 @@ bzl_library(
 )
 
 bzl_library(
+    name = "lazy_alias",
+    srcs = ["lazy_alias.bzl"],
+    deps = [
+        ":providers",
+        ":wheel_library",
+        "@rules_python//python:py_info_bzl",
+    ],
+)
+
+# Inert default for `:lazy_wheel`. Must stay compatible with every platform so
+# targets that take an eager or sdist fallback are never marked incompatible.
+filegroup(
+    name = "lazy_wheel_unset",
+)
+
+label_flag(
+    name = "lazy_wheel",
+    build_setting_default = ":lazy_wheel_unset",
+)
+
+bzl_library(
     name = "backend_registry_repo",
     srcs = ["backend_registry_repo.bzl"],
 )

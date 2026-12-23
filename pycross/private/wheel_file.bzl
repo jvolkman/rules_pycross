@@ -30,13 +30,13 @@ def _render_wheel_file_build(
     package_version = parsed.version.version_str
 
     lines = [
-        'load("@rules_pycross//pycross/private:wheel_library.bzl", "pycross_wheel_library", "pycross_wheel_metadata")',
+        'load("@rules_pycross//pycross/private:lazy_alias.bzl", "pycross_lazy_wheel_library", "pycross_lazy_wheel_metadata")',
         "",
         'package(default_visibility = ["//visibility:public"])',
         "",
         'exports_files(["inspection.json"])',
         "",
-        "pycross_wheel_metadata(",
+        "pycross_lazy_wheel_metadata(",
         '    name = "wheel",',
         "    wheel = {},".format(json.encode(eff_wheel_target)),
         "    site_paths = {},".format(json.encode(eff_site_paths)),
@@ -49,7 +49,7 @@ def _render_wheel_file_build(
     for target_name, out_dir, precompile_mode in _INSTALL_VARIANTS:
         lines.extend([
             "",
-            "pycross_wheel_library(",
+            "pycross_lazy_wheel_library(",
             "    name = {},".format(json.encode(target_name)),
             "    out_dir = {},".format(json.encode(out_dir)),
             '    wheel = ":wheel",',
